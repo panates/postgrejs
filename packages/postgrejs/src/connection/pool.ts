@@ -113,10 +113,17 @@ export class Pool extends SafeEventEmitter {
     super();
     const cfg = getConnectionConfig(config) as PoolConfiguration;
     this.config = Object.freeze(cfg);
+    /* Every lightning-pool option has to be copied here by name.
+       PoolConfiguration extends lightning-pool's own type, so one left out
+       still compiles and is then dropped without a word - maxUses, fifo
+       and houseKeepInterval all were. test/A-common/pool-options.spec.ts
+       fails when lightning-pool has an option this block does not pass. */
     const poolOptions: LPoolConfiguration = {};
     poolOptions.acquireMaxRetries = coerceToInt(cfg.acquireMaxRetries, 0);
     poolOptions.acquireRetryWait = coerceToInt(cfg.acquireRetryWait, 2000);
     poolOptions.acquireTimeoutMillis = coerceToInt(cfg.acquireTimeoutMillis, 0);
+    poolOptions.fifo = coerceToBoolean(cfg.fifo, true);
+    poolOptions.houseKeepInterval = coerceToInt(cfg.houseKeepInterval, 1000);
     poolOptions.idleTimeoutMillis = coerceToInt(cfg.idleTimeoutMillis, 30000);
     poolOptions.max = coerceToInt(cfg.max, 10);
     poolOptions.maxQueue = coerceToInt(cfg.maxQueue, 1000);
