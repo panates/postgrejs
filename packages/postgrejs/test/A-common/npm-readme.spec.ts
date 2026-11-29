@@ -25,7 +25,7 @@ describe('npm README', () => {
     const npm = toNpmReadme(readFileSync(path.join(root, 'README.md'), 'utf8'));
     const logos = [
       ...npm.matchAll(
-        /<a href="https:\/\/www\.postgrejs\.com\/docs\/integrations\/([a-z]+)"><img src="([^"]+)"/g,
+        /<a href="https:\/\/www\.postgrejs\.com\/docs\/integrations\/([a-z-]+)"><img src="([^"]+)"/g,
       ),
     ];
     expect(logos.map(m => m[1])).toStrictEqual([
@@ -36,6 +36,7 @@ describe('npm README', () => {
       'drizzle',
       'typeorm',
       'prisma',
+      'mikro-orm',
     ]);
     for (const [, , src] of logos) expect(src).not.toMatch(/-dark\./);
     expect(npm).not.toMatch(/href="[^"]*#gh-(dark|light)-mode-only"/);

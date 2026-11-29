@@ -106,7 +106,10 @@ PostgreJS is a driver, not a framework, so what you build on top of it stays you
       <a href="https://www.postgrejs.com/docs/integrations/prisma#gh-light-mode-only"><img src="https://www.postgrejs.com/img/prisma-full-light.svg" alt="Prisma" height="40"></a><a href="https://www.postgrejs.com/docs/integrations/prisma#gh-dark-mode-only"><img src="https://www.postgrejs.com/img/prisma-full-dark.svg" alt="Prisma" height="40"></a><br><br>
       A driver adapter. Run a Prisma schema on postgrejs instead of pg.<br><br>
     </td>
-    <td width="280"></td>
+    <td align="center" width="280" valign="top"><br>
+      <a href="https://www.postgrejs.com/docs/integrations/mikro-orm#gh-light-mode-only"><img src="https://www.postgrejs.com/img/mikro-orm-full-light.svg" alt="MikroORM" height="40"></a><a href="https://www.postgrejs.com/docs/integrations/mikro-orm#gh-dark-mode-only"><img src="https://www.postgrejs.com/img/mikro-orm-full-dark.svg" alt="MikroORM" height="40"></a><br><br>
+      A data-mapper ORM with a unit of work. Your entities, repositories and migrations stay as they are.<br><br>
+    </td>
     <td width="280"></td>
   </tr></tbody>
 </table>
