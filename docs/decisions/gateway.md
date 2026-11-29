@@ -153,12 +153,43 @@ written against whichever behaviour ships first.
 `ClientSocket` interface - `net.Socket`, or `WorkerdSocket` on Cloudflare - so a WebSocket socket
 fits there without touching the protocol code above it.
 
-The transport is the small part. The driver imports `node:net`, `tls`, `crypto`, `stream`, `events`,
-`os`, `path` and `diagnostics_channel`, and uses `Buffer` in 26 files under `src/`. SCRAM uses
-Node's synchronous `crypto`, and the browser's WebCrypto is asynchronous, so the authentication path
-has to change shape. The first step is to bundle the driver for a browser and list what breaks,
-before estimating the rest. The same work also makes postgrejs run on Deno and on edge runtimes
-without a Node compatibility layer.
+### Measured on 2026-11-29
+
+The driver was bundled from `src/` with esbuild for `platform: 'browser'`, loaded in Chromium, and
+connected to PostgreSQL 18.6 through a thirteen-line Node relay that copies WebSocket frames to TCP
+unchanged. The server trusted local connections, so authentication was not exercised.
+
+**What a browser lacks.** Bundled without help, seventeen imports fail to resolve. In the driver:
+`crypto` (SASL and MD5), `net`, `tls` and `path` (`pg-socket.ts`), `stream` (COPY streams and large
+objects), `os` (`totalmem()` for the buffer ceiling), `events`, `perf_hooks` and
+`diagnostics_channel`, plus `cloudflare:sockets`. In dependencies: `events` (lightning-pool,
+node-events-async), `os` (`cpus()` in power-tasks) and `buffer` (`@jsopen/objects`). The driver
+also uses the `Buffer` global throughout - 82 files under `src/` name it, with 322 calls to its
+`read`/`write` integer and float methods and 67 to `toString` with an encoding.
+
+**What it took.** None of that needed rewriting. The `buffer`, `events`, `readable-stream` and
+`path-browserify` packages stand in for their Node modules; `os`, `perf_hooks` and
+`diagnostics_channel` are a few lines each (no memory figure, `globalThis.performance`, channels
+with no subscribers); and `net.Socket` is a thirty-line class over `WebSocket` with just the surface
+`PgSocket` uses. `Buffer` and a minimal `process` are injected as globals.
+
+**What ran.** Connect, a simple query, a binary round trip of `int4`, `float8`, `numeric`, Unicode
+`text`, `bytea`, `jsonb`, `int4[]`, `timestamptz`, `uuid` and `interval` through the extended
+protocol, 1000 rows, a transaction with a prepared statement executed 50 times, a cursor over 250
+rows, a server error arriving as a `DatabaseError` with its SQLSTATE and the connection staying
+usable after it, `LISTEN`/`NOTIFY`, and close. All passed. The protocol code did not change.
+
+**Size.** 369 KB minified, 109 KB gzipped. The driver's own code is 199 KB of it, `readable-stream`
+78 KB and `buffer` 25 KB; `readable-stream` is needed only by COPY and large objects, so it can be
+loaded on demand later.
+
+**What is left.** Authentication: SCRAM calls `pbkdf2Sync`, `createHmac` and `createHash` from
+Node's synchronous `crypto`, and WebCrypto offers PBKDF2, HMAC and SHA-256 only asynchronously, so
+the SASL exchange in `PgSocket` has to await them. MD5 authentication has no WebCrypto equivalent
+and needs a small JavaScript MD5. Channel binding does not apply, since TLS ends at the proxy. The
+shims become a real browser build of the package, and the WebSocket socket becomes a supported
+option rather than a stand-in for `net`. The same work also makes postgrejs run on Deno and on edge
+runtimes without a Node compatibility layer.
 
 ## Rust for the gateway
 
@@ -218,7 +249,8 @@ esbuild does, can come later and needs nothing new from rman.
 
 ## Phases
 
-1. Bundle postgrejs for a browser and measure what breaks; add the WebSocket `ClientSocket`.
+1. postgrejs in the browser: the browser build, the WebSocket socket, and SCRAM and MD5 on
+   WebCrypto. Bundling and running it is measured above; authentication is what remains.
 2. The proxy in classic mode: `wss`, `Origin` checking, SCRAM passing through, the relay.
 3. Sessions and tokens: the shared store, per-proxy keys, revocation over `NOTIFY`, closing live
    connections.
