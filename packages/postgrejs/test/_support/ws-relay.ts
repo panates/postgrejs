@@ -19,6 +19,7 @@ export async function startWsRelay(): Promise<WsRelay> {
   const host = process.env.PGHOST || 'localhost';
   const port = process.env.PGPORT ? parseInt(process.env.PGPORT, 10) : 5432;
   const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  const upstreams = new Set<net.Socket>();
   await new Promise<void>(resolve => wss.once('listening', () => resolve()));
   const relay: WsRelay = {
     url: `ws://127.0.0.1:${(wss.address() as net.AddressInfo).port}`,
@@ -26,21 +27,30 @@ export async function startWsRelay(): Promise<WsRelay> {
     close: () =>
       new Promise<void>(resolve => {
         for (const client of wss.clients) client.terminate();
+        for (const tcp of upstreams) tcp.destroy();
         wss.close(() => resolve());
       }),
   };
   wss.on('connection', ws => {
     relay.sessions++;
     const tcp = net.connect(port, host);
+    upstreams.add(tcp);
     tcp.on('data', chunk => ws.send(chunk));
     ws.on('message', data => tcp.write(data as Buffer));
     const close = () => {
       tcp.destroy();
       ws.close();
     };
-    tcp.on('close', close);
+    tcp.on('close', () => {
+      upstreams.delete(tcp);
+      close();
+    });
     tcp.on('error', close);
-    ws.on('close', () => tcp.destroy());
+    /* end(), not destroy(): a cancel request is one frame followed at once
+       by a close, and it often arrives while the TCP connection is still
+       being opened. destroy() would drop the bytes still queued for it, and
+       the server would never see the request. */
+    ws.on('close', () => tcp.end());
   });
   return relay;
 }
