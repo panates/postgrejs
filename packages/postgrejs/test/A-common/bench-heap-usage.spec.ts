@@ -15,9 +15,17 @@ import { usedBytes } from '../../benchmark/runner/heap-usage.js';
 describe('benchmark heap accounting', () => {
   const MB = 1024 * 1024;
   const SIZE = 24 * MB;
-  // A tenth of the allocation: enough to prove the bytes were counted,
-  // loose enough that ordinary noise between two samples cannot fail it.
+  // A tenth of the allocation: the most the old `heapUsed` reading may
+  // see of an allocation it never counted.
   const NEAR = SIZE / 10;
+  // Half the allocation: the least a reading that does count it may see.
+  // A tenth was not enough. The allocation can still set off a GC that
+  // frees memory other tests left behind, and that comes off the sample
+  // too: CI measured 20.2 MB of growth for this 24 MB Buffer on Node 24
+  // (run 46257077503) after collectGarbage() had already run. What is
+  // being told apart is counted against not counted - about 24 MB against
+  // about 0 - and half sits far from both.
+  const COUNTED = SIZE / 2;
 
   // What this pins is V8's accounting. Bun (JavaScriptCore) reports a
   // 24 MB Buffer in neither `heapUsed` nor `external` - measured on Bun
@@ -47,7 +55,7 @@ describe('benchmark heap accounting', () => {
 
   it('should count a Buffer, which the heap figure alone never saw', () => {
     const { used, heap } = growth(() => Buffer.alloc(SIZE, 1));
-    expect(used).toBeGreaterThan(SIZE - NEAR);
+    expect(used).toBeGreaterThan(COUNTED);
     // The old reading, kept here as the reason this test exists.
     expect(heap).toBeLessThan(NEAR);
   });
@@ -59,7 +67,7 @@ describe('benchmark heap accounting', () => {
     const { used, heap } = growth(() =>
       Buffer.alloc(SIZE, 65).toString('latin1'),
     );
-    expect(used).toBeGreaterThan(SIZE - NEAR);
+    expect(used).toBeGreaterThan(COUNTED);
     expect(heap).toBeLessThan(NEAR);
   });
 
