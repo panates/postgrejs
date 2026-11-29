@@ -40,12 +40,7 @@ const nodeModules = {
   perf_hooks: shim('perf-hooks.ts'),
   diagnostics_channel: shim('diagnostics-channel.ts'),
 };
-const alias = {
-  // Imported lazily and only on Cloudflare's runtime. Replaced rather than
-  // left external: an import left in the output is one every bundler that
-  // later takes in this file would try, and fail, to resolve.
-  'cloudflare:sockets': shim('cloudflare-sockets.ts'),
-};
+const alias = {};
 for (const [name, target] of Object.entries(nodeModules)) {
   alias[name] = target;
   alias[`node:${name}`] = target;
