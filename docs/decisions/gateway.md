@@ -1,0 +1,241 @@
+# Gateway: reaching PostgreSQL from a browser
+
+A browser cannot open a TCP socket, so it cannot speak to PostgreSQL. This repository will ship the
+pieces that let it: postgrejs running in the browser over a WebSocket, a proxy that relays that
+WebSocket to PostgreSQL, and an optional agent that lets the database reach the proxy without
+opening a port of its own. Nothing below is built yet. This page records what was decided on
+2026-11-28 and 2026-11-29, why, and what was set aside.
+
+## What already exists, and what is left to add
+
+Tunnelling the PostgreSQL protocol over a WebSocket is not new. Neon's `@neondatabase/serverless`
+runs a shimmed `pg` over a WebSocket to Neon's open-source Go `wsproxy`, which can be self-hosted in
+front of any PostgreSQL. `pg-ws` with `db-ws-relay`, `juit-pgproxy` and Xata's gateway do the same
+job in other shapes. Every one of them puts a separate proxy process beside the database.
+
+So the claim is not that browsers cannot reach PostgreSQL today. It is these three things:
+
+- **The client.** Neon's driver is `pg` underneath: text protocol for most types and `pg`'s parsing.
+  postgrejs speaks the binary protocol for every type, and its benchmarks already measure the
+  difference on Node. A browser port keeps that.
+- **No inbound port on the database.** The agent dials out to the proxy, so the database can sit on
+  a private network, behind NAT, with nothing listening for the internet.
+- **Authentication that comes with the product.** The existing projects warn against putting a
+  database password in a browser and leave the answer to the user. This design answers it.
+
+## Shape
+
+```
+browser (postgrejs) --wss--> proxy --tunnel (opened by the agent)--> agent --unix socket--> backend
+browser (postgrejs) --wss--> proxy --TCP--> PostgreSQL                       (classic mode)
+```
+
+The WebSocket carries the PostgreSQL wire protocol unchanged, as binary frames. The proxy does not
+translate it, so SCRAM, transactions, cursors, `COPY` and `LISTEN/NOTIFY` keep working as they do
+over TCP.
+
+Classic mode needs no agent: the proxy is given `host:port` and connects itself. It is the mode for
+managed databases, which do not let anyone install an agent beside them.
+
+### Set aside: a protocol of our own
+
+A JSON message protocol that the server executes through SPI was considered and dropped. It would
+have to rebuild authentication, sessions, transactions and type encoding, and one background worker
+is one backend, so concurrency would need a worker per connection and `shm_mq` between them.
+Relaying the existing protocol gets all of that from PostgreSQL itself.
+
+### Set aside: the WebSocket server inside PostgreSQL
+
+A background worker that accepts WebSocket connections itself was the first idea. It loses on four
+counts:
+
+- It parses untrusted input from the internet inside the database's own process tree, as the
+  `postgres` OS user next to the data files. A segfault there makes the postmaster terminate every
+  backend and run crash recovery.
+- It makes the database host reachable from browsers, which most operators will not accept.
+- It needs `shared_preload_libraries`, a superuser and a restart to install or upgrade, and managed
+  services refuse it.
+- It has to be built for every PostgreSQL major version and platform.
+
+What survives of the idea is the agent below, which keeps the useful half - nothing extra to deploy
+and direct access to the database - without the internet-facing parser.
+
+## The agent
+
+The agent opens outbound connections to the proxies and relays sessions from them to local backends
+over the Unix socket. It speaks one authenticated, multiplexed protocol to one kind of peer, the
+proxy, and does not touch PostgreSQL's APIs while relaying, so a single-threaded event loop is
+enough and PostgreSQL's lack of thread safety does not come into it.
+
+It ships first as a standalone binary: no restart, and it can run in the same network as a managed
+database. The same crate is later packaged as a pgrx extension for those who want no separate
+process. The extension is a packaging choice, not a second implementation.
+
+Configuration is the proxy's address and a registration key; as an extension, two settings in
+`postgresql.conf`. The agent registers the database's name, version and whether it is a primary or
+a replica, so the proxy needs no configuration per database and routes writes to the new primary
+after a failover.
+
+Two costs remain: the database host needs outbound access to the proxy, which some locked-down
+networks block, and the extension form still needs a restart.
+
+## Several proxies from the start
+
+Several proxy instances behind one name is the first release, not a later one, because adding it
+afterwards would change the token format, the tunnel protocol and the session store - all three
+break clients and installed agents.
+
+- **The tunnel.** An agent connected to one proxy is unreachable from the others. The agent resolves
+  the gateway's name to every address, keeps one tunnel to each, and resolves again periodically.
+  Every proxy reaches every database directly, and the proxies need no mesh between them.
+- **Tokens** verify on any proxy (below).
+- **Sessions** live in a shared store with a cache in each proxy (below).
+- **Version fields** in the tunnel handshake and in the token, so later changes are negotiated
+  rather than breaking.
+
+## Authentication
+
+PostgreSQL is the identity source; there is no second password. Its roles, `VALID UNTIL` and
+`NOLOGIN` already say who may connect.
+
+**Login** is SCRAM between the browser and PostgreSQL, through the tunnel. SCRAM never sends the
+password, so the proxy does not see it either. TLS ends at the proxy, so channel binding
+(`SCRAM-SHA-256-PLUS`) cannot be offered; plain `SCRAM-SHA-256` is what works. The proxy reads the
+startup phase to learn the outcome. The connection that logged in stays open and needs no token.
+
+**The token** is for reconnecting: a dropped network, a reloaded page, a second connection. It is a
+JWT with `sid`, `sub` (the role), `aud` (the target database), `kid` and `ver`, valid for 5 to 15
+minutes and signed with Ed25519. Each proxy generates its own key pair and publishes the public key
+to the shared store; any proxy verifies any token by its `kid`. No secret is distributed, and key
+rotation falls out of the same mechanism.
+
+**Checking it is two steps.** The signature and expiry first, which rejects a forged or stale token
+without looking anything up. Then the `sid`, which is what makes revocation immediate; the token's
+lifetime stops being what security rests on. Both run on each new connection and reconnect, not on
+each query, since a WebSocket lives long.
+
+**The session store** is a table in a small PostgreSQL database that belongs to the proxy cluster,
+not in the customer's database: classic mode then needs no schema in the customer's database, and
+each proxy holds a single `LISTEN` connection. Each proxy caches sessions in memory, and a
+revocation is a `DELETE` followed by a `NOTIFY` that every proxy hears.
+
+**Revocation reaches open connections.** A token that expires does not close a WebSocket, and
+PostgreSQL itself does not end existing sessions on `ALTER ROLE ... NOLOGIN`. The proxy keeps
+`sid -> open connections` and on revocation closes the WebSocket and the backend. Revocations made
+outside the proxy - `NOLOGIN`, a changed password, `DROP ROLE` - are found by checking the role
+about once a minute, because event triggers do not fire for commands on roles.
+
+**Opening another connection as the user.** After login the proxy does not know the password.
+Connecting as a gateway role and running `SET ROLE` was rejected: with raw SQL passing through,
+the user can `RESET ROLE` back to the gateway role. PostgreSQL 18's `oauth` authentication solves it
+properly - `pg_hba.conf` names the method, `oauth_validator_libraries` loads a validator module,
+PostgreSQL validates the token at connect time, and the backend runs as the real user. The validator
+belongs in the agent's extension and checks the session there; the proxies push session openings
+and revocations to the agents over the tunnel, and the extension keeps them in shared memory.
+
+Before PostgreSQL 18 there is no equally clean path. Token mode is offered on 18 and later; on older
+servers every new connection runs SCRAM again, with the password held in the tab's memory.
+
+**Origin.** A WebSocket handshake is not subject to CORS. The proxy checks the `Origin` header
+against a configured list, or a page on another site could open a connection with the user's
+cookies.
+
+## The client contract
+
+Reconnecting is a new PostgreSQL session: temporary tables, prepared statements and `SET` values
+are gone. The browser client reports a reconnect as an event and never resumes silently in the
+middle of a transaction. This is part of the first release's API, because applications will be
+written against whichever behaviour ships first.
+
+## postgrejs in the browser
+
+`PgSocket._connectToHost()` (`src/protocol/pg-socket.ts`) already chooses its socket behind a
+`ClientSocket` interface - `net.Socket`, or `WorkerdSocket` on Cloudflare - so a WebSocket socket
+fits there without touching the protocol code above it.
+
+The transport is the small part. The driver imports `node:net`, `tls`, `crypto`, `stream`, `events`,
+`os`, `path` and `diagnostics_channel`, and uses `Buffer` in 26 files under `src/`. SCRAM uses
+Node's synchronous `crypto`, and the browser's WebCrypto is asynchronous, so the authentication path
+has to change shape. The first step is to bundle the driver for a browser and list what breaks,
+before estimating the rest. The same work also makes postgrejs run on Deno and on edge runtimes
+without a Node compatibility layer.
+
+## Rust for the gateway
+
+The proxy and the agent are written in Rust and ship as single static binaries.
+
+- **pgrx** is what decides it. The agent's extension form needs a language that can live inside a
+  PostgreSQL backend. With Rust the binary and the extension share their core. Go cannot: its
+  runtime starts threads of its own inside a process that is not thread-safe and handles errors
+  with `setjmp`/`longjmp`, so the extension would have to be written again in C.
+- No garbage collector, so memory per connection stays small and latency has no collection pauses -
+  this matters for many long-lived WebSockets.
+- A static binary for the musl target with rustls, no OpenSSL, depends on nothing on the host and
+  runs in a `FROM scratch` container.
+- The libraries exist: tokio, `fastwebsockets`, rustls, `tokio-postgres` (which also listens for
+  notifications) and `jsonwebtoken` with EdDSA.
+
+The costs are a steeper learning curve than Go, slower builds, and a team that otherwise writes
+TypeScript. Without the extension, Go would have been a reasonable and simpler choice.
+
+### Layout
+
+```
+packages/postgrejs/        the driver; the browser build and the WebSocket socket go here
+gateway/                   Rust workspace, outside pnpm-workspace.yaml
+  crates/protocol/         tunnel protocol and token types, shared
+  crates/core/             relay and session logic
+  crates/proxy/            binary postgrejs-gateway
+  crates/agent/            binary postgrejs-agent
+  crates/extension/        pgrx extension (later)
+```
+
+### Tooling
+
+rman 2.47.0 versions, lints, builds and checks the dependencies of a Cargo workspace in the same
+lockstep release as the npm packages. The rman on the development machine was 2.39.0 when this
+was written, so it needs upgrading first.
+
+- The root `.rmanrc.yml` keeps `extends: '@panates/rman-preset'`, adds the `rman:node` and
+  `rman:cargo` presets - with the `rman:` prefix, since a bare `cargo` is read as an npm package -
+  and lists `packages: [gateway]`.
+- `gateway/.rmanrc.yml` names its own `run` scripts (`lint`, `format`, `build`, `clean`); rman adds
+  none by default.
+- The crates take their version from `[workspace.package]` with `version.workspace = true`.
+- `deps.minAge` stays unset: the crates.io index has no publish dates, so it would hold every crate
+  back.
+- `gateway/Cargo.lock` is committed and `target/` and `gateway/dist/` are ignored.
+
+Release binaries come from the shared workflow
+`panates/github-actions/.github/workflows/rust-binaries.yaml@v3`, added to `release.yml` as a job
+after `release`. It builds from the `v*` tag on native runners for linux musl x86_64 and aarch64,
+both macOS targets and Windows MSVC, and attaches one archive per binary and target with a
+`SHA256SUMS`. Neither the Cargo support nor this workflow has run against real crates yet; the
+first release with crates in it is their test, and what breaks goes back to the rman session.
+
+An npm wrapper that installs the right binary through per-platform `optionalDependencies`, as
+esbuild does, can come later and needs nothing new from rman.
+
+## Phases
+
+1. Bundle postgrejs for a browser and measure what breaks; add the WebSocket `ClientSocket`.
+2. The proxy in classic mode: `wss`, `Origin` checking, SCRAM passing through, the relay.
+3. Sessions and tokens: the shared store, per-proxy keys, revocation over `NOTIFY`, closing live
+   connections.
+4. The agent binary and the tunnel protocol, with a tunnel to every proxy.
+5. The PostgreSQL 18 `oauth` validator.
+6. The agent as a pgrx extension.
+
+Phases 1 and 2 do not depend on each other and can run side by side.
+
+## Still open
+
+- The gateway state database: its schema, and whether it may share a server with a customer
+  database in small installations.
+- Token lifetime within the 5 to 15 minute range, and where the browser keeps the token - in
+  memory, or in a cookie, which makes the `Origin` check essential.
+- How a proxy is told about its peers and about agents in environments without DNS that lists
+  every instance.
+- Certificates for `wss` and for the tunnel: who issues them and how they rotate.
+- Rate limiting and per-role connection limits at the proxy.
+- The product's name.

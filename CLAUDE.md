@@ -15,6 +15,8 @@ package, see `.rmanrc.yml`):
 - At the root: the shared tooling (`tsconfig-*.json`, `.mocharc.cjs`, `.c8rc.json`, eslint, rman), `docs/`,
   `support/docker/` (the local PostgreSQL), and the README, which rman copies into the driver's build because
   the package has none of its own.
+- Planned, not built yet: `gateway/`, a Rust workspace with a WebSocket proxy and an agent that let a browser
+  reach PostgreSQL. What was decided and why is in `docs/decisions/gateway.md`; read it before starting on it.
 
 Directory layout of the driver:
 
