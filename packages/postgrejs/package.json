@@ -56,6 +56,8 @@
   "exports": {
     ".": {
       "types": "./index.d.ts",
+      "workerd": "./index.js",
+      "browser": "./browser/index.js",
       "default": "./index.js"
     },
     "./package.json": "./package.json"
