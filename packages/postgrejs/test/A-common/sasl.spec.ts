@@ -44,55 +44,55 @@ describe('SASL (SCRAM-SHA-256)', () => {
       return SASL.createSession('alice', 'SCRAM-SHA-256');
     }
 
-    it('should throw when the server-first-message carries no nonce', () => {
+    it('should reject when the server-first-message carries no nonce', async () => {
       const session = freshSession();
-      expect(() =>
+      await expect(
         SASL.continueSession(session, 'pw', 's=c2FsdA==,i=4096'),
-      ).toThrow(/nonce missing/);
+      ).rejects.toThrow(/nonce missing/);
     });
 
-    it('should throw when the server-first-message carries no salt', () => {
+    it('should reject when the server-first-message carries no salt', async () => {
       const session = freshSession();
-      expect(() =>
+      await expect(
         SASL.continueSession(session, 'pw', `r=${session.nonce}xyz,i=4096`),
-      ).toThrow(/salt missing/);
+      ).rejects.toThrow(/salt missing/);
     });
 
-    it('should throw when the server-first-message carries no iteration count', () => {
+    it('should reject when the server-first-message carries no iteration count', async () => {
       const session = freshSession();
-      expect(() =>
+      await expect(
         SASL.continueSession(session, 'pw', `r=${session.nonce}xyz,s=c2FsdA==`),
-      ).toThrow(/iteration missing/);
+      ).rejects.toThrow(/iteration missing/);
     });
 
-    it("should throw when the server's nonce does not extend the client's own", () => {
+    it("should reject when the server's nonce does not extend the client's own", async () => {
       const session = freshSession();
-      expect(() =>
+      await expect(
         SASL.continueSession(
           session,
           'pw',
           'r=completely-different-nonce,s=c2FsdA==,i=4096',
         ),
-      ).toThrow(/Server nonce does not start with client nonce/);
+      ).rejects.toThrow(/Server nonce does not start with client nonce/);
     });
 
-    it('should ignore an unrecognized attribute in the server-first-message', () => {
+    it('should ignore an unrecognized attribute in the server-first-message', async () => {
       const session = freshSession();
       // 'x=' is not one of r/s/i - the switch's default case, harmlessly
       // skipped, must not stop the real fields from still being read.
-      expect(() =>
+      await expect(
         SASL.continueSession(
           session,
           'pw',
           `x=unused,r=${session.nonce}xyz,s=c2FsdA==,i=4096`,
         ),
-      ).not.toThrow();
+      ).resolves.toBeUndefined();
       expect(session.clientFinalMessage).toBeDefined();
     });
 
-    it('should compute a client-final-message once nonce/salt/iteration are all present', () => {
+    it('should compute a client-final-message once nonce/salt/iteration are all present', async () => {
       const session = freshSession();
-      SASL.continueSession(
+      await SASL.continueSession(
         session,
         'correct horse battery staple',
         `r=${session.nonce}xyz,s=c2FsdA==,i=4096`,
@@ -104,10 +104,49 @@ describe('SASL (SCRAM-SHA-256)', () => {
     });
   });
 
+  describe('the RFC 7677 test vector', () => {
+    // RFC 7677, section 3: user "user", password "pencil". The client
+    // nonce is fixed so the exchange is the one the RFC prints; every
+    // byte of the proof and the server signature is then determined.
+    function rfcSession() {
+      const session = SASL.createSession('user', 'SCRAM-SHA-256');
+      session.nonce = 'rOprNGfwEbeRWgbNEkqO';
+      return session;
+    }
+    const SERVER_FIRST =
+      'r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096';
+
+    it('should produce the client-final-message the RFC gives', async () => {
+      const session = rfcSession();
+      await SASL.continueSession(session, 'pencil', SERVER_FIRST);
+      expect(session.clientFinalMessage).toStrictEqual(
+        'c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,' +
+          'p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=',
+      );
+    });
+
+    it("should accept the RFC's server-final-message and nothing else", async () => {
+      const session = rfcSession();
+      await SASL.continueSession(session, 'pencil', SERVER_FIRST);
+      expect(() =>
+        SASL.finalizeSession(
+          session,
+          'v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=',
+        ),
+      ).not.toThrow();
+      expect(() =>
+        SASL.finalizeSession(
+          session,
+          'v=7rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=',
+        ),
+      ).toThrow(/Server signature does not match/);
+    });
+  });
+
   describe('finalizeSession()', () => {
-    it('should throw when the server signature does not match', () => {
+    it('should throw when the server signature does not match', async () => {
       const session = SASL.createSession('alice', 'SCRAM-SHA-256');
-      SASL.continueSession(
+      await SASL.continueSession(
         session,
         'pw',
         `r=${session.nonce}xyz,s=c2FsdA==,i=4096`,
@@ -117,9 +156,9 @@ describe('SASL (SCRAM-SHA-256)', () => {
       ).toThrow(/Server signature does not match/);
     });
 
-    it('should accept a matching server signature without throwing', () => {
+    it('should accept a matching server signature without throwing', async () => {
       const session = SASL.createSession('alice', 'SCRAM-SHA-256');
-      SASL.continueSession(
+      await SASL.continueSession(
         session,
         'pw',
         `r=${session.nonce}xyz,s=c2FsdA==,i=4096`,

@@ -1139,13 +1139,15 @@ export class PgSocket extends SafeEventEmitter {
     }
   }
 
-  protected _resolvePassword(cb: (password: string) => void): void {
+  protected _resolvePassword(
+    cb: (password: string) => void | Promise<void>,
+  ): void {
     (async (): Promise<void> => {
       const pass =
         typeof this.options.password === 'function'
           ? await this.options.password()
           : this.options.password;
-      cb(pass || '');
+      await cb(pass || '');
     })().catch(err => this._handleError(err));
   }
 
@@ -1217,8 +1219,10 @@ export class PgSocket extends SafeEventEmitter {
       case Protocol.AuthenticationMessageKind.SASLContinue: {
         const saslSession = this._saslSession;
         if (!saslSession) throw new Error('SASL: Session not started yet');
-        this._resolvePassword(password => {
-          SASL.continueSession(saslSession, password, msg.data);
+        // The server sends nothing more until it has this answer, so the
+        // await cannot let a later message overtake it.
+        this._resolvePassword(async password => {
+          await SASL.continueSession(saslSession, password, msg.data);
           const buf = this._frontend.getSASLFinalMessage(saslSession);
           this._send(buf);
         });
