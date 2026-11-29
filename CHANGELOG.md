@@ -1,6 +1,18 @@
 # Changelog
 
-<!-- rman:documented-up-to 134fe8f2fe0d5a5d1c48fc53c13e6110a39d7d0a -->
+<!-- rman:documented-up-to 28105485847511a71c081fe55891b1e25f96c148 -->
+
+## v3.16.1 (2026-11-29)
+
+### 🐛 Bug Fixes
+
+- **pool:** pass fifo and houseKeepInterval on to lightning-pool (f11b127)
+
+### 📚 Documentation
+
+- **readme:** add MikroORM to the integrations table (bcfaf8d)
+
+---
 
 ## v3.16.0 (2026-11-29)
 
