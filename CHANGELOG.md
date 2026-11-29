@@ -1,6 +1,34 @@
 # Changelog
 
-<!-- rman:documented-up-to a2d853a150a7e5e87daf03884d21da285f4f3686 -->
+<!-- rman:documented-up-to 134fe8f2fe0d5a5d1c48fc53c13e6110a39d7d0a -->
+
+## v3.16.0 (2026-11-29)
+
+### ✨ Features
+
+- **pool:** retire a connection after maxUses handouts (97c886f)
+
+### 📚 Documentation
+
+- **readme:** add the one-line description and documentation links (469691d)
+- move the long rationales out of CLAUDE.md into docs/decisions (82ed504)
+
+### 🧪 Tests
+
+- stop the heap accounting test failing on a GC it did not cause (b75328d)
+
+### 🤖 Continuous Integration
+
+- publish coverage from the release instead of the test run (99206b2)
+
+### 🧹 Chores
+
+- name .claude/local/handoff.md as the handoff note (6eed466)
+- stop ignoring the whole of .claude/ (75e41af)
+- keep the session notes in .claude/local/ (6b745f5)
+- **deps:** upgrade lightning-pool to 4.14.3 (50a48d1)
+
+---
 
 ## v3.15.3 (2026-11-26)
 
