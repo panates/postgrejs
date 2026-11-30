@@ -43,9 +43,9 @@
     "expect": "^30.5.2",
     "pg": "^8.23.1",
     "pg-copy-streams": "^7.0.0",
-    "postgres": "^4.1.1",
+    "postgres": "^4.2.0",
     "readable-stream": "^4.8.0",
-    "temporal-polyfill": "^1.0.8",
+    "temporal-polyfill": "^1.0.9",
     "tinybench": "^6.2.5",
     "ws": "^8.23.1",
     "yargs": "^18.2.0"
