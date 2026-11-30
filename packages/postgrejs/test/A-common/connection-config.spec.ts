@@ -380,4 +380,52 @@ describe('Parse connection string', () => {
       ]);
     });
   });
+
+  describe('a WebSocket relay address as host', () => {
+    it('should keep the whole address, port and path included', () => {
+      const url = 'wss://relay.example.com:8443/pg?team=a';
+      const cfg = getConnectionConfig({ host: url, port: 6000 });
+      expect(cfg.host).toStrictEqual(url);
+      expect(cfg.hosts).toBeUndefined();
+    });
+
+    it('should take a bare ws:// string as the host', () => {
+      const cfg = getConnectionConfig('ws://127.0.0.1:8080/pg');
+      expect(cfg.host).toStrictEqual('ws://127.0.0.1:8080/pg');
+    });
+
+    it('should take one from the host parameter of a connection string', () => {
+      const cfg = getConnectionConfig(
+        'postgres://u@localhost/app?host=wss://relay.example.com/pg',
+      );
+      expect(cfg.host).toStrictEqual('wss://relay.example.com/pg');
+      expect(cfg.database).toStrictEqual('app');
+    });
+
+    it('should take one from PGHOST', () => {
+      const saved = process.env.PGHOST;
+      try {
+        process.env.PGHOST = 'wss://relay.example.com/pg';
+        expect(getConnectionConfig().host).toStrictEqual(
+          'wss://relay.example.com/pg',
+        );
+      } finally {
+        if (saved === undefined) delete process.env.PGHOST;
+        else process.env.PGHOST = saved;
+      }
+    });
+
+    it('should keep each address whole in a host list, mixed with plain hosts', () => {
+      const cfg = getConnectionConfig({
+        host: 'wss://a.example.com:8443/pg, db1:5433 ,ws://b.example.com/pg',
+      });
+      expect(cfg.hosts!.map(h => h.host)).toStrictEqual([
+        'wss://a.example.com:8443/pg',
+        'db1',
+        'ws://b.example.com/pg',
+      ]);
+      expect(cfg.hosts![1].port).toStrictEqual(5433);
+      expect(cfg.host).toStrictEqual('wss://a.example.com:8443/pg');
+    });
+  });
 });

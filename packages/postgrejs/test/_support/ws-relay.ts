@@ -1,7 +1,7 @@
 import net from 'node:net';
 import { WebSocketServer } from 'ws';
 
-/** A running relay: where to point `webSocket`, and how to stop it. */
+/** A running relay: the address to use as host, and how to stop it. */
 export interface WsRelay {
   url: string;
   /** Sessions the relay has carried so far. */
@@ -12,7 +12,7 @@ export interface WsRelay {
 /**
  * Starts a WebSocket relay of the simplest possible kind on a free local
  * port: one TCP connection to PostgreSQL per WebSocket, bytes copied both
- * ways unchanged. It is what the `webSocket` option expects at the other
+ * ways unchanged. It is what a `ws://` host expects at the other
  * end, and the server it reaches is the one the rest of the suite uses.
  */
 export async function startWsRelay(): Promise<WsRelay> {

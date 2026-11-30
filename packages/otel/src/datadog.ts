@@ -1,3 +1,4 @@
+import { serverAttributes } from './metrics.js';
 import type { ConnectionInfo, ConnectionLike } from './types.js';
 
 /** What {@link datadogDbmTags} needs to know about the application. */
@@ -47,7 +48,10 @@ export function datadogDbmTags(
         dddb: config.database,
         dddbs: options.dbService || options.service,
         dde: options.env,
-        ddh: config.host,
+        // For a WebSocket relay, its host name and not the whole URL,
+        // whose query may carry a token the comment would then publish.
+        ddh: serverAttributes(config.host)['server.address'] as
+          string | undefined,
         ddps: options.service,
         ddpv: options.version,
       };

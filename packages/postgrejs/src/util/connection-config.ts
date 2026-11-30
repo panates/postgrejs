@@ -35,6 +35,20 @@ const FOREIGN_KEYS: Record<string, string> = {
   connectionTimeoutMillis: 'connectTimeoutMs',
 };
 
+/**
+ * Whether a host is the address of a WebSocket relay rather than a
+ * server: a `ws://` or `wss://` URL.
+ *
+ * @param host A host as configured.
+ * @returns True for a WebSocket address.
+ */
+/* The libpq convention a host starting with `/` follows, carried one step
+   further: the host alone says how to reach the server, so a list of
+   hosts can mix the kinds and nothing else needs an option of its own. */
+export function isWebSocketHost(host: string | undefined): boolean {
+  return !!host && /^wss?:\/\//i.test(host);
+}
+
 function checkForeignKeys(config: object): void {
   let k: string;
   for (k in config) {
@@ -130,6 +144,8 @@ function splitHosts(
     .map(s => s.trim())
     .filter(Boolean)
     .map(entry => {
+      // A WebSocket address carries its own port, which belongs to the URL.
+      if (isWebSocketHost(entry)) return { host: entry };
       const i = entry.lastIndexOf(':');
       // A bare IPv6 address has colons of its own; only treat the last one
       // as a port when what follows it is a number.
@@ -158,6 +174,10 @@ const DATABASE_PATH_SCHEMES = ['pg:', 'postgres:', 'postgresql:'];
  * @returns What it named.
  */
 export function parseConnectionString(str: string): ConnectionConfiguration {
+  // A WebSocket address is a host in its own right, alone or in a list;
+  // parsed as a URL here it would lose its path and port to the fields
+  // below. getConnectionConfig() splits a list afterwards.
+  if (str.split(',').some(x => isWebSocketHost(x.trim()))) return { host: str };
   if (str.startsWith('/')) str = 'socket:/' + str;
 
   if (!str.includes('://')) str = 'postgres://' + str;

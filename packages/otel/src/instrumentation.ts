@@ -19,7 +19,11 @@ import {
   type TracerProvider,
 } from '@opentelemetry/api';
 import { warnOnHiddenProvider } from './hidden-provider.js';
-import { errorAttributes, PostgrejsMetrics } from './metrics.js';
+import {
+  errorAttributes,
+  PostgrejsMetrics,
+  serverAttributes,
+} from './metrics.js';
 import { buildSqlComment } from './sql-comment.js';
 import type {
   ConnectContext,
@@ -624,18 +628,6 @@ function returnedRows(
     return copy.direction === 'to' ? copy.rowCount : undefined;
   }
   return (ctx as QueryContext).result?.rows?.length;
-}
-
-/**
- * `server.address` and `server.port` for a host, or nothing when there is
- * no host to name.
- */
-function serverAttributes(host?: string, port?: number): Attributes {
-  if (!host) return {};
-  // A host starting with a slash is a unix socket directory.
-  return host.startsWith('/')
-    ? { 'server.address': host }
-    : { 'server.address': host, 'server.port': port };
 }
 
 /* COPY TO returns rows, so it gets the convention's returned_rows; the

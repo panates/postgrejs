@@ -999,6 +999,13 @@ describe('postgrejs-otel', () => {
       );
     });
 
+    it('should tag a WebSocket relay by its host name alone', () => {
+      const tags = datadogDbmTags({ service: 'api' })({
+        config: { host: 'wss://relay.example.com/pg?token=secret' },
+      } as any);
+      expect(tags.ddh).toStrictEqual('relay.example.com');
+    });
+
     it('should leave the statement alone when the tags come back empty', async () => {
       instrumentation.setConfig({
         sqlComment: { tags: () => ({ none: undefined }) },
@@ -1050,6 +1057,38 @@ describe('postgrejs-otel', () => {
       expect(span.attributes['server.address']).toStrictEqual('/tmp');
       expect(span.attributes['server.port']).toBeUndefined();
       expect(span.attributes['postgrejs.backend_pid']).toBeUndefined();
+    });
+
+    it('should name a WebSocket relay by its host and port, not its URL', async () => {
+      await channel.tracePromise(
+        async () => undefined,
+        ctx({ host: 'wss://relay.example.com:8443/pg?token=secret' }),
+      );
+      await channel.tracePromise(
+        async () => undefined,
+        ctx({ host: 'ws://relay.example.com/pg' }),
+      );
+      await channel.tracePromise(
+        async () => undefined,
+        ctx({ host: 'wss://relay.example.com/pg' }),
+      );
+      expect(
+        spans().map(s => [
+          s.attributes['server.address'],
+          s.attributes['server.port'],
+        ]),
+      ).toStrictEqual([
+        ['relay.example.com', 8443],
+        ['relay.example.com', 80],
+        ['relay.example.com', 443],
+      ]);
+    });
+
+    it('should leave the server out for a relay address that is not a URL', async () => {
+      await channel.tracePromise(async () => undefined, ctx({ host: 'ws://' }));
+      const [span] = spans();
+      expect(span.attributes['server.address']).toBeUndefined();
+      expect(span.attributes['server.port']).toBeUndefined();
     });
 
     it('should end the span on a synchronous throw', () => {

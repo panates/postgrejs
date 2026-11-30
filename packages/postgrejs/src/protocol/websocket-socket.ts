@@ -23,7 +23,7 @@ const defaultFactory: WebSocketFactory = url => {
   const Ctor = (globalThis as any).WebSocket;
   if (!Ctor)
     throw new Error(
-      'The webSocket option needs a global WebSocket, which this runtime does not have.',
+      'A ws:// or wss:// host needs a global WebSocket, which this runtime does not have.',
     );
   return new Ctor(url) as WebSocketLike;
 };
@@ -32,10 +32,11 @@ const defaultFactory: WebSocketFactory = url => {
  * A `net.Socket`-shaped view of a WebSocket that carries the PostgreSQL
  * protocol unchanged, one binary frame per write.
  *
- * It is what a connection uses when the `webSocket` option is set: in a
- * browser, which cannot open a TCP socket, and anywhere else that reaches
- * PostgreSQL through a WebSocket relay. The relay decides which server the
- * bytes go to, so `connect()` ignores the host and port it is given.
+ * It is what a connection uses when its host is a `ws://` or `wss://`
+ * address: in a browser, which cannot open a TCP socket, and anywhere else
+ * that reaches PostgreSQL through a WebSocket relay. The relay decides
+ * which server the bytes go to, so `connect()` ignores the host and port
+ * it is given.
  */
 /* Same shape as WorkerdSocket for the same reason: PgSocket talks to a
    structural ClientSocket, and this is the whole of that contract a

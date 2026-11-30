@@ -1,3 +1,4 @@
+import net from 'node:net';
 import { expect } from 'expect';
 import { PgSocket } from '../../src/protocol/pg-socket.js';
 import {
@@ -222,22 +223,33 @@ describe('WebSocketSocket', () => {
   });
 });
 
-describe('PgSocket with the webSocket option', () => {
+describe('PgSocket with a WebSocket host', () => {
   it('should refuse PostgreSQL-level TLS over the relay', () => {
     for (const tlsOption of [
       { ssl: {} },
       { requireSSL: true },
       { sslNegotiation: 'direct' as const, ssl: {} },
     ]) {
-      const s = new PgSocket({ webSocket: 'wss://relay.test', ...tlsOption });
+      const s = new PgSocket({ host: 'wss://relay.test', ...tlsOption });
       expect(() => s.connect()).toThrow(/wss:\/\/ address for encryption/);
     }
   });
 
-  it('should open a WebSocket rather than a TCP socket', () => {
-    const s = new PgSocket({ webSocket: 'wss://relay.test' });
-    const created = (s as any)._createSocket();
-    expect(created).toBeInstanceOf(WebSocketSocket);
-    created.destroy();
+  it('should refuse it when any host in the list is a relay', () => {
+    const s = new PgSocket({
+      hosts: [{ host: 'db1' }, { host: 'ws://relay.test' }],
+      requireSSL: true,
+    });
+    expect(() => s.connect()).toThrow(/over a WebSocket relay/);
+  });
+
+  it('should choose the socket by the host it is for', () => {
+    const s = new PgSocket({});
+    const ws = (s as any)._createSocket({ host: 'WSS://relay.test/pg' });
+    expect(ws).toBeInstanceOf(WebSocketSocket);
+    ws.destroy();
+    const tcp = (s as any)._createSocket({ host: 'db.example.com' });
+    expect(tcp).toBeInstanceOf(net.Socket);
+    tcp.destroy();
   });
 });

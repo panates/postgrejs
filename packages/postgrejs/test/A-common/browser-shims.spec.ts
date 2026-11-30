@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { expect } from 'expect';
 import { md5 } from '../../browser/md5.js';
 import { createHash } from '../../browser/shims/crypto.js';
+import { WorkerdSocket } from '../../browser/shims/workerd-socket.js';
 
 /**
  * The MD5 the browser build carries, since WebCrypto has none. Node keeps
@@ -61,5 +62,12 @@ describe('browser build: MD5', () => {
 
   it('should refuse any other algorithm', () => {
     expect(() => createHash('sha256')).toThrow(/not available in the browser/);
+  });
+});
+
+describe('browser build: Cloudflare Workers socket', () => {
+  it('should refuse to be constructed and match no socket', () => {
+    expect(() => new WorkerdSocket()).toThrow(/no Cloudflare Workers socket/);
+    expect({} instanceof WorkerdSocket).toBe(false);
   });
 });

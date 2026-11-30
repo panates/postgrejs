@@ -3,7 +3,7 @@ import { Connection, DataTypeOIDs, Pool } from 'postgrejs';
 import { startWsRelay, type WsRelay } from '../_support/ws-relay.js';
 
 /**
- * The `webSocket` option against a real server, through the simplest
+ * A `ws://` host against a real server, through the simplest
  * relay there is: one TCP connection per WebSocket, bytes copied
  * unchanged. Every message of the protocol crosses the WebSocket here,
  * so these are the same checks a browser would need to pass.
@@ -11,14 +11,11 @@ import { startWsRelay, type WsRelay } from '../_support/ws-relay.js';
 describe('Connecting through a WebSocket relay', function () {
   let relay: WsRelay;
   let connection: Connection;
-  /* A host and port where nothing listens, beside the relay's address:
-     traffic that skipped the relay would be refused at once, so every
-     test here fails unless it really went through the WebSocket. */
-  const viaRelay = () => ({
-    webSocket: relay.url,
-    host: '127.0.0.1',
-    port: 1,
-  });
+  /* A port where nothing listens beside the relay's address: a
+     connection that dialled host and port over TCP instead would be
+     refused at once, so every test here fails unless it really went
+     through the WebSocket. */
+  const viaRelay = () => ({ host: relay.url, port: 1 });
 
   before(async function () {
     // Node 22 has a global WebSocket; Bun has one too.
@@ -143,7 +140,7 @@ describe('Connecting through a WebSocket relay', function () {
 
   it('should fail cleanly when nothing answers at the address', async () => {
     connection = new Connection({
-      webSocket: 'ws://127.0.0.1:9',
+      host: 'ws://127.0.0.1:9',
       connectTimeoutMs: 2000,
     });
     await expect(connection.connect()).rejects.toThrow(/WebSocket/);
