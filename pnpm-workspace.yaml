@@ -7,10 +7,12 @@ packages:
 # installed on the day it appears too.
 minimumReleaseAge: 0
 
-# pnpm blocks install scripts by default. These two are allowed because both
-# ship a native binary they build or fetch on install: @swc/core is what
-# compiles TypeScript for the tests and the benchmarks, and unrs-resolver is
-# the module resolver eslint's import plugin uses.
+# pnpm blocks install scripts by default. These three are allowed because
+# each ships a native binary it builds or fetches on install: @swc/core is
+# what compiles TypeScript for the tests and the benchmarks, unrs-resolver is
+# the module resolver eslint's import plugin uses, and esbuild bundles the
+# browser build.
 allowBuilds:
   '@swc/core': true
+  esbuild: true
   unrs-resolver: true

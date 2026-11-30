@@ -43,8 +43,9 @@ The `nodejs_compat` flag is required. Without it the bundle fails on the first `
 
 - Connecting, querying, and every decode path - the wire protocol needs nothing the runtime
   does not have.
-- SCRAM and MD5 authentication. The primitives are all present and synchronous under
-  `nodejs_compat`: `randomBytes`, `createHash`, `createHmac`, `pbkdf2Sync`.
+- SCRAM and MD5 authentication. SCRAM runs on WebCrypto, which the runtime has natively; MD5
+  uses `createHash('md5')` from `nodejs_compat`. Both logged in against PostgreSQL 18 under
+  wrangler dev 4.169, once SCRAM had moved off `node:crypto`.
 - Prepared statements, cursors, `COPY`, large objects - none of them touch the runtime
   differently from a query.
 

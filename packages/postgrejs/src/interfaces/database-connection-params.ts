@@ -28,6 +28,32 @@ export interface DatabaseConnectionParams {
   host?: string;
   /** Port the server listens on. */
   port?: number;
+  /**
+   * The address of a WebSocket relay to reach PostgreSQL through,
+   * `wss://` or `ws://`. When set, the connection opens a WebSocket to it
+   * instead of a TCP socket to `host` and `port`, and sends the
+   * PostgreSQL protocol over it unchanged, one binary frame per write;
+   * the relay decides which server the bytes go to.
+   *
+   * This is how a browser connects, since a browser cannot open a TCP
+   * socket, and it works the same on Node, Bun, Deno and edge runtimes
+   * that have a global `WebSocket`.
+   *
+   * Encryption is the WebSocket's: use `wss://`. TLS between this client
+   * and PostgreSQL is not negotiated over the relay, so `ssl`,
+   * `requireSSL` and `sslNegotiation: 'direct'` are refused together
+   * with this option, and SCRAM runs without channel binding.
+   *
+   * @example
+   * ```ts
+   * const connection = new Connection({
+   *   webSocket: 'wss://gateway.example.com/postgres',
+   *   user: 'app',
+   *   password: '...',
+   * });
+   * ```
+   */
+  webSocket?: string;
   /** Role to connect as. */
   user?: string;
   /**

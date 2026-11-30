@@ -16,6 +16,7 @@ import { DatabaseError } from './database-error.js';
 import { Frontend } from './frontend.js';
 import { Protocol } from './protocol.js';
 import { SASL } from './sasl.js';
+import { WebSocketSocket } from './websocket-socket.js';
 import { WorkerdSocket } from './workerd-socket.js';
 
 const DEFAULT_PORT_NUMBER = 5432;
@@ -169,6 +170,12 @@ export class PgSocket extends SafeEventEmitter {
   connect() {
     if (this._socket) return;
     const options = this.options;
+    if (options.webSocket && wantsTls(options))
+      throw new Error(
+        'TLS to PostgreSQL cannot be negotiated over the webSocket relay; ' +
+          'use a wss:// address for encryption and leave ssl, requireSSL and ' +
+          "sslNegotiation: 'direct' unset",
+      );
     this._hosts = options.hosts?.length
       ? options.hosts
       : [{ host: options.host || 'localhost', port: options.port }];
@@ -180,17 +187,7 @@ export class PgSocket extends SafeEventEmitter {
     this._sessionAttrsChecked = false;
     this._state = ConnectionState.CONNECTING;
     const target = this._hosts[this._hostIndex];
-    /* Workerd cannot upgrade a `net.Socket`, and the socket that can be
-       upgraded has to be opened as one from the start - `secureTransport:
-       'starttls'` is a connect-time choice, not a later one. So the kind
-       of socket is decided here, by whether TLS is going to be asked for
-       at all. The plain path stays on `node:net`, which works there. */
-    const socket: ClientSocket = (this._socket =
-      isWorkerd() &&
-      wantsTls(this.options) &&
-      this.options.sslNegotiation !== 'direct'
-        ? new WorkerdSocket(true)
-        : new net.Socket());
+    const socket: ClientSocket = (this._socket = this._createSocket());
 
     const errorHandler = (err: Error) => {
       this._state = ConnectionState.CLOSED;
@@ -234,6 +231,26 @@ export class PgSocket extends SafeEventEmitter {
     if (target.host && target.host.startsWith('/')) {
       socket.connect(path.join(target.host, '/.s.PGSQL.' + port));
     } else socket.connect(port, target.host || 'localhost');
+  }
+
+  /**
+   * The socket a connection, or a cancel request, is opened on.
+   *
+   * @returns A WebSocket when `webSocket` is set, else a TCP socket.
+   */
+  /* Workerd cannot upgrade a `net.Socket`, and the socket that can be
+     upgraded has to be opened as one from the start - `secureTransport:
+     'starttls'` is a connect-time choice, not a later one. So the kind
+     of socket is decided here, by whether TLS is going to be asked for
+     at all. The plain path stays on `node:net`, which works there. */
+  protected _createSocket(): ClientSocket {
+    if (this.options.webSocket)
+      return new WebSocketSocket(this.options.webSocket);
+    return isWorkerd() &&
+      wantsTls(this.options) &&
+      this.options.sslNegotiation !== 'direct'
+      ? new WorkerdSocket(true)
+      : new net.Socket();
   }
 
   /**
@@ -369,7 +386,7 @@ export class PgSocket extends SafeEventEmitter {
     const target = this._hosts[this._hostIndex];
 
     return new Promise<void>((resolve, reject) => {
-      const socket = new net.Socket();
+      const socket = this._createSocket();
       const fail = (err: Error) => {
         socket.destroy();
         reject(err);

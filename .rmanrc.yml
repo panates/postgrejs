@@ -19,5 +19,7 @@ changelog:
   run:
     build:
       # After the preset's own step, which copies the root README into build/: npm gets
-      # the README without the dark-theme logos GitHub hides on a light page.
-      after: "${{ [...value, 'node ../../support/npm-readme.mjs build/README.md'] }}"
+      # the README without the dark-theme logos GitHub hides on a light page. Then the
+      # browser bundle goes to build/browser/, where the package's `browser` export
+      # condition points.
+      after: "${{ [...value, 'node ../../support/npm-readme.mjs build/README.md', 'node browser/build.mjs'] }}"
