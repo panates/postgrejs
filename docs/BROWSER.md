@@ -9,7 +9,7 @@ changes, and no extension is needed.
 import { Connection } from 'postgrejs';
 
 const db = new Connection({
-  webSocket: 'wss://relay.example.com/postgres',
+  host: 'wss://relay.example.com/postgres',
   user: 'alice',
   password: '...',
   database: 'app',
@@ -19,9 +19,12 @@ const r = await db.query('select now() as t', { objectRows: true });
 await db.close();
 ```
 
-`host` and `port` are not used when `webSocket` is set: the relay decides which server the bytes
-go to. The option works the same on any runtime with a global `WebSocket`; CI runs its tests on
-Node and Bun.
+A `host` that starts with `ws://` or `wss://` is a relay's address, the way a `host` that starts
+with `/` is a Unix socket directory. `port` is not used: the relay decides which server the bytes
+go to. The address can also come from `PGHOST`, a bare connection string
+(`new Connection('wss://...')`), or the `host` parameter of a `postgres://` URL, and it can sit in
+a list of hosts beside ordinary ones. It works the same on any runtime with a global `WebSocket`;
+CI runs its tests on Node and Bun.
 
 ## Installing
 
@@ -86,7 +89,7 @@ application role. For that, keep the queries on a server.
 
 **Encryption is the WebSocket's.** Use a `wss://` address. TLS between the client and PostgreSQL
 is not negotiated over the relay, so `ssl`, `requireSSL` and `sslNegotiation: 'direct'` are
-refused together with `webSocket`, and SCRAM runs without channel binding. The leg from the relay
+refused with a relay address, and SCRAM runs without channel binding. The leg from the relay
 to the database is the relay's to protect.
 
 ## Authentication
@@ -107,7 +110,7 @@ PostgreSQL 18:
 - a server error, then the connection used again
 - cancelling a running query (SQLSTATE 57014)
 - a `Pool` running queries in parallel
-- a connection without `webSocket` refused, with a message that names the option
+- a connection to an ordinary host refused, with a message that says to use a `wss://` one
 
 On every push, CI also runs the full set of WebSocket tests on Node and Bun through the same kind
 of relay: the extended protocol, prepared statements, cursors, `LISTEN`/`NOTIFY`, cancelling and
@@ -117,4 +120,5 @@ pooling. It builds the browser bundle, checks that it imports nothing, and conne
 
 - **TLS options** (`ssl`, `requireSSL`, `sslNegotiation`): refused, see above.
 - **Unix domain sockets**: a browser has no filesystem to put one on.
-- **A connection without `webSocket`**: refused with an error that names the option.
+- **An ordinary host**: a TCP connection is refused with an error that says to use a `ws://` or
+  `wss://` address.

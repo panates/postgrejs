@@ -24,36 +24,34 @@ export interface DatabaseConnectionParams {
    * by one that was left in the object.
    */
   connectionString?: string;
-  /** Host name, IP, or the directory of a unix socket. */
-  host?: string;
-  /** Port the server listens on. */
-  port?: number;
   /**
-   * The address of a WebSocket relay to reach PostgreSQL through,
-   * `wss://` or `ws://`. When set, the connection opens a WebSocket to it
-   * instead of a TCP socket to `host` and `port`, and sends the
-   * PostgreSQL protocol over it unchanged, one binary frame per write;
-   * the relay decides which server the bytes go to.
+   * Host name, IP, the directory of a unix socket, or the `ws://` or
+   * `wss://` address of a WebSocket relay.
    *
-   * This is how a browser connects, since a browser cannot open a TCP
-   * socket, and it works the same on Node, Bun, Deno and edge runtimes
-   * that have a global `WebSocket`.
+   * A relay address opens a WebSocket instead of a TCP socket and sends
+   * the PostgreSQL protocol over it unchanged, one binary frame per
+   * write; the relay decides which server the bytes go to, so `port` is
+   * not used. This is how a browser connects, since a browser cannot open
+   * a TCP socket, and it works the same on any runtime with a global
+   * `WebSocket`.
    *
-   * Encryption is the WebSocket's: use `wss://`. TLS between this client
-   * and PostgreSQL is not negotiated over the relay, so `ssl`,
-   * `requireSSL` and `sslNegotiation: 'direct'` are refused together
-   * with this option, and SCRAM runs without channel binding.
+   * Over a relay, encryption is the WebSocket's: use `wss://`. TLS between
+   * this client and PostgreSQL is not negotiated through it, so `ssl`,
+   * `requireSSL` and `sslNegotiation: 'direct'` are refused with a relay
+   * address, and SCRAM runs without channel binding.
    *
    * @example
    * ```ts
    * const connection = new Connection({
-   *   webSocket: 'wss://gateway.example.com/postgres',
+   *   host: 'wss://relay.example.com/postgres',
    *   user: 'app',
    *   password: '...',
    * });
    * ```
    */
-  webSocket?: string;
+  host?: string;
+  /** Port the server listens on. Not used for a WebSocket relay address. */
+  port?: number;
   /** Role to connect as. */
   user?: string;
   /**

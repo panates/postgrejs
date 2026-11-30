@@ -50,7 +50,7 @@ describe('Package exports', () => {
 
   it('should give an edge runtime without TCP the browser build', () => {
     // Next.js's edge runtime asks for edge-light, worker, browser; it has
-    // fetch and WebSocket but no sockets, so webSocket is its only way in.
+    // fetch and WebSocket but no sockets, so a WebSocket host is its only way in.
     expect(
       resolve(exportsOfRoot, ['edge-light', 'worker', 'browser', 'import']),
     ).toStrictEqual('./browser/index.js');

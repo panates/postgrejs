@@ -59,15 +59,14 @@ describe('Browser build', function () {
     const code = readFileSync(outfile, 'utf8');
     // The unminified bundle is over 850 kB.
     expect(code.length).toBeLessThan(500 * 1024);
-    expect(new pg.Connection({ webSocket: relay.url }).constructor.name).toBe(
+    expect(new pg.Connection({ host: relay.url }).constructor.name).toBe(
       'Connection',
     );
   });
 
   it('should connect and query through a WebSocket', async () => {
     const connection = new pg.Connection({
-      webSocket: relay.url,
-      host: '127.0.0.1',
+      host: relay.url,
       port: 1,
     });
     await connection.connect();
@@ -85,10 +84,10 @@ describe('Browser build', function () {
     }
   });
 
-  it('should explain that a browser needs webSocket', async () => {
+  it('should explain that a browser needs a WebSocket host', async () => {
     const connection = new pg.Connection({ host: '127.0.0.1' });
     await expect(connection.connect()).rejects.toThrow(
-      /set the webSocket option/i,
+      /set host to the ws:\/\/ or wss:\/\/ address/i,
     );
   });
 
@@ -96,7 +95,7 @@ describe('Browser build', function () {
     const user = process.env.LOGIN_MD5;
     if (!user) return this.skip();
     const connection = new pg.Connection({
-      webSocket: relay.url,
+      host: relay.url,
       user,
       password: user,
     });
@@ -108,7 +107,7 @@ describe('Browser build', function () {
     const user = process.env.LOGIN_SCRAM;
     if (!user) return this.skip();
     const connection = new pg.Connection({
-      webSocket: relay.url,
+      host: relay.url,
       user,
       password: user,
     });

@@ -11,6 +11,39 @@ import {
 } from '@opentelemetry/api';
 import type { PoolLike } from './types.js';
 
+/**
+ * `server.address` and `server.port` for a host, or nothing when there is
+ * no host to name.
+ *
+ * @param host The host as the driver has it: a name or IP, a unix socket
+ * directory, or the `ws://` or `wss://` address of a WebSocket relay.
+ * @param port The port beside it, used for a name or IP only.
+ * @returns The attributes.
+ */
+/* A relay is the server this client talks to, so it is named by its own
+   host and port rather than by the whole URL, which is not an address the
+   conventions allow; its path and query can also carry a token. */
+export function serverAttributes(host?: string, port?: number): Attributes {
+  if (!host) return {};
+  // A host starting with a slash is a unix socket directory.
+  if (host.startsWith('/')) return { 'server.address': host };
+  if (/^wss?:\/\//i.test(host)) {
+    let url: URL;
+    try {
+      url = new URL(host);
+    } catch {
+      // Not an address the WebSocket could open either; the connection
+      // reports that, and the span should not throw over it.
+      return {};
+    }
+    return {
+      'server.address': url.hostname,
+      'server.port': url.port ? +url.port : url.protocol === 'wss:' ? 443 : 80,
+    };
+  }
+  return { 'server.address': host, 'server.port': port };
+}
+
 /* Advised by the database metric conventions. */
 const DURATION_BUCKETS = [0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10];
 const ROW_BUCKETS = [
@@ -411,10 +444,7 @@ export class PostgrejsMetrics {
     const { name, database, host, port } = pool.config;
     attributes = { 'db.system.name': 'postgresql' };
     if (database) attributes['db.namespace'] = database;
-    if (host) {
-      attributes['server.address'] = host;
-      if (!host.startsWith('/')) attributes['server.port'] = port || 5432;
-    }
+    Object.assign(attributes, serverAttributes(host, port || 5432));
     /* The conventions' fallbacks when a pool has no name: the database,
        then the server, then the database system. */
     attributes['db.client.connection.pool.name'] =

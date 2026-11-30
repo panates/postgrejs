@@ -8,6 +8,7 @@ import { ConnectionState } from '../constants.js';
 import type { ConnectionConfiguration } from '../interfaces/database-connection-params.js';
 import { SafeEventEmitter } from '../safe-event-emitter.js';
 import type { Callback, Maybe } from '../types.js';
+import { isWebSocketHost } from '../util/connection-config.js';
 import { isWorkerd } from '../util/runtime.js';
 import { Backend } from './backend.js';
 import { signatureHashOfCertificate } from './cert-signature.js';
@@ -170,15 +171,16 @@ export class PgSocket extends SafeEventEmitter {
   connect() {
     if (this._socket) return;
     const options = this.options;
-    if (options.webSocket && wantsTls(options))
+    const hosts = options.hosts?.length
+      ? options.hosts
+      : [{ host: options.host || 'localhost', port: options.port }];
+    if (wantsTls(options) && hosts.some(h => isWebSocketHost(h.host)))
       throw new Error(
-        'TLS to PostgreSQL cannot be negotiated over the webSocket relay; ' +
+        'TLS to PostgreSQL cannot be negotiated over a WebSocket relay; ' +
           'use a wss:// address for encryption and leave ssl, requireSSL and ' +
           "sslNegotiation: 'direct' unset",
       );
-    this._hosts = options.hosts?.length
-      ? options.hosts
-      : [{ host: options.host || 'localhost', port: options.port }];
+    this._hosts = hosts;
     this._hostIndex = 0;
     this._connectToHost();
   }
@@ -187,7 +189,7 @@ export class PgSocket extends SafeEventEmitter {
     this._sessionAttrsChecked = false;
     this._state = ConnectionState.CONNECTING;
     const target = this._hosts[this._hostIndex];
-    const socket: ClientSocket = (this._socket = this._createSocket());
+    const socket: ClientSocket = (this._socket = this._createSocket(target));
 
     const errorHandler = (err: Error) => {
       this._state = ConnectionState.CLOSED;
@@ -236,16 +238,16 @@ export class PgSocket extends SafeEventEmitter {
   /**
    * The socket a connection, or a cancel request, is opened on.
    *
-   * @returns A WebSocket when `webSocket` is set, else a TCP socket.
+   * @param target The host it is for.
+   * @returns A WebSocket for a `ws://` or `wss://` host, else a TCP socket.
    */
   /* Workerd cannot upgrade a `net.Socket`, and the socket that can be
      upgraded has to be opened as one from the start - `secureTransport:
      'starttls'` is a connect-time choice, not a later one. So the kind
      of socket is decided here, by whether TLS is going to be asked for
      at all. The plain path stays on `node:net`, which works there. */
-  protected _createSocket(): ClientSocket {
-    if (this.options.webSocket)
-      return new WebSocketSocket(this.options.webSocket);
+  protected _createSocket(target: { host: string }): ClientSocket {
+    if (isWebSocketHost(target.host)) return new WebSocketSocket(target.host);
     return isWorkerd() &&
       wantsTls(this.options) &&
       this.options.sslNegotiation !== 'direct'
@@ -386,7 +388,7 @@ export class PgSocket extends SafeEventEmitter {
     const target = this._hosts[this._hostIndex];
 
     return new Promise<void>((resolve, reject) => {
-      const socket = this._createSocket();
+      const socket = this._createSocket(target);
       const fail = (err: Error) => {
         socket.destroy();
         reject(err);

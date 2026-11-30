@@ -30,7 +30,7 @@ Directory layout of the driver:
   `build.mjs` bundles `src/` with esbuild, minified, and `shims/` stands in for each Node module the
   driver imports and for `src/protocol/workerd-socket.ts`; `rman build` writes the result to
   `build/browser/index.js`, which the package's `browser` export condition points at. A browser
-  connects only through the `webSocket` option; `docs/BROWSER.md` is the user-facing guide.
+  connects only through a `ws://` or `wss://` host; `docs/BROWSER.md` is the user-facing guide.
 
 Tests mirror this in `test/`:
 
