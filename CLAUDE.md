@@ -27,9 +27,10 @@ Directory layout of the driver:
   (`encodeBinary`/`decodeBinary`/`encodeText`/`decodeText`/`isType`, registered in `data-type-map.ts`).
 - `src/util/` - parsing/encoding helpers used across the above (array literals, dates, buffers, etc).
 - `browser/` - the browser build, outside `src/` so `tsc` does not compile it into the Node build.
-  `build.mjs` bundles `src/` with esbuild and `shims/` stands in for each Node module the driver
-  imports; `rman build` writes the result to `build/browser/index.js`, which the package's
-  `browser` export condition points at. A browser connects only through the `webSocket` option.
+  `build.mjs` bundles `src/` with esbuild, minified, and `shims/` stands in for each Node module the
+  driver imports and for `src/protocol/workerd-socket.ts`; `rman build` writes the result to
+  `build/browser/index.js`, which the package's `browser` export condition points at. A browser
+  connects only through the `webSocket` option; `docs/BROWSER.md` is the user-facing guide.
 
 Tests mirror this in `test/`:
 
