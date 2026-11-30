@@ -16,7 +16,9 @@ export interface WsRelay {
  * end, and the server it reaches is the one the rest of the suite uses.
  */
 export async function startWsRelay(): Promise<WsRelay> {
-  const host = process.env.PGHOST || 'localhost';
+  /* 127.0.0.1 rather than localhost, which Node resolves to ::1 first: CI's
+     pg_hba.conf lets the MD5 and SCRAM test users in over IPv4 only. */
+  const host = process.env.PGHOST || '127.0.0.1';
   const port = process.env.PGPORT ? parseInt(process.env.PGPORT, 10) : 5432;
   const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   const upstreams = new Set<net.Socket>();
