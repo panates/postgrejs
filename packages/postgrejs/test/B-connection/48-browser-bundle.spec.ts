@@ -50,6 +50,18 @@ describe('Browser build', function () {
     expect(code).not.toMatch(
       /require\(\s*["'](node:)?(net|tls|crypto|os|stream|events|buffer)["']\s*\)/,
     );
+    // Nor a computed one: the Workers socket, which builds its
+    // cloudflare:sockets specifier at run time, is replaced outright.
+    expect(code).not.toMatch(/["']sockets["']/);
+  });
+
+  it('should be minified, with class names kept', () => {
+    const code = readFileSync(outfile, 'utf8');
+    // The unminified bundle is over 850 kB.
+    expect(code.length).toBeLessThan(500 * 1024);
+    expect(new pg.Connection({ webSocket: relay.url }).constructor.name).toBe(
+      'Connection',
+    );
   });
 
   it('should connect and query through a WebSocket', async () => {

@@ -46,14 +46,37 @@ for (const [name, target] of Object.entries(nodeModules)) {
   alias[`node:${name}`] = target;
 }
 
+/*
+ * The Cloudflare Workers socket, swapped for a class nothing can construct.
+ * A browser is never workerd - wrangler takes the package's `workerd`
+ * condition before `browser` - so PgSocket only ever tests it with
+ * instanceof, which is then always false. Leaving the real one in would
+ * carry its `cloudflare:sockets` import into the bundle, and minifying
+ * strips the comments that keep webpack and Vite from warning about it.
+ */
+const workerdSocket = {
+  name: 'browser-workerd-socket',
+  setup(b) {
+    b.onResolve({ filter: /\/workerd-socket\.js$/ }, () => ({
+      path: shim('workerd-socket.ts'),
+    }));
+  },
+};
+
 /**
  * Writes the bundle.
  *
  * @param {{ outfile: string, minify?: boolean }} options Where to write it,
- *   and whether to minify.
+ *   and whether to minify; the shipped build is minified, so the tests
+ *   build it that way too unless told otherwise.
  * @returns {Promise<import('esbuild').Metafile>} What went into it.
  */
-export async function buildBrowser({ outfile, minify = false }) {
+/* Minified because every Node install downloads this file too: 868 kB
+   unminified took the package from 1.1 to 2.0 MB unpacked, and minified
+   it is 376 kB. keepNames costs 16 kB of that and keeps class names such
+   as Connection and DatabaseError readable in a browser console, where a
+   user has no source to map them back to. */
+export async function buildBrowser({ outfile, minify = true }) {
   const result = await build({
     entryPoints: [path.join(pkg, 'src/index.ts')],
     outfile,
@@ -62,7 +85,9 @@ export async function buildBrowser({ outfile, minify = false }) {
     format: 'esm',
     target: 'es2022',
     minify,
+    keepNames: true,
     alias,
+    plugins: [workerdSocket],
     inject: [shim('globals.ts')],
     metafile: true,
     logLevel: 'warning',
