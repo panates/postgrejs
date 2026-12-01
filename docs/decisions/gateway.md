@@ -3,8 +3,11 @@
 A browser cannot open a TCP socket, so it cannot speak to PostgreSQL. This repository will ship the
 pieces that let it: postgrejs running in the browser over a WebSocket, a proxy that relays that
 WebSocket to PostgreSQL, and an optional agent that lets the database reach the proxy without
-opening a port of its own. Nothing below is built yet. This page records what was decided on
-2026-11-28 and 2026-11-29, why, and what was set aside.
+opening a port of its own. The first of these, postgrejs in the browser, is done and on `dev` for
+3.17.0; the proxy and the agent are not built yet. This page records what was decided on 2026-11-28
+and 2026-11-29, why, and what was set aside.
+
+`docs/BROWSER.md` is the user's guide to the browser build and to the relay it connects through.
 
 ## What already exists, and what is left to add
 
@@ -33,6 +36,10 @@ browser (postgrejs) --wss--> proxy --TCP--> PostgreSQL                       (cl
 The WebSocket carries the PostgreSQL wire protocol unchanged, as binary frames. The proxy does not
 translate it, so SCRAM, transactions, cursors, `COPY` and `LISTEN/NOTIFY` keep working as they do
 over TCP.
+
+The client names the proxy as its host: `host: 'wss://gateway.example.com'`. A host that starts
+with `ws://` or `wss://` is what selects the WebSocket socket, the way a host that starts with `/`
+selects a Unix socket directory, and `port` is not used.
 
 Classic mode needs no agent: the proxy is given `host:port` and connects itself. It is the mode for
 managed databases, which do not let anyone install an agent beside them.
@@ -149,11 +156,25 @@ written against whichever behaviour ships first.
 
 ## postgrejs in the browser
 
-`PgSocket._connectToHost()` (`src/protocol/pg-socket.ts`) already chooses its socket behind a
-`ClientSocket` interface - `net.Socket`, or `WorkerdSocket` on Cloudflare - so a WebSocket socket
-fits there without touching the protocol code above it.
+Done in #124, #125 and #126, on `dev` for 3.17.0.
 
-### Measured on 2026-11-29
+- **The socket.** `src/protocol/websocket-socket.ts` meets the same structural `ClientSocket`
+  contract as `net.Socket` and `WorkerdSocket` (`src/protocol/pg-socket.ts`), and `PgSocket` picks it for a `ws://` or `wss://` host
+  (`isWebSocketHost()` in `src/util/connection-config.ts`). The protocol code above it did not
+  change. TLS options are refused with such a host, since TLS to PostgreSQL cannot be negotiated
+  through the relay; `wss://` is the encryption.
+- **The build.** `browser/build.mjs` bundles `src/` with esbuild, and `browser/shims/` stands in for
+  each Node module. The package's `browser` export condition points at the result. `workerd` comes
+  before `browser` in `exports`, because Cloudflare's bundler asks for both.
+- **Authentication.** SCRAM runs on WebCrypto (`crypto.subtle`) on every runtime, Node included,
+  and the SASL exchange awaits it. MD5 uses a JavaScript implementation in the browser build. No
+  channel binding is offered over a relay.
+- **Checked.** In Chrome 156 against PostgreSQL 18 through a relay, and in CI on Node with
+  PostgreSQL 12, 16 and 18, where the browser bundle logs in with SCRAM and with MD5.
+
+### Measured on 2026-11-29, before the build existed
+
+Kept as the record of what it took.
 
 The driver was bundled from `src/` with esbuild for `platform: 'browser'`, loaded in Chromium, and
 connected to PostgreSQL 18.6 through a thirteen-line Node relay that copies WebSocket frames to TCP
@@ -183,13 +204,21 @@ usable after it, `LISTEN`/`NOTIFY`, and close. All passed. The protocol code did
 78 KB and `buffer` 25 KB; `readable-stream` is needed only by COPY and large objects, so it can be
 loaded on demand later.
 
-**What is left.** Authentication: SCRAM calls `pbkdf2Sync`, `createHmac` and `createHash` from
-Node's synchronous `crypto`, and WebCrypto offers PBKDF2, HMAC and SHA-256 only asynchronously, so
-the SASL exchange in `PgSocket` has to await them. MD5 authentication has no WebCrypto equivalent
-and needs a small JavaScript MD5. Channel binding does not apply, since TLS ends at the proxy. The
-shims become a real browser build of the package, and the WebSocket socket becomes a supported
-option rather than a stand-in for `net`. The same work also makes postgrejs run on Deno and on edge
-runtimes without a Node compatibility layer.
+**What was left then** was authentication - SCRAM used Node's synchronous `crypto`, and MD5 has no
+WebCrypto equivalent - and turning the shims into a real build with the WebSocket socket as a
+supported option. Both are done (see above).
+
+### What the shipped build differs in
+
+- **Size.** 383 KB minified and 114 KB gzipped. esbuild's `minify` runs with `keepNames`, so
+  `Connection` and `DatabaseError` keep their names in a browser console.
+- **The Workers socket** is replaced by a stub through an esbuild plugin, so the bundle has no
+  `import(` left for a consumer's bundler to resolve. Minifying strips the `webpackIgnore` and
+  `@vite-ignore` comments that kept it out before.
+- **`readable-stream`** is still bundled whole. Loading it only when COPY or a large object needs
+  it has not been done.
+- **Other runtimes.** CI runs the WebSocket tests on Node and Bun. Deno and edge runtimes other
+  than Cloudflare Workers have not been tried.
 
 ## Rust for the gateway
 
@@ -212,7 +241,7 @@ TypeScript. Without the extension, Go would have been a reasonable and simpler c
 ### Layout
 
 ```
-packages/postgrejs/        the driver; the browser build and the WebSocket socket go here
+packages/postgrejs/        the driver, with the browser build and the WebSocket socket
 gateway/                   Rust workspace, outside pnpm-workspace.yaml
   crates/protocol/         tunnel protocol and token types, shared
   crates/core/             relay and session logic
@@ -223,9 +252,9 @@ gateway/                   Rust workspace, outside pnpm-workspace.yaml
 
 ### Tooling
 
-rman 2.47.0 versions, lints, builds and checks the dependencies of a Cargo workspace in the same
-lockstep release as the npm packages. The rman on the development machine was 2.39.0 when this
-was written, so it needs upgrading first.
+rman 2.47.0 and later (panates/rman#81) versions, lints, builds and checks the dependencies of a
+Cargo workspace in the same lockstep release as the npm packages. The development machine has
+2.47.2.
 
 - The root `.rmanrc.yml` keeps `extends: '@panates/rman-preset'`, adds the `rman:node` and
   `rman:cargo` presets - with the `rman:` prefix, since a bare `cargo` is read as an npm package -
@@ -249,8 +278,8 @@ esbuild does, can come later and needs nothing new from rman.
 
 ## Phases
 
-1. postgrejs in the browser: the browser build, the WebSocket socket, and SCRAM and MD5 on
-   WebCrypto. Bundling and running it is measured above; authentication is what remains.
+1. postgrejs in the browser: the browser build, the WebSocket socket, and SCRAM on WebCrypto with
+   MD5 in JavaScript. Done, on `dev` for 3.17.0.
 2. The proxy in classic mode: `wss`, `Origin` checking, SCRAM passing through, the relay.
 3. Sessions and tokens: the shared store, per-proxy keys, revocation over `NOTIFY`, closing live
    connections.
@@ -258,7 +287,7 @@ esbuild does, can come later and needs nothing new from rman.
 5. The PostgreSQL 18 `oauth` validator.
 6. The agent as a pgrx extension.
 
-Phases 1 and 2 do not depend on each other and can run side by side.
+Phase 2 is next.
 
 ## Still open
 
