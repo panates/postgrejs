@@ -1,6 +1,54 @@
 # Changelog
 
-<!-- rman:documented-up-to 28105485847511a71c081fe55891b1e25f96c148 -->
+<!-- rman:documented-up-to e537a55cdaa72df7a4d28e2ecd413be6e3274852 -->
+
+## v3.17.0 (2026-12-01)
+
+### ✨ Features
+
+- connect through a WebSocket relay with the webSocket option (2bc2470)
+- ship a browser build (1bea18d)
+- report the command tag's row count as rowCount (df961cf)
+
+### 🐛 Bug Fixes
+
+- stop cloudflare:sockets breaking esbuild bundles (b3399c8)
+
+### 🔧 Refactoring
+
+- **sasl:** compute SCRAM with WebCrypto instead of node:crypto (afa0737)
+- reach a WebSocket relay through host instead of a webSocket option (9d6d5b6)
+
+### 📚 Documentation
+
+- say what SCRAM runs on in Cloudflare Workers now (420350d)
+- add a guide for connecting from a browser (ed228e1)
+- record the design of the browser gateway (adbe1f9)
+- measure postgrejs running in a browser (c74bbe2)
+- **gateway:** mark the browser phase done and record what shipped (4b4bc5d)
+
+### 🧪 Tests
+
+- let the WebSocket relay deliver a cancel request (3f27c08)
+- point the WebSocket relay at 127.0.0.1 by default (90e1c24)
+
+### 📦 Build System
+
+- let esbuild run its install script (3d5fad5)
+- **browser:** minify the browser bundle and leave the Workers socket out (adf80fa)
+
+### 🤖 Continuous Integration
+
+- move actions/checkout to v7 (77c31db)
+- stop passing NPM_TOKEN to the release workflow (6fbf8be)
+
+### 🧹 Chores
+
+- **deps:** add the browser build's development dependencies (17ce7a7)
+- **deps:** upgrade temporal-polyfill and postgres (0b7a843)
+- **deps:** upgrade lightning-pool to 4.15.1 (001ca1f)
+
+---
 
 ## v3.16.1 (2026-11-29)
 
