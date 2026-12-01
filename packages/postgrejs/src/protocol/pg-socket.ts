@@ -8,6 +8,7 @@ import { ConnectionState } from '../constants.js';
 import type { ConnectionConfiguration } from '../interfaces/database-connection-params.js';
 import { SafeEventEmitter } from '../safe-event-emitter.js';
 import type { Callback, Maybe } from '../types.js';
+import { isWebSocketHost } from '../util/connection-config.js';
 import { isWorkerd } from '../util/runtime.js';
 import { Backend } from './backend.js';
 import { signatureHashOfCertificate } from './cert-signature.js';
@@ -16,6 +17,7 @@ import { DatabaseError } from './database-error.js';
 import { Frontend } from './frontend.js';
 import { Protocol } from './protocol.js';
 import { SASL } from './sasl.js';
+import { WebSocketSocket } from './websocket-socket.js';
 import { WorkerdSocket } from './workerd-socket.js';
 
 const DEFAULT_PORT_NUMBER = 5432;
@@ -169,9 +171,16 @@ export class PgSocket extends SafeEventEmitter {
   connect() {
     if (this._socket) return;
     const options = this.options;
-    this._hosts = options.hosts?.length
+    const hosts = options.hosts?.length
       ? options.hosts
       : [{ host: options.host || 'localhost', port: options.port }];
+    if (wantsTls(options) && hosts.some(h => isWebSocketHost(h.host)))
+      throw new Error(
+        'TLS to PostgreSQL cannot be negotiated over a WebSocket relay; ' +
+          'use a wss:// address for encryption and leave ssl, requireSSL and ' +
+          "sslNegotiation: 'direct' unset",
+      );
+    this._hosts = hosts;
     this._hostIndex = 0;
     this._connectToHost();
   }
@@ -180,17 +189,7 @@ export class PgSocket extends SafeEventEmitter {
     this._sessionAttrsChecked = false;
     this._state = ConnectionState.CONNECTING;
     const target = this._hosts[this._hostIndex];
-    /* Workerd cannot upgrade a `net.Socket`, and the socket that can be
-       upgraded has to be opened as one from the start - `secureTransport:
-       'starttls'` is a connect-time choice, not a later one. So the kind
-       of socket is decided here, by whether TLS is going to be asked for
-       at all. The plain path stays on `node:net`, which works there. */
-    const socket: ClientSocket = (this._socket =
-      isWorkerd() &&
-      wantsTls(this.options) &&
-      this.options.sslNegotiation !== 'direct'
-        ? new WorkerdSocket(true)
-        : new net.Socket());
+    const socket: ClientSocket = (this._socket = this._createSocket(target));
 
     const errorHandler = (err: Error) => {
       this._state = ConnectionState.CLOSED;
@@ -234,6 +233,26 @@ export class PgSocket extends SafeEventEmitter {
     if (target.host && target.host.startsWith('/')) {
       socket.connect(path.join(target.host, '/.s.PGSQL.' + port));
     } else socket.connect(port, target.host || 'localhost');
+  }
+
+  /**
+   * The socket a connection, or a cancel request, is opened on.
+   *
+   * @param target The host it is for.
+   * @returns A WebSocket for a `ws://` or `wss://` host, else a TCP socket.
+   */
+  /* Workerd cannot upgrade a `net.Socket`, and the socket that can be
+     upgraded has to be opened as one from the start - `secureTransport:
+     'starttls'` is a connect-time choice, not a later one. So the kind
+     of socket is decided here, by whether TLS is going to be asked for
+     at all. The plain path stays on `node:net`, which works there. */
+  protected _createSocket(target: { host: string }): ClientSocket {
+    if (isWebSocketHost(target.host)) return new WebSocketSocket(target.host);
+    return isWorkerd() &&
+      wantsTls(this.options) &&
+      this.options.sslNegotiation !== 'direct'
+      ? new WorkerdSocket(true)
+      : new net.Socket();
   }
 
   /**
@@ -369,7 +388,7 @@ export class PgSocket extends SafeEventEmitter {
     const target = this._hosts[this._hostIndex];
 
     return new Promise<void>((resolve, reject) => {
-      const socket = new net.Socket();
+      const socket = this._createSocket(target);
       const fail = (err: Error) => {
         socket.destroy();
         reject(err);
@@ -1139,13 +1158,15 @@ export class PgSocket extends SafeEventEmitter {
     }
   }
 
-  protected _resolvePassword(cb: (password: string) => void): void {
+  protected _resolvePassword(
+    cb: (password: string) => void | Promise<void>,
+  ): void {
     (async (): Promise<void> => {
       const pass =
         typeof this.options.password === 'function'
           ? await this.options.password()
           : this.options.password;
-      cb(pass || '');
+      await cb(pass || '');
     })().catch(err => this._handleError(err));
   }
 
@@ -1217,8 +1238,10 @@ export class PgSocket extends SafeEventEmitter {
       case Protocol.AuthenticationMessageKind.SASLContinue: {
         const saslSession = this._saslSession;
         if (!saslSession) throw new Error('SASL: Session not started yet');
-        this._resolvePassword(password => {
-          SASL.continueSession(saslSession, password, msg.data);
+        // The server sends nothing more until it has this answer, so the
+        // await cannot let a later message overtake it.
+        this._resolvePassword(async password => {
+          await SASL.continueSession(saslSession, password, msg.data);
           const buf = this._frontend.getSASLFinalMessage(saslSession);
           this._send(buf);
         });

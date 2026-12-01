@@ -15,6 +15,8 @@ package, see `.rmanrc.yml`):
 - At the root: the shared tooling (`tsconfig-*.json`, `.mocharc.cjs`, `.c8rc.json`, eslint, rman), `docs/`,
   `support/docker/` (the local PostgreSQL), and the README, which rman copies into the driver's build because
   the package has none of its own.
+- Planned, not built yet: `gateway/`, a Rust workspace with a WebSocket proxy and an agent that let a browser
+  reach PostgreSQL. What was decided and why is in `docs/decisions/gateway.md`; read it before starting on it.
 
 Directory layout of the driver:
 
@@ -26,6 +28,11 @@ Directory layout of the driver:
 - `src/data-types/` - one file per PostgreSQL type, each exporting a scalar `DataType` and its array counterpart
   (`encodeBinary`/`decodeBinary`/`encodeText`/`decodeText`/`isType`, registered in `data-type-map.ts`).
 - `src/util/` - parsing/encoding helpers used across the above (array literals, dates, buffers, etc).
+- `browser/` - the browser build, outside `src/` so `tsc` does not compile it into the Node build.
+  `build.mjs` bundles `src/` with esbuild, minified, and `shims/` stands in for each Node module the
+  driver imports and for `src/protocol/workerd-socket.ts`; `rman build` writes the result to
+  `build/browser/index.js`, which the package's `browser` export condition points at. A browser
+  connects only through a `ws://` or `wss://` host; `docs/BROWSER.md` is the user-facing guide.
 
 Tests mirror this in `test/`:
 

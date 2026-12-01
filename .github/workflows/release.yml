@@ -104,8 +104,8 @@ jobs:
     # Declared on the calling job, because that is what governs a reusable workflow's permissions.
     # `contents: write` is what `rman version --push` and the GitHub Release need; `id-token: write`
     # is what npm Trusted Publishing signs the provenance with, which both packages publish with.
+    # No `NPM_TOKEN` is passed: Trusted Publishing needs none, and the repository has none set - the
+    # 3.16.1 release ran with it empty and published both packages through OIDC.
     permissions:
       id-token: write
       contents: write
-    secrets:
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}

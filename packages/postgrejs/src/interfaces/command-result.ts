@@ -52,7 +52,27 @@ export interface CommandResult {
    * (MERGE reports its own total of inserted, updated and deleted rows,
    * and needs PostgreSQL 15+). Left undefined for every other command,
    * including SELECT - the count those report describes rows returned or
-   * moved, not rows affected.
+   * moved, not rows affected. `rowCount` has that count.
    */
   rowsAffected?: number;
+  /**
+   * The row count in the server's command tag, as sent, for every command
+   * whose tag carries one: INSERT, UPDATE, DELETE, MERGE, SELECT, MOVE,
+   * FETCH and COPY. Undefined for a command whose tag has no count, such as
+   * `SHOW` or `CREATE TABLE`, and when the statement stopped at
+   * `fetchCount` before completing.
+   *
+   * For SELECT and FETCH it is the number of rows returned, and for MOVE
+   * the number of rows the cursor moved past. It is the same figure `pg`
+   * reports as `rowCount`. A COPY runs through `copyTo()` or `copyFrom()`,
+   * whose streams have a `rowCount` of their own.
+   *
+   * @example
+   * ```ts
+   * const r = await connection.query('move 3 in cur');
+   * r.rowCount;     // 3
+   * r.rowsAffected; // undefined: a MOVE changes nothing
+   * ```
+   */
+  rowCount?: number;
 }

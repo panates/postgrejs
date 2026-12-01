@@ -26,7 +26,7 @@
     "@jsopen/objects": "^2.3.4",
     "doublylinked": "^2.5.6",
     "flexy-buffer": "^1.1.2",
-    "lightning-pool": "^4.15.0",
+    "lightning-pool": "^4.15.1",
     "power-tasks": "^1.14.2",
     "putil-promisify": "^1.10.1",
     "putil-varhelpers": "^1.7.0",
@@ -34,14 +34,20 @@
   },
   "devDependencies": {
     "@types/pg": "^8.23.1",
+    "@types/ws": "^8.18.2",
+    "buffer": "^6.0.3",
     "bun-types": "^1.4.5",
     "dotenv": "^18.0.10",
+    "esbuild": "^0.28.2",
+    "events": "^3.3.0",
     "expect": "^30.5.2",
     "pg": "^8.23.1",
     "pg-copy-streams": "^7.0.0",
-    "postgres": "^4.1.1",
-    "temporal-polyfill": "^1.0.8",
+    "postgres": "^4.2.0",
+    "readable-stream": "^4.8.0",
+    "temporal-polyfill": "^1.0.9",
     "tinybench": "^6.2.5",
+    "ws": "^8.23.1",
     "yargs": "^18.2.0"
   },
   "type": "module",
@@ -50,6 +56,8 @@
   "exports": {
     ".": {
       "types": "./index.d.ts",
+      "workerd": "./index.js",
+      "browser": "./browser/index.js",
       "default": "./index.js"
     },
     "./package.json": "./package.json"

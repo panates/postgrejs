@@ -4,6 +4,7 @@
     "./packages/*/test/**/*.*",
     "./packages/*/src/**/*.*",
     "./packages/*/benchmark/**/*.ts",
+    "./packages/*/browser/**/*.ts",
     "./support/*.d.mts"
   ],
   "compilerOptions": {

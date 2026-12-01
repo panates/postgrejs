@@ -18,10 +18,23 @@ export type CfConnect = (
 /* Imported where it is called rather than at the top of the file: the
    specifier does not resolve off workerd, and this module is reachable
    from a Node build through `pg-socket.ts`. Nothing awaits it unless a
-   connection is actually being made on that runtime. */
+   connection is actually being made on that runtime.
+
+   The specifier is put together at runtime so no bundler sees it. As a
+   string literal, esbuild, Rollup and Vite each try to resolve it when
+   an application bundles this package, and fail off workerd; the
+   webpackIgnore comment only ever spoke to webpack. On workerd the
+   runtime resolves it either way - checked under wrangler dev 4.169,
+   where an import of the assembled specifier returned `connect` and the
+   socket it made opened. test/A-common/bundling.spec.ts keeps a literal
+   from coming back. */
+const CLOUDFLARE_SOCKETS = ['cloudflare', 'sockets'].join(':');
 const importCfConnect = async (): Promise<CfConnect> =>
-  (await import(/* webpackIgnore: true */ 'cloudflare:sockets' as string))
-    .connect as CfConnect;
+  (
+    await import(
+      /* webpackIgnore: true */ /* @vite-ignore */ CLOUDFLARE_SOCKETS
+    )
+  ).connect as CfConnect;
 
 /**
  * A `net.Socket`-shaped view of a Cloudflare socket, for the part of it

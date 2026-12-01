@@ -166,6 +166,11 @@ and 18, Bun against 18 - so neither is a target that merely ought to work. Worke
 was measured by hand against PostgreSQL 18, a plain connection and a TLS one, and what the runtime does and does not
 allow is written down in [docs/CLOUDFLARE-WORKERS.md](docs/CLOUDFLARE-WORKERS.md).
 
+Browsers connect too, through a WebSocket relay that copies bytes to PostgreSQL: give its `wss://` address as the
+host and the bundler picks the package's browser build on its own. CI builds that bundle and logs in with it on
+every push, and it was run by hand in Chrome against PostgreSQL 18. What the relay must do and what it exposes are
+in [docs/BROWSER.md](docs/BROWSER.md).
+
 ## Installation
 
 ```bash
@@ -415,6 +420,8 @@ you open an issue please provide version of NodeJS and PostgreSQL server.
 - Cloudflare Workers - with `nodejs_compat`, and without TLS: the runtime has no way to trust a server
   certificate, so a database behind TLS is reached through Hyperdrive instead. See
   [docs/CLOUDFLARE-WORKERS.md](docs/CLOUDFLARE-WORKERS.md).
+- Browsers - through a WebSocket relay, given as a `ws://` or `wss://` host; encryption is the relay's `wss://`. See
+  [docs/BROWSER.md](docs/BROWSER.md).
 
 ## License
 

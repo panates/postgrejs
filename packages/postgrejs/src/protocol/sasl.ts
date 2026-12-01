@@ -1,9 +1,15 @@
-import crypto from 'crypto';
-
 /**
  * SCRAM-SHA-256, and the channel binding that ties it to the TLS
  * connection underneath.
  */
+/* The arithmetic runs on WebCrypto (`globalThis.crypto`), not node:crypto,
+   so the same code authenticates in a browser, where there is no
+   node:crypto. Node has had WebCrypto as a global since 19 and this
+   package requires 22. Measured on Node 24 at PostgreSQL's default 4096
+   iterations: PBKDF2 takes 0.31 ms through pbkdf2Sync and 0.32 ms through
+   subtle.deriveBits, with byte-identical output. What it costs is that
+   WebCrypto is asynchronous, so continueSession() returns a promise; the
+   test vector in test/A-common/sasl.spec.ts is RFC 7677's. */
 export namespace SASL {
   const CLIENT_KEY = 'Client Key';
   const SERVER_KEY = 'Server Key';
@@ -44,7 +50,9 @@ export namespace SASL {
     bindingData?: Buffer,
     supportsBinding?: boolean,
   ): Session {
-    const nonce = crypto.randomBytes(18).toString('base64');
+    const nonce = Buffer.from(
+      globalThis.crypto.getRandomValues(new Uint8Array(18)),
+    ).toString('base64');
     const gs2Header = bindingData
       ? GS2_BOUND
       : supportsBinding
@@ -69,11 +77,11 @@ export namespace SASL {
    * @param serverData The server's message.
    * @param channelBinding The binding data, when the mechanism uses it.
    */
-  export function continueSession(
+  export async function continueSession(
     session: Session,
     password: string,
     data: string,
-  ) {
+  ): Promise<void> {
     const s = data.toString();
     const items = s.split(',');
     let nonce = '';
@@ -120,15 +128,17 @@ export namespace SASL {
       session.nonce,
     )},${serverFirstMessage},${clientFinalMessageWithoutProof}`;
 
-    const saltPass = hi(password, salt, iteration);
-    const clientKey = hmac(saltPass, CLIENT_KEY);
-    const storedKey = hash(clientKey);
-    const clientSignature = hmac(storedKey, authMessage);
+    const saltPass = await hi(password, salt, iteration);
+    const clientKey = await hmac(saltPass, CLIENT_KEY);
+    const storedKey = await hash(clientKey);
+    const clientSignature = await hmac(storedKey, authMessage);
     const clientProofBytes = xor(clientKey, clientSignature);
     const clientProof = clientProofBytes.toString('base64');
 
-    const serverKey = hmac(saltPass, SERVER_KEY);
-    const serverSignatureBytes = hmac(serverKey, authMessage);
+    // Computed here rather than when the server's final message arrives,
+    // so finalizeSession() stays a synchronous comparison.
+    const serverKey = await hmac(saltPass, SERVER_KEY);
+    const serverSignatureBytes = await hmac(serverKey, authMessage);
     session.serverSignature = serverSignatureBytes.toString('base64');
     session.clientFinalMessage =
       clientFinalMessageWithoutProof + ',p=' + clientProof;
@@ -159,29 +169,50 @@ export namespace SASL {
     return `n=${username},r=${nonce}`;
   };
 
+  const subtle = () => globalThis.crypto.subtle;
+  const utf8 = (str: string) => new TextEncoder().encode(str);
+
   /**
    * Hi() is, essentially, PBKDF2 [RFC2898] with HMAC() as the
    * pseudorandom function (PRF) and with dkLen == output length of
    * HMAC() == output length of H()
    */
-  const hi = function (text: string, salt: string, iterations: number): Buffer {
-    return crypto.pbkdf2Sync(
-      text,
-      Buffer.from(salt, 'base64'),
-      iterations,
-      32,
-      'sha256',
+  const hi = async function (
+    text: string,
+    salt: string,
+    iterations: number,
+  ): Promise<Buffer> {
+    const key = await subtle().importKey('raw', utf8(text), 'PBKDF2', false, [
+      'deriveBits',
+    ]);
+    const bits = await subtle().deriveBits(
+      {
+        name: 'PBKDF2',
+        hash: 'SHA-256',
+        salt: new Uint8Array(Buffer.from(salt, 'base64')),
+        iterations,
+      },
+      key,
+      256,
     );
+    return Buffer.from(bits);
   };
 
   const encode64 = (str: string) => Buffer.from(str).toString('base64');
 
-  const hmac = function (key: Buffer, msg: string): Buffer {
-    return crypto.createHmac('sha256', key).update(msg).digest();
+  const hmac = async function (key: Buffer, msg: string): Promise<Buffer> {
+    const k = await subtle().importKey(
+      'raw',
+      new Uint8Array(key),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign'],
+    );
+    return Buffer.from(await subtle().sign('HMAC', k, utf8(msg)));
   };
 
-  const hash = function (data: Buffer): Buffer {
-    return crypto.createHash('sha256').update(data).digest();
+  const hash = async function (data: Buffer): Promise<Buffer> {
+    return Buffer.from(await subtle().digest('SHA-256', new Uint8Array(data)));
   };
 
   const xor = function (a: any, b: any): Buffer {

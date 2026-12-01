@@ -134,3 +134,98 @@ describe('rowsAffected', () => {
     expect(sel.rowsAffected).toBeUndefined();
   });
 });
+
+describe('rowCount', () => {
+  const conn = new Connection();
+
+  before(() => conn.connect());
+  after(() => conn.close(0));
+
+  it("should report a MOVE's and a FETCH's count", async () => {
+    await conn.query('begin');
+    try {
+      await conn.query(
+        'declare cur cursor for select * from generate_series(1, 10)',
+      );
+      const moved = await conn.query('move 3 in cur');
+      expect(moved.command).toStrictEqual('MOVE');
+      expect(moved.rowCount).toStrictEqual(3);
+      expect(moved.rowsAffected).toBeUndefined();
+      const fetched = await conn.query('fetch 2 from cur');
+      expect(fetched.rows).toStrictEqual([[4], [5]]);
+      expect(fetched.rowCount).toStrictEqual(2);
+      expect(fetched.rowsAffected).toBeUndefined();
+    } finally {
+      await conn.query('rollback');
+    }
+  });
+
+  it('should report the rows a SELECT returned', async () => {
+    const r = await conn.query('select * from generate_series(1, 4)');
+    expect(r.rowCount).toStrictEqual(4);
+    expect(r.rowsAffected).toBeUndefined();
+  });
+
+  it('should report the count of an INSERT, whose tag also has an oid', async () => {
+    // The tag is `INSERT 0 2`: the count is the second number.
+    await conn.query('create temp table t_count (id int4)');
+    try {
+      const r = await conn.query('insert into t_count values (1), (2)');
+      expect(r.rowCount).toStrictEqual(2);
+      expect(r.rowsAffected).toStrictEqual(2);
+    } finally {
+      await conn.query('drop table t_count');
+    }
+  });
+
+  it('should leave rowCount undefined for a tag without a count', async () => {
+    const r = await conn.query('show timezone');
+    expect(r.rows?.length).toStrictEqual(1);
+    expect(r.rowCount).toBeUndefined();
+  });
+
+  it('should leave rowCount undefined when fetchCount stopped the statement', async () => {
+    const r = await conn.query('select * from generate_series(1, 10)', {
+      fetchCount: 3,
+    });
+    expect(r.suspended).toStrictEqual(true);
+    expect(r.rows?.length).toStrictEqual(3);
+    expect(r.rowCount).toBeUndefined();
+  });
+
+  it('should keep reporting it once the statement is prepared', async () => {
+    // The third call binds the cached statement (executeReused), which
+    // sets rowCount on its own path.
+    for (let i = 0; i < 3; i++) {
+      const r = await conn.query('select * from generate_series(1, $1::int4)', {
+        params: [5],
+      });
+      expect(r.rowCount).toStrictEqual(5);
+    }
+  });
+
+  it('should report it through the simple query protocol', async () => {
+    const r = await conn.execute(
+      'select * from generate_series(1, 3); show timezone',
+    );
+    expect(r.results.map(x => x.rowCount)).toStrictEqual([3, undefined]);
+  });
+
+  it('should report it for each statement of a pipeline', async () => {
+    const [a, b] = await conn.pipeline([
+      'select * from generate_series(1, 2)',
+      'show timezone',
+    ]);
+    expect(a.rowCount).toStrictEqual(2);
+    expect(b.rowCount).toBeUndefined();
+  });
+
+  it('should report it for each parameter set of a batch', async () => {
+    await using st = await conn.prepare(
+      'select * from generate_series(1, $1::int4)',
+    );
+    const batch = await st.executeBatch([[2], [0], [3]]);
+    expect(batch.results.map(x => x.rowCount)).toStrictEqual([2, 0, 3]);
+    expect(batch.totalRowsAffected).toStrictEqual(0);
+  });
+});
