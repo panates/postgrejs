@@ -137,7 +137,8 @@ function isStaleCachedPlan(e: unknown): boolean {
 /**
  * Whether a command tag's row count describes rows the statement changed,
  * rather than rows it returned or moved. SELECT, FETCH, MOVE and COPY all
- * carry a count of their own that would be misleading as `rowsAffected`.
+ * carry a count of their own that would be misleading as `rowsAffected`;
+ * theirs is reported as `rowCount` instead, which every result carries.
  *
  * MERGE has reported its own total (inserted + updated + deleted) since
  * PostgreSQL 15; _handleCommandComplete() has always parsed it, and this
@@ -1233,6 +1234,7 @@ export class IntlConnection extends SafeEventEmitter {
               currentDeferred = undefined;
               // Ignore BEGIN command that we added to sql
               current.command = msg.command;
+              if (msg.rowCount != null) current.rowCount = msg.rowCount;
               if (reportsRowsAffected(current.command))
                 current.rowsAffected = msg.rowCount;
               if (timingEnabled)
@@ -1785,6 +1787,7 @@ export class IntlConnection extends SafeEventEmitter {
         }
       }
       if (suspended) result.suspended = true;
+      if (commandTag?.rowCount != null) result.rowCount = commandTag.rowCount;
       if (reportsRowsAffected(result.command))
         result.rowsAffected = commandTag?.rowCount;
       if (timingEnabled) result.executeTime = performance.now() - startTime;
@@ -2112,6 +2115,7 @@ export class IntlConnection extends SafeEventEmitter {
                     result.rows = rows;
                   }
                 }
+                if (msg.rowCount != null) result.rowCount = msg.rowCount;
                 if (reportsRowsAffected(result.command))
                   result.rowsAffected = msg.rowCount;
                 pendingFields = undefined;
@@ -2254,6 +2258,7 @@ export class IntlConnection extends SafeEventEmitter {
               case Protocol.BackendMessageCode.CommandComplete: {
                 const item: BatchCommandResult = {};
                 if (msg?.command) item.command = msg.command;
+                if (msg?.rowCount != null) item.rowCount = msg.rowCount;
                 if (reportsRowsAffected(item.command))
                   item.rowsAffected = msg.rowCount;
                 if (pendingRows && parsers && resultFields) {
@@ -2491,6 +2496,7 @@ export class IntlConnection extends SafeEventEmitter {
         }
       }
       if (suspended) result.suspended = true;
+      if (commandTag?.rowCount != null) result.rowCount = commandTag.rowCount;
       if (reportsRowsAffected(result.command))
         result.rowsAffected = commandTag?.rowCount;
       if (timingEnabled) result.executeTime = performance.now() - startTime;

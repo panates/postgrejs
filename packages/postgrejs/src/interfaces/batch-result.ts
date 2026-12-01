@@ -11,6 +11,8 @@ export interface BatchCommandResult {
   command?: string;
   /** Rows affected, for INSERT/UPDATE/DELETE/MERGE - as in QueryResult. */
   rowsAffected?: number;
+  /** The command tag's row count, for any command - as in QueryResult. */
+  rowCount?: number;
   /**
    * Rows this set returned, decoded the same way `execute()` decodes them
    * (including any `rowDecoder` given in the options). Only present when
