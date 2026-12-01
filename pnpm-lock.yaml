@@ -249,8 +249,8 @@ importers:
         specifier: ^1.1.2
         version: 1.1.2
       lightning-pool:
-        specifier: ^4.15.0
-        version: 4.15.0
+        specifier: ^4.15.1
+        version: 4.15.1
       power-tasks:
         specifier: ^1.14.2
         version: 1.14.2
@@ -1849,8 +1849,8 @@ packages:
     resolution: {integrity: sha512-+bT2uH4E5LGE7h/n3evcS/sQlJXCpIp6ym8OWJ5eV6+67Dsql/LaaT7qJBAt2rzfoa/5QBGBhxDix1dMt2kQKQ==}
     engines: {node: '>= 0.8.0'}
 
-  lightning-pool@4.15.0:
-    resolution: {integrity: sha512-y51LmbnUybEa4Ga1oBlMxd+q0gW+OwZAXGkHzXmOA9mmbi8azmNxNIZpnJ/DxaMLkX18U1g2odgb/EgltbtQNw==}
+  lightning-pool@4.15.1:
+    resolution: {integrity: sha512-QblHuNdoI9HygnUeftiAlmgpfP8E5akYErvpKfmO9DHi8ZhzeLYKGPv8biOQ1qk18PZaawdHz9Hsym2TFVhXBA==}
     engines: {node: '>=22'}
 
   locate-path@6.0.0:
@@ -3748,7 +3748,7 @@ snapshots:
       prelude-ls: 1.2.1
       type-check: 0.4.0
 
-  lightning-pool@4.15.0:
+  lightning-pool@4.15.1:
     dependencies:
       doublylinked: 2.5.6
       putil-promisify: 1.10.1
