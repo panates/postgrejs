@@ -32,6 +32,8 @@ on:
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
       - 'support/**'
+      # The Rust workspace: the proxy and its lockfile.
+      - 'gateway/**'
 
 # The workflow only ever reads the repository: it checks out, installs, and
 # runs tests. It publishes nothing - the coverage report leaves as an artifact
@@ -350,6 +352,120 @@ jobs:
         run: bunx --bun mocha --config .mocharc.cjs
         env:
           EXPECT_BUN: true
+          PGUSER: postgres
+          PGSOCKET: /var/run/postgresql
+          PGDATABASE: postgrejs_test
+          INIT_PG: true
+          LOGIN_MD5: postgrejs_test_md5
+          LOGIN_SCRAM: postgrejs_test_scram
+
+  gateway:
+    name: Gateway on PostgreSQL v18
+    # See the "test" job above for why this is no longer the release's merge guard as well.
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event_name == 'push' &&
+        !contains(github.event.head_commit.message, 'no-test')
+      )
+    # Pinned for the same reason as the "test" job above.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: PostgreSQL
+        run: |
+          date
+          echo "----- Removing pre-installed PostgreSQL -----"
+          psql --version || true
+          # Same as the "test-bun" job: see the "test" job for why the
+          # preinstalled version is discovered rather than named.
+          sudo systemctl stop postgresql || true
+          preinstalled=$(dpkg-query -W -f='${binary:Package} ${Status}\n' 'postgresql-*' 2>/dev/null \
+            | awk '$NF == "installed" && $1 ~ /^postgresql(-client)?-[0-9]+$/ { print $1 }')
+          if [ -n "$preinstalled" ]; then
+            echo "purging: $preinstalled"
+            sudo apt-get -y purge $preinstalled
+          fi
+          echo "----- Installing PostgreSQL 18 -----"
+          # See the "test" job above for the keyring and the Chrome source.
+          sudo install -d -m 0755 /etc/apt/keyrings
+          wget --quiet -O - https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/pgdg.gpg
+          echo "deb [signed-by=/etc/apt/keyrings/pgdg.gpg] http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo rm -f /etc/apt/sources.list.d/google-chrome.list \
+                     /etc/apt/sources.list.d/google-chrome.sources
+          sudo apt-get update
+          sudo apt-get -y install postgresql-18 postgresql-client-18
+          echo "----- Configuring -----"
+          sudo cp ./packages/postgrejs/test/_support/pg_hba.conf /etc/postgresql/18/main/pg_hba.conf
+          sudo sed -i 's/.*wal_level.*/wal_level = logical/' /etc/postgresql/18/main/postgresql.conf
+          sudo sed -i 's/.*max_prepared_transactions.*/max_prepared_transactions = 100/' /etc/postgresql/18/main/postgresql.conf
+          sudo sed -i 's/.*ssl = .*/ssl = on/' /etc/postgresql/18/main/postgresql.conf
+          openssl req -new -x509 -nodes -days 365 -text -subj "/CN=localhost" -extensions v3_req -config <(cat /etc/ssl/openssl.cnf <(printf "\n[v3_req]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=nonRepudiation,digitalSignature,keyEncipherment\nsubjectAltName=DNS:localhost")) -keyout server.key -out server.crt
+          sudo cp server.key /etc/postgresql/18/main/server.key
+          sudo cp server.crt /etc/postgresql/18/main/server.crt
+          sudo chmod og-rwx /etc/postgresql/18/main/server.key
+          echo "/usr/lib/postgresql/18/bin" >> "$GITHUB_PATH"
+          export POSTGRESQL_PATH="/usr/lib/postgresql/18/bin/postgres"
+          export INITDB_PATH="/usr/lib/postgresql/18/bin/initdb"
+          echo "----- Starting -----"
+          sudo systemctl enable postgresql
+          sudo systemctl start postgresql
+          sudo systemctl status postgresql
+          pg_isready
+          psql --version  # Check version to confirm
+          echo "----- hba_file -----"
+          sudo -u postgres psql -t -P format=unaligned -c 'show hba_file';
+
+      - name: Configure database environment
+        run: |
+          sudo -u postgres dropdb postgrejs_test --if-exists
+          sudo -u postgres psql -c "alter system set ssl=on;"
+          sudo -u postgres psql -c "drop user if exists postgrejs_test;"
+          sudo -u postgres psql -c "create user postgrejs_test;"
+          sudo -u postgres psql -c "alter system set password_encryption=md5;"
+          sudo -u postgres psql -c "select pg_reload_conf();"
+          sudo -u postgres psql -c "drop user if exists postgrejs_test_md5;"
+          sudo -u postgres psql -c "create user postgrejs_test_md5 with password 'postgrejs_test_md5'"
+          sudo -u postgres psql -c "alter system set password_encryption='scram-sha-256';"
+          sudo -u postgres psql -c "select pg_reload_conf();"
+          sudo -u postgres psql -c "drop user if exists postgrejs_test_scram;"
+          sudo -u postgres psql -c "create user postgrejs_test_scram with password 'postgrejs_test_scram'"
+          sudo -u postgres createdb postgrejs_test
+          sudo -u postgres psql -c "grant all on database postgrejs_test to postgrejs_test;"
+          sudo -u postgres psql -c "alter database postgrejs_test owner to postgrejs_test;"
+
+      - name: Setup Environment
+        uses: panates/gh-setup-node@v2
+        with:
+          node-version: '22'
+          rman-version: '2'
+          install: 'ci'
+
+      # rustup comes with the runner image; the toolchain is installed here so the job does not
+      # depend on whichever Rust the image happens to carry.
+      - name: Setup Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+          cargo --version
+
+      - name: Lint the Rust workspace
+        run: rman run lint
+
+      - name: Run the Rust tests
+        working-directory: gateway
+        run: cargo test --workspace --locked
+
+      # The whole suite, with the WebSocket tests relayed by the proxy instead of the Node relay.
+      # The SCRAM and MD5 users are set, so the browser bundle logs in through the proxy with both.
+      - name: Run the suite through the proxy
+        run: pnpm run test:gateway
+        env:
           PGUSER: postgres
           PGSOCKET: /var/run/postgresql
           PGDATABASE: postgrejs_test
