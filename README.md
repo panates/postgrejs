@@ -158,6 +158,10 @@ context to the server, where it shows up in `pg_stat_activity` and the server lo
       <a href="https://www.postgrejs.com/docs/guides/cloudflare-workers"><img src="https://www.postgrejs.com/img/cloudflare-logo.svg" alt="Cloudflare Workers" height="46"></a><br><br>
       <b><a href="https://www.postgrejs.com/docs/guides/cloudflare-workers">Cloudflare Workers</a></b><br>
     </td>
+    <td align="center" width="230" valign="top">
+      <a href="https://www.postgrejs.com/docs/guides/browsers"><img src="https://www.postgrejs.com/img/browser-chrome.svg" alt="Chrome" height="34"> <img src="https://www.postgrejs.com/img/browser-firefox.svg" alt="Firefox" height="34"> <img src="https://www.postgrejs.com/img/browser-safari.svg" alt="Safari" height="34"> <img src="https://www.postgrejs.com/img/browser-edge.svg" alt="Edge" height="34"></a><br><br>
+      <b><a href="https://www.postgrejs.com/docs/guides/browsers">Web Browsers</a></b><br>
+    </td>
   </tr>
 </table>
 
@@ -203,16 +207,16 @@ in · 🟡 partial or needs a separate package · ❌ not supported.
 | Feature                           |       PostgreJS        |          pg           |   postgres.js    |
 |:---------------------------------|:----------------------:|:-------------------:|:----------------:|
 | ***Packaging***                   |                        |                       |                  |
-| Packages to install               |           1            |    4 <sup>1</sup>     |        1         |
+| Packages to install               |           1            |    4     |        1         |
 | Module system                     |          ESM           |        ESM/CJS        |     ESM/CJS      |
-| Language                          |           TS           |    JS <sup>2</sup>    | JS <sup>3</sup>  |
-| Cloudflare Workers                |    ✅ <sup>28</sup>    |   🟡 <sup>29</sup>    | ✅ <sup>30</sup> |
+| Language                          |           TS           |    JS    | JS  |
+| Cloudflare Workers                |    ✅    |   🟡    | ✅ |
 | ***Wire protocol***               |                        |                       |                  |
 | Protocol version                  |          3.2           |          3.0          |       3.0        |
 | Simple Query protocol             |           ✅           |          ✅           |        ✅        |
 | Extended Query protocol           |           ✅           |          ✅           |        ✅        |
 | Text wire format                  |           ✅           |          ✅           |        ✅        |
-| Binary wire format                |           ✅           |    🟡 <sup>4</sup>    | ❌ <sup>5</sup>  |
+| Binary wire format                |           ✅           |    🟡    | ❌  |
 | Per-column format selection       |           ✅           |          ❌           |        ❌        |
 | Long cancel key (opt-in)          |           ✅           |          ❌           |        ❌        |
 | Legacy Function Call protocol     |           ✅           |          ❌           |        ❌        |
@@ -220,172 +224,61 @@ in · 🟡 partial or needs a separate package · ❌ not supported.
 | ***High-level API***              |                        |                       |                  |
 | Object and array row modes        |           ✅           |          ✅           |        ✅        |
 | Dynamic SQL helpers               |      ✅ `sql` tag      |          ❌           |        ✅        |
-| Per-query type mapping            |           ✅           |    ❌ <sup>6</sup>    | ❌ <sup>6</sup>  |
+| Per-query type mapping            |           ✅           |    ❌    | ❌  |
 | Query cancellation                |     ✅ AbortSignal     |          ✅           |        ✅        |
-| Per-query timeout                 |     ✅ AbortSignal     |          ✅           | ❌ <sup>7</sup>  |
+| Per-query timeout                 |     ✅ AbortSignal     |          ✅           | ❌  |
 | Reference counters                | Connection / Statement |          ❌           |        ❌        |
-| Caller kept in async error stacks |           ✅           |    🟡 <sup>8</sup>    | 🟡 <sup>9</sup>  |
+| Caller kept in async error stacks |           ✅           |    🟡    | 🟡  |
 | Error located in the SQL text     |    ✅ line and mark    |       🟡 offset       |    🟡 offset     |
 | TC39 Explicit Resource Management |           ✅           |          ❌           |        ❌        |
 | ***Querying***                    |                        |                       |                  |
 | Query parameters                  |           ✅           |          ✅           |        ✅        |
-| Parameter type casting            |           ✅           |   🟡 <sup>10</sup>    |        ✅        |
-| Prepared statements <sup>24</sup> |     ✅ automatic      |      ✅ manual       |   ✅ automatic   |
-| Statement-level rollback <sup>25</sup> |     ✅ automatic      |          ❌           |    🟡 manual     |
-| Scoped transaction helper <sup>26</sup> |     ✅ nests      |          ❌           |        ✅        |
-| Batch execution <sup>21</sup>     |           ✅           |          ❌           |        ❌        |
-| Multi-statement round trip <sup>23</sup> |     ✅     |          ❌           |        ❌        |
+| Parameter type casting            |           ✅           |   🟡    |        ✅        |
+| Prepared statements |     ✅ automatic      |      ✅ manual       |   ✅ automatic   |
+| Statement-level rollback |     ✅ automatic      |          ❌           |    🟡 manual     |
+| Scoped transaction helper |     ✅ nests      |          ❌           |        ✅        |
+| Batch execution     |           ✅           |          ❌           |        ❌        |
+| Multi-statement round trip |     ✅     |          ❌           |        ❌        |
 | Multi-statement scripts           |           ✅           |          ✅           |        ✅        |
-| Server-side cursors               |           ✅           |   🟡 <sup>11</sup>    |        ✅        |
-| `COPY TO` / `COPY FROM`           |           ✅           |   🟡 <sup>12</sup>    |        ✅        |
-| Binary COPY encoding <sup>22</sup> |           ✅           |          ❌           |        ❌        |
+| Server-side cursors               |           ✅           |   🟡    |        ✅        |
+| `COPY TO` / `COPY FROM`           |           ✅           |   🟡    |        ✅        |
+| Binary COPY encoding |           ✅           |          ❌           |        ❌        |
 | Row count after a COPY            |           ✅           |          ✅           |        ❌        |
 | ***Transaction management***      |                        |                       |                  |
 | Transaction API                   |           ✅           |          ❌           |        ✅        |
 | Savepoints                        |           ✅           |          ❌           |        ✅        |
-| Two-phase commit API              |           ✅           |          ❌           | 🟡 <sup>13</sup> |
+| Two-phase commit API              |           ✅           |          ❌           | 🟡 |
 | ***Session management***          |                        |                       |                  |
 | Built-in connection pool          |           ✅           |          ✅           |   ✅ implicit    |
 | Pipelining on one connection      |     ✅ opt-in/call     |   ✅ opt-in/client    |   ✅ automatic   |
-| Graceful shutdown                 |           ✅           |   ❌ <sup>14</sup>    |        ✅        |
+| Graceful shutdown                 |           ✅           |   ❌    |        ✅        |
 | Multiple hosts                    |           ✅           |          ❌           |        ✅        |
-| LISTEN/NOTIFY                     |           ✅           |   🟡 <sup>15</sup>    |        ✅        |
+| LISTEN/NOTIFY                     |           ✅           |   🟡    |        ✅        |
+| Web browser support               |           ✅           |          ❌           |        ❌        |
 | ***Data types***                  |                        |                       |                  |
-| Text encoders                     |          125           | generic <sup>16</sup> |        14        |
-| Text decoders                     |          125           |          44           | 12 <sup>17</sup> |
-| Binary encoders                   |   121 <sup>27</sup>    |          ❌           |        ❌        |
+| Text encoders                     |          125           | generic |        14        |
+| Text decoders                     |          125           |          44           | 12 |
+| Binary encoders                   |   121    |          ❌           |        ❌        |
 | Binary decoders                   |          125           |          16           |        ❌        |
-| Multidimensional arrays           |       ✅ binary        | 🟡 text <sup>18</sup> |     🟡 text      |
+| Multidimensional arrays           |       ✅ binary        | 🟡 text |     🟡 text      |
 | ***Security***                    |                        |                       |                  |
 | SSL/TLS                           |           ✅           |          ✅           |        ✅        |
 | Direct TLS negotiation (PG17)     |           ✅           |          ✅           |        ✅        |
 | Cleartext, MD5, SCRAM-SHA-256     |           ✅           |          ✅           |        ✅        |
 | SCRAM channel binding (`-PLUS`)   |       ✅ default       |       ✅ opt-in       |        ❌        |
 | ***Beyond querying***             |                        |                       |                  |
-| Logical replication               |           ✅           |   🟡 <sup>19</sup>    |        ✅        |
+| Logical replication               |           ✅           |   🟡    |        ✅        |
 | Large object API                  |           ✅           |          ❌           |        ✅        |
-| Native libpq bindings             |           ❌           |   🟡 <sup>20</sup>    |        ❌        |
+| Native libpq bindings             |           ❌           |   🟡    |        ❌        |
 | ***Observability***               |                        |                       |                  |
-| `diagnostics_channel` events      |    ✅ <sup>31</sup>    |          ❌           | ✅ <sup>32</sup> |
-| OpenTelemetry instrumentation     |   ✅ `postgrejs-otel`   |   🟡 <sup>33</sup>    | ❌ <sup>34</sup> |
-| Spans beyond queries and connects |  ✅ <sup>35</sup>  |          ❌           |        ❌        |
-| Database client metrics           |  ✅ operation and pool  |   🟡 <sup>36</sup>    |        ❌        |
+| `diagnostics_channel` events      |    ✅    |          ❌           | ✅ |
+| OpenTelemetry instrumentation     |   ✅ `postgrejs-otel`   |   🟡    | ❌ |
+| Spans beyond queries and connects |  ✅  |          ❌           |        ❌        |
+| Database client metrics           |  ✅ operation and pool  |   🟡    |        ❌        |
 | Trace context in the SQL comment  |           ✅           |          🟡           |        ❌        |
 
-- <sup>1</sup> What it takes to reach the feature set above. PostgreJS and postgres.js ship everything in the one
-  package you import; `pg` needs `pg-cursor` for cursors, `pg-query-stream`
-  for row streams and `pg-copy-streams` for COPY, each installed and versioned separately.
-- <sup>2</sup> Types come from the separate `@types/pg`; only the `pg-protocol` and
-  `pg-connection-string` sub-packages are written in TypeScript.
-- <sup>3</sup> Ships a hand-maintained `.d.ts`.
-- <sup>4</sup> Results only - parameters are always stringified. Opt-in per query or per client, and all columns at
-  once. No binary parser is registered for `bytea`, and binary arrays decode only `int4`, `int8` and `text` elements.
-- <sup>5</sup> Both format-code counts are hardcoded to zero and parameters are stringified, so everything on the wire
-  is text.
-- <sup>6</sup> Global or per-client (pg) and per-instance (postgres.js), but not per query.
-- <sup>7</sup> Connection-level timeouts only.
-- <sup>8</sup> Restored by calling `Error.captureStackTrace` from the promise's own rejection handler, where the
-  synchronous stack is already gone - the caller's frames come from Node's async stack traces, so they survive an
-  awaited chain but not a `.then()`/`.catch()` one, and the callback API gets none at all.
-- <sup>9</sup> Captured at the tagged template, four frames deep; `sql.unsafe()` gets none.
-- <sup>10</sup> A `types` array on the query config does reach the Parse message, but the same field doubles as the
-  result parser override, so any row-returning query throws inside pg's own handler. Verified usable only for statements
-  that return no rows (pg 8.23.0).
-- <sup>11</sup> Core has the row-limit primitive; the cursor and stream APIs are separate packages.
-- <sup>12</sup> The core `Query` refuses COPY IN; `pg-copy-streams` is required.
-- <sup>13</sup> `sql.prepare(name)` runs `PREPARE TRANSACTION` inside `begin`, but there is no helper for the other
-  half - `COMMIT PREPARED` / `ROLLBACK PREPARED` have to be written as raw SQL.
-- <sup>14</sup> `end()` destroys the socket when a query is still in flight, so the query is aborted rather than
-  awaited; only a client in pipeline mode waits for drain first.
-- <sup>15</sup> On the client only - the pool does not forward notifications.
-- <sup>16</sup> pg has no per-OID text encoders: a parameter is converted by its
-  JavaScript type rather than by the type it is going into, so there is no
-  count to give.
-- <sup>17</sup> Plus every array type, whose OIDs are read from the catalog when a
-  connection opens rather than registered ahead of time.
-- <sup>18</sup> Its binary array decoder covers only `int4`, `int8` and `text` elements, so everything else falls back to
-  text anyway.
-- <sup>19</sup> A connection flag exists, but nothing decodes the stream.
-- <sup>20</sup> `pg-native` swaps the pure JavaScript protocol for libpq, and its own
-  documentation lists what stops working with it: `pg-cursor`, `pg-query-stream` and
-  `pg-copy-streams` all "operate directly on the binary stream and therefore are
-  incompatible" - so server-side cursors, row streaming and COPY are what it costs.
-- <sup>21</sup> One statement executed over many parameter sets behind a single `Sync`, each set's row count reported
-  separately. pg and postgres.js both emit a `Sync` per execution (`syncBuffer` in pg's `connection.js`, the
-  concatenated `ExecuteUnnamed` in postgres.js's), so a burst of executions costs a server round of implicit-transaction
-  bookkeeping each, pipelined or not. Writing one multi-row statement by hand is a separate approach that all three
-  support, and both PostgreJS and postgres.js ship value builders for it - it is faster still where it applies, but it
-  is one statement rather than many, and PostgreSQL's 65535-parameter ceiling bounds it.
-- <sup>22</sup> Turning JavaScript rows into the binary `COPY` format, rather than carrying a payload the caller
-  formatted first. All three can carry a `COPY` stream, but only as bytes: postgres.js hands back a `Writable` that
-  wraps raw chunks in `CopyData`, and pg reaches the same point through `pg-copy-streams`. Producing the format needs a
-  binary encoder per type, which neither driver has - see Binary encoders above, where the same gap shows up for query
-  parameters. The capability is still reachable with pg through a third package, `pg-copy-streams-binary`, which brings
-  its own encoders; postgres.js has no equivalent.
-- <sup>23</sup> Several different statements sent under one `Sync`, so they cost a single round of the server's
-  transaction bookkeeping rather than one each, arrive as one implicit transaction, and come back as per-statement
-  results. Distinct from the Pipelining row above, which is about not waiting between queries: all three do that, and
-  all three still close every statement with its own `Sync` - pg sends one immediately after each Execute
-  (`query.js`), and postgres.js concatenates Execute and Sync into a single constant (`ExecuteUnnamed`). Atomicity on
-  its own is reachable anywhere with an explicit `BEGIN`/`COMMIT`; what that cannot recover is the round trip, since
-  the per-statement Syncs and two extra statements remain.
-- <sup>24</sup> Whether a repeated query is parsed again every time. PostgreJS and postgres.js both keep a per-connection
-  cache keyed on the SQL and reuse a server-side statement, so a repeat costs `Bind`/`Execute` rather than
-  `Parse`/`Bind`/`Describe`/`Execute`; pg prepares only the statements you name yourself (`query.js`: "named queries
-  must always be prepared"), with nothing caching by SQL text. The two automatic ones differ in when they start:
-  postgres.js on first sight, PostgreJS on the second use, which leaves a genuinely one-shot query at its unprepared
-  cost. Both default to on and both take `prepare: false`, which matters for PgBouncer in transaction pooling mode
-  before 1.21, where a named statement does not survive to the next call.
-- <sup>25</sup> Whether one failed statement inside a transaction leaves the rest of the block runnable. PostgreJS puts
-  every statement under a savepoint of its own by default (`rollbackOnError`), rolling back to it when the statement
-  fails, and carries the `SAVEPOINT`/`RELEASE` pair inside the statement's own round trip rather than paying a round
-  trip for each. postgres.js has savepoints, but as a scope the caller opens around a callback (`savepoint(name, fn)`
-  in `src/index.js`), so a statement is protected only where someone wrapped it; pg has no savepoint handling in
-  `lib/` at all, so a failed statement leaves the block aborted until the caller rolls back themselves.
-- <sup>26</sup> Whether the library runs a callback inside a transaction for you, committing or rolling back on the way
-  out. PostgreJS has `transaction(fn)` on both a connection and the pool, and a call made inside one already open takes
-  a savepoint, so nesting needs nothing from the caller. postgres.js has `sql.begin(fn)` (`src/index.js`), where a
-  nested scope is opened explicitly with `sql.savepoint(fn)` instead. pg has no such helper in `lib/` - `BEGIN` and
-  `COMMIT` are statements the caller sends, and getting a transaction onto one connection is the caller's problem too.
-- <sup>27</sup> Every registered type but `tsvector` and `tsquery`, which have none deliberately: the server's own
-  input parser is what sorts and deduplicates a vector and what defines a query's grammar, so encoding either here
-  would make the same text mean one thing written as a literal and another bound as a parameter. They are sent as
-  text instead, which is exact.
-- <sup>28</sup> PostgreJS runs on workerd under `nodejs_compat` with nothing installed and no build of its own.
-  Measured end to end: a plain connection against PostgreSQL 18, and a TLS one against a managed PostgreSQL 18 whose
-  certificate comes from Let's Encrypt - the same server refusing the connection outright (`28000 connection is
-  insecure`) when `sslmode` is dropped, which is what makes the encrypted one mean something. TLS opens a socket of
-  the runtime's own and upgrades it with `startTls()`, since `tls.connect({ socket })` is not something workerd can
-  carry out. Three limits are the runtime's, and all three libraries have them: `ca`, `cert` and `rejectUnauthorized`
-  have nowhere to go (workerd's TLS options are `{ expectedServerHostname?: string }`, so a self-signed certificate
-  cannot be trusted and a local server cannot be reached over TLS at all); `sslnegotiation=direct` cannot announce the
-  `postgresql` ALPN protocol, and is refused by name here; and SCRAM channel binding has no server certificate to bind
-  to, so `channelBinding: 'require'` is refused and the default `prefer` authenticates without it. Hyperdrive is the
-  other way in, terminating TLS in Cloudflare's own network - checked here against its binding. See
-  [docs/CLOUDFLARE-WORKERS.md](docs/CLOUDFLARE-WORKERS.md).
-- <sup>29</sup> pg reaches workerd through `pg-cloudflare`, a separate package it carries as an optional dependency
-  and selects at runtime (`lib/stream.js`, on `navigator.userAgent`). That package wraps `cloudflare:sockets` and
-  upgrades with its own `startTls()`, so TLS is available where PostgreJS's is not - at the cost of a second package
-  and of nothing happening at all if it was not installed.
-- <sup>30</sup> postgres.js ships a build for the runtime: a `workerd` condition in `exports` pointing at `cf/`, whose
-  polyfills shim `net`/`tls` onto `cloudflare:sockets` including `startTls({ servername })`. One package, the right
-  code chosen by the resolver, TLS included.
-- <sup>31</sup> Nine tracing channels (query, execute, prepare, prepared statement execute, pipeline, cursor
-  fetch, COPY, connect, pool acquire) and five plain ones for pool activity, all under `postgrejs:`. Nothing is
-  published while nobody subscribes.
-- <sup>32</sup> Added in postgres.js 4.1.0, newer than the 3.4.9 the rest of the table compares: tracing channels
-  for queries, connects and `sql.begin` transactions, and plain ones for pool events and notices.
-- <sup>33</sup> `@opentelemetry/instrumentation-pg`, a separate package from the OpenTelemetry project. It wraps
-  `Client.query`, `Client.connect` and the pool's `connect`, so prepared statements, transaction commands, cursor
-  reads and COPY streams show up only as whatever `client.query()` call started them. Its SQL comment is skipped for
-  named statements.
-- <sup>34</sup> No instrumentation package; its README shows how to build query spans from the
-  `postgres:query` channel by hand.
-- <sup>35</sup> Separate spans for statement preparation, prepared statement execution, transaction commands,
-  pipelines, each cursor fetch (linked to the query that opened the cursor) and COPY.
-- <sup>36</sup> `db.client.operation.duration` and three pool metrics: connection count, maximum and pending
-  requests. PostgreJS also records returned rows, timeouts, the minimum idle setting, and the time to create,
-  wait for and use a connection.
+What each 🟡 and ❌ means in detail, and how each row was checked, is in the notes under the same table
+in the [documentation](https://www.postgrejs.com/docs/getting-started/features#feature-comparison).
 
 ## Benchmarks
 
