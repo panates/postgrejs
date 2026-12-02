@@ -1,7 +1,7 @@
 {
   "name": "postgrejs-otel",
   "description": "OpenTelemetry instrumentation for postgrejs",
-  "version": "3.17.0",
+  "version": "3.17.1",
   "author": "Panates",
   "license": "BSD-3-Clause",
   "private": true,
