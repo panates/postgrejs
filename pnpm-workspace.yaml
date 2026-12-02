@@ -16,3 +16,12 @@ allowBuilds:
   '@swc/core': true
   esbuild: true
   unrs-resolver: true
+
+# A security fix for a development dependency that its dependents' ranges do
+# not reach yet (Dependabot alert 55): glob 13.0.5 to 14.0.5 is vulnerable and
+# 14.0.6 is the first fix, while mocha, c8 (test-exclude), dpdm and
+# @npmcli/package-json ask for ^13. Drop the entry once they allow ^14.
+# minimatch (alert 54) is not overridden: 11.0.1, its first fix, no longer
+# exports makeRe, which eslint-plugin-import-x imports, so eslint fails to load.
+overrides:
+  glob@>=13.0.5 <14.0.6: ^14.0.6
