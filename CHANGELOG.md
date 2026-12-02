@@ -1,6 +1,19 @@
 # Changelog
 
-<!-- rman:documented-up-to e537a55cdaa72df7a4d28e2ecd413be6e3274852 -->
+<!-- rman:documented-up-to 9503002d9853e1b1fa7300ce0159ff771974a5ae -->
+
+## v3.17.1 (2026-12-02)
+
+### 📚 Documentation
+
+- **readme:** add the Web Browsers card and leave only the comparison table (c7504d7)
+
+### 🧹 Chores
+
+- **deps:** clear three Dependabot alerts in development dependencies (711629d)
+- **deps:** upgrade globals to 17.15.0 (413f27d)
+
+---
 
 ## v3.17.0 (2026-12-01)
 
