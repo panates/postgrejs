@@ -1,0 +1,260 @@
+//! The relay at the heart of the gateway: it accepts WebSocket connections and carries the
+//! PostgreSQL wire protocol between each one and a TCP connection to PostgreSQL, unchanged.
+//!
+//! One WebSocket is one PostgreSQL session. Bytes from the client arrive as binary frames and are
+//! written to PostgreSQL as they are; bytes from PostgreSQL go back as binary frames. The relay
+//! does not parse the protocol, so authentication, transactions, `COPY` and `LISTEN/NOTIFY` work
+//! as they do over TCP. A cancel request is a session of its own, as it is over TCP.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use bytes::Bytes;
+use fastwebsockets::{Frame, OpCode, Payload, WebSocket, WebSocketError, WebSocketRead, WebSocketWrite, upgrade};
+use http_body_util::Empty;
+use hyper::body::Incoming;
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Request, Response, StatusCode, header};
+use hyper_util::rt::TokioIo;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex;
+
+/// Any error a session ends with. Sessions log it; nothing above them handles it.
+pub type Error = Box<dyn std::error::Error + Send + Sync>;
+
+/// What the relay needs to know. The client never chooses where a session goes.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// The PostgreSQL server every session is relayed to, as `host:port`.
+    pub upstream: String,
+}
+
+/// Close code sent when the client sends a text frame: the protocol is binary.
+pub const CLOSE_UNSUPPORTED_DATA: u16 = 1003;
+/// Close code sent when PostgreSQL cannot be reached, or the connection to it fails.
+pub const CLOSE_INTERNAL_ERROR: u16 = 1011;
+
+/// How long a session waits for the client to answer a close frame after PostgreSQL has hung up,
+/// before it drops the WebSocket.
+const CLOSE_GRACE: Duration = Duration::from_secs(5);
+
+/// The size of the buffer each session reads PostgreSQL's bytes into. A read sends one frame of
+/// at most this many bytes.
+const READ_BUFFER: usize = 64 * 1024;
+
+/// Accepts connections on `listener` until it fails, and relays every WebSocket among them to
+/// `config.upstream`. Each session runs on its own task.
+///
+/// A request that is not a WebSocket upgrade gets `426 Upgrade Required`. Every session writes
+/// `session <n> opened from <address>` to standard error before the handshake completes, and
+/// `session <n> closed` when it ends.
+pub async fn serve(listener: TcpListener, config: Config) -> std::io::Result<()> {
+    let config = Arc::new(config);
+    let sessions = Arc::new(AtomicU64::new(0));
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            // Out of file descriptors, a connection reset before it was accepted: neither
+            // is a reason to stop serving everyone else.
+            Err(e) => {
+                eprintln!("accept failed: {e}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
+        };
+        let _ = stream.set_nodelay(true);
+        let config = config.clone();
+        let sessions = sessions.clone();
+        tokio::spawn(async move {
+            let service = service_fn(move |req| handle(req, peer, config.clone(), sessions.clone()));
+            let _ = http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), service)
+                .with_upgrades()
+                .await;
+        });
+    }
+}
+
+/// Answers one HTTP request: a WebSocket upgrade starts a session, anything else is refused.
+async fn handle(
+    mut req: Request<Incoming>,
+    peer: SocketAddr,
+    config: Arc<Config>,
+    sessions: Arc<AtomicU64>,
+) -> Result<Response<Empty<Bytes>>, std::convert::Infallible> {
+    if !upgrade::is_upgrade_request(&req) {
+        return Ok(Response::builder()
+            .status(StatusCode::UPGRADE_REQUIRED)
+            .header(header::UPGRADE, "websocket")
+            .body(Empty::new())
+            .expect("a fixed response is valid"));
+    }
+    let (response, upgraded) = match upgrade::upgrade(&mut req) {
+        Ok(pair) => pair,
+        Err(_) => {
+            return Ok(Response::builder()
+                .status(StatusCode::BAD_REQUEST)
+                .body(Empty::new())
+                .expect("a fixed response is valid"));
+        }
+    };
+    let id = sessions.fetch_add(1, Ordering::Relaxed) + 1;
+    // Written before the 101 goes out, so a client that has its handshake answered can count on
+    // the line being there already. The tests count sessions this way.
+    eprintln!("session {id} opened from {peer}");
+    tokio::spawn(async move {
+        let result = match upgraded.await {
+            Ok(ws) => relay(ws, &config.upstream).await,
+            Err(e) => Err(e.into()),
+        };
+        match result {
+            Ok(()) => eprintln!("session {id} closed"),
+            Err(e) => eprintln!("session {id} closed: {e}"),
+        }
+    });
+    Ok(response)
+}
+
+/// Relays one WebSocket to a new TCP connection to `upstream` until either side ends.
+///
+/// When the client closes the WebSocket, everything it sent before is written to PostgreSQL
+/// first, and only then is the TCP connection shut down. When PostgreSQL hangs up, the client
+/// gets a close frame. A text frame from the client closes the session with code 1003.
+///
+/// # Errors
+///
+/// When PostgreSQL cannot be reached (the client gets close code 1011 first), or when either
+/// connection fails.
+pub async fn relay<S>(mut ws: WebSocket<S>, upstream: &str) -> Result<(), Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    ws.set_auto_close(true);
+    ws.set_auto_pong(true);
+    // Frames the client sends while this connects wait in the WebSocket's socket and are read
+    // afterwards, so a cancel request - one frame followed at once by a close - still reaches
+    // PostgreSQL. The Node test relay lost it in three runs of five by dropping queued bytes.
+    let tcp = match TcpStream::connect(upstream).await {
+        Ok(tcp) => tcp,
+        Err(e) => {
+            let _ = ws
+                .write_frame(Frame::close(CLOSE_INTERNAL_ERROR, b"upstream unreachable"))
+                .await;
+            return Err(format!("cannot connect to {upstream}: {e}").into());
+        }
+    };
+    tcp.set_nodelay(true)?;
+    let (tcp_read, tcp_write) = tcp.into_split();
+    let (ws_read, ws_write) = ws.split(tokio::io::split);
+    let writer = Arc::new(Mutex::new(Writer {
+        ws: ws_write,
+        closed: false,
+    }));
+
+    let mut inbound = tokio::spawn(client_to_upstream(ws_read, writer.clone(), tcp_write));
+    let outbound = upstream_to_client(tcp_read, writer.clone()).await;
+    if outbound.is_err() {
+        let _ = writer.lock().await.send(Frame::close(CLOSE_INTERNAL_ERROR, b"")).await;
+    }
+    // PostgreSQL has hung up and the client was sent a close frame. A client that answers it
+    // ends the inbound side; one that never does would hold the task forever.
+    let inbound = match tokio::time::timeout(CLOSE_GRACE, &mut inbound).await {
+        Ok(joined) => joined.unwrap_or_else(|e| Err(e.into())),
+        Err(_) => {
+            inbound.abort();
+            Ok(())
+        }
+    };
+    outbound.and(inbound)
+}
+
+/// The writing half of a session's WebSocket, shared by both directions: PostgreSQL's bytes go
+/// out through it, and so do the pongs and the close reply the reading side owes the client.
+struct Writer<W> {
+    ws: WebSocketWrite<W>,
+    /// Set once a close frame has gone out; nothing is sent after it.
+    closed: bool,
+}
+
+impl<W: AsyncWrite + Unpin> Writer<W> {
+    async fn send(&mut self, frame: Frame<'_>) -> Result<(), WebSocketError> {
+        if self.closed {
+            return Ok(());
+        }
+        if matches!(frame.opcode, OpCode::Close) {
+            self.closed = true;
+        }
+        self.ws.write_frame(frame).await
+    }
+}
+
+/// Copies the client's binary frames to PostgreSQL until the client closes the WebSocket, then
+/// shuts the TCP connection down for writing - after the bytes already written, which is what a
+/// cancel request needs.
+async fn client_to_upstream<R, W>(
+    mut ws: WebSocketRead<R>,
+    writer: Arc<Mutex<Writer<W>>>,
+    mut tcp: OwnedWriteHalf,
+) -> Result<(), Error>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let result = loop {
+        let frame = match ws
+            .read_frame(&mut |obligated| {
+                let writer = writer.clone();
+                async move { writer.lock().await.send(obligated).await }
+            })
+            .await
+        {
+            Ok(frame) => frame,
+            Err(e) => break Err(e.into()),
+        };
+        match frame.opcode {
+            // A continuation frame can only follow a binary one here: a text frame ends the
+            // session before its continuations are read.
+            OpCode::Binary | OpCode::Continuation => {
+                if let Err(e) = tcp.write_all(&frame.payload).await {
+                    break Err(e.into());
+                }
+            }
+            OpCode::Text => {
+                let close = Frame::close(CLOSE_UNSUPPORTED_DATA, b"binary frames only");
+                let _ = writer.lock().await.send(close).await;
+                break Ok(());
+            }
+            OpCode::Close => break Ok(()),
+            OpCode::Ping | OpCode::Pong => {}
+        }
+    };
+    let _ = tcp.shutdown().await;
+    result
+}
+
+/// Copies PostgreSQL's bytes to the client as binary frames until PostgreSQL hangs up, then sends
+/// the client a close frame.
+async fn upstream_to_client<W>(mut tcp: OwnedReadHalf, writer: Arc<Mutex<Writer<W>>>) -> Result<(), Error>
+where
+    W: AsyncWrite + Unpin,
+{
+    let mut buf = vec![0u8; READ_BUFFER];
+    loop {
+        let n = tcp.read(&mut buf).await?;
+        let mut writer = writer.lock().await;
+        if n == 0 {
+            writer.send(Frame::close(1000, b"")).await?;
+            return Ok(());
+        }
+        if writer.closed {
+            // The client is gone; PostgreSQL is only finishing what it was sent.
+            continue;
+        }
+        writer.send(Frame::binary(Payload::Borrowed(&buf[..n]))).await?;
+    }
+}

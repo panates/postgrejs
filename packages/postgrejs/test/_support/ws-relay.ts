@@ -1,4 +1,6 @@
+import { spawn } from 'node:child_process';
 import net from 'node:net';
+import readline from 'node:readline';
 import { WebSocketServer } from 'ws';
 
 /** A running relay: the address to use as host, and how to stop it. */
@@ -10,16 +12,71 @@ export interface WsRelay {
 }
 
 /**
- * Starts a WebSocket relay of the simplest possible kind on a free local
- * port: one TCP connection to PostgreSQL per WebSocket, bytes copied both
- * ways unchanged. It is what a `ws://` host expects at the other
- * end, and the server it reaches is the one the rest of the suite uses.
+ * Starts a WebSocket relay on a free local port, in front of the server the
+ * rest of the suite uses.
+ *
+ * With `POSTGREJS_GATEWAY_BIN` set to a built `postgrejs-gateway`, that
+ * binary is the relay, so the WebSocket tests run through the real proxy.
+ * Without it, the relay is the simplest kind there is, in Node: one TCP
+ * connection to PostgreSQL per WebSocket, bytes copied both ways unchanged.
  */
 export async function startWsRelay(): Promise<WsRelay> {
   /* 127.0.0.1 rather than localhost, which Node resolves to ::1 first: CI's
      pg_hba.conf lets the MD5 and SCRAM test users in over IPv4 only. */
   const host = process.env.PGHOST || '127.0.0.1';
   const port = process.env.PGPORT ? parseInt(process.env.PGPORT, 10) : 5432;
+  const gateway = process.env.POSTGREJS_GATEWAY_BIN;
+  return gateway
+    ? startGateway(gateway, host, port)
+    : startNodeRelay(host, port);
+}
+
+/**
+ * Runs the `postgrejs-gateway` binary at `bin`, listening on a free port. It
+ * prints its address to standard output, and one line per session to standard
+ * error, which is how `sessions` is counted.
+ */
+async function startGateway(
+  bin: string,
+  host: string,
+  port: number,
+): Promise<WsRelay> {
+  const child = spawn(
+    bin,
+    ['--listen', '127.0.0.1:0', '--upstream', `${host}:${port}`],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  const exited = new Promise<void>(resolve =>
+    child.once('exit', () => resolve()),
+  );
+  const relay: WsRelay = {
+    url: '',
+    sessions: 0,
+    close: async () => {
+      if (child.exitCode === null && child.signalCode === null)
+        child.kill('SIGTERM');
+      await exited;
+    },
+  };
+  readline.createInterface({ input: child.stderr! }).on('line', line => {
+    if (/^session \d+ opened/.test(line)) relay.sessions++;
+    else if (process.env.POSTGREJS_GATEWAY_LOG) console.error(line);
+  });
+  relay.url = await new Promise<string>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', code =>
+      reject(new Error(`postgrejs-gateway exited with code ${code}`)),
+    );
+    readline.createInterface({ input: child.stdout! }).once('line', line => {
+      const m = /^listening on (ws:\/\/\S+)$/.exec(line);
+      if (m) resolve(m[1]);
+      else reject(new Error(`Unexpected postgrejs-gateway output: ${line}`));
+    });
+  });
+  return relay;
+}
+
+async function startNodeRelay(host: string, port: number): Promise<WsRelay> {
   const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   const upstreams = new Set<net.Socket>();
   await new Promise<void>(resolve => wss.once('listening', () => resolve()));

@@ -1,0 +1,14 @@
+[package]
+name = "postgrejs-gateway"
+description = "WebSocket proxy that relays the PostgreSQL wire protocol from a browser to PostgreSQL"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+postgrejs-gateway-core.workspace = true
+clap.workspace = true
+tokio.workspace = true

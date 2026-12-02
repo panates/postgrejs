@@ -1,0 +1,34 @@
+# The browser gateway: a WebSocket proxy that carries the PostgreSQL wire protocol between a
+# browser and PostgreSQL. Design and decisions: docs/decisions/gateway.md.
+#
+# rman versions this workspace in lockstep with the npm packages: it writes
+# `[workspace.package] version` below, and every crate inherits it.
+
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "3.17.1"
+edition = "2024"
+license = "BSD-3-Clause"
+repository = "https://github.com/panates/postgrejs"
+homepage = "https://www.postgrejs.com/"
+publish = false
+
+[workspace.dependencies]
+postgrejs-gateway-core = { path = "crates/core" }
+bytes = "1.12.2"
+clap = { version = "4.6.10", features = ["derive"] }
+# `unstable-split` for `WebSocket::split`: the relay reads the client and writes PostgreSQL's
+# bytes back at the same time. Deno's own WebSocket runs on the same split halves.
+fastwebsockets = { version = "0.10", features = ["upgrade", "unstable-split"] }
+http-body-util = "0.1.5"
+hyper = { version = "1.13.0", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

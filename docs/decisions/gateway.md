@@ -4,7 +4,8 @@ A browser cannot open a TCP socket, so it cannot speak to PostgreSQL. This repos
 pieces that let it: postgrejs running in the browser over a WebSocket, a proxy that relays that
 WebSocket to PostgreSQL, and an optional agent that lets the database reach the proxy without
 opening a port of its own. The first of these, postgrejs in the browser, is done and on `dev` for
-3.17.0; the proxy and the agent are not built yet. This page records what was decided on 2026-11-28
+3.17.0. The proxy has started on `dev`: a plain `ws://` relay in classic mode, under `gateway/`.
+The agent is not built yet. This page records what was decided on 2026-11-28
 and 2026-11-29, why, and what was set aside.
 
 `docs/BROWSER.md` is the user's guide to the browser build and to the relay it connects through.
@@ -287,7 +288,12 @@ esbuild does, can come later and needs nothing new from rman.
 5. The PostgreSQL 18 `oauth` validator.
 6. The agent as a pgrx extension.
 
-Phase 2 is next.
+Phase 2 has started. Its first slice is on `dev`: `postgrejs-gateway` relays plain `ws://`
+connections to one PostgreSQL server given on the command line, sends binary frames only, closes on
+a text frame with code 1003, and writes everything the client sent before its close to PostgreSQL
+before shutting the TCP side, which is what a cancel request needs. `pnpm run test:gateway` runs
+the whole test suite with the WebSocket tests going through it. `wss`, the `Origin` check and CI
+for the Rust workspace are next.
 
 ## Still open
 

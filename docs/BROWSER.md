@@ -74,7 +74,8 @@ wss.on('connection', ws => {
 });
 ```
 
-No other relay has been tested here.
+`postgrejs-gateway`, the Rust proxy in `gateway/`, passes the same tests (`pnpm run
+test:gateway`). No other relay has been tested here.
 
 ## Security
 

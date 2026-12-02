@@ -19,6 +19,7 @@
     "build": "rman build",
     "typecheck": "tsc -b packages/postgrejs/tsconfig-build.json packages/otel/tsconfig-build.json --noEmit && tsc -p tsconfig-test.json",
     "test": "mocha",
+    "test:gateway": "cargo build --manifest-path gateway/Cargo.toml --locked && POSTGREJS_GATEWAY_BIN=gateway/target/debug/postgrejs-gateway mocha",
     "precover": "rman clean",
     "precitest": "rman clean",
     "citest": "c8 mocha",
@@ -46,6 +47,7 @@
     "globals": "^17.15.0",
     "husky": "^9.1.7",
     "mocha": "^12.0.3",
+    "rman": "^2.47.4",
     "typescript": "^6.0.3"
   },
   "engines": {

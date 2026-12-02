@@ -1,0 +1,6 @@
+# The Rust workspace's scripts. rman's Cargo platform adds none of its own.
+run:
+  lint: cargo clippy --workspace --all-targets --locked -- -D warnings && cargo fmt --all --check
+  format: cargo fmt --all
+  build: cargo build --workspace --release --locked
+  clean: cargo clean

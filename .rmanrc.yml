@@ -1,4 +1,11 @@
-extends: '@panates/rman-preset'
+# The company preset, then the Node and Cargo platforms: the npm packages under packages/ and
+# the Rust workspace in gateway/ release together. The `rman:` prefix names rman's own presets;
+# a bare `cargo` would be looked up as an npm package.
+extends: ['@panates/rman-preset', 'rman:node', 'rman:cargo']
+
+# Added to the pnpm workspace's packages. A Cargo workspace is one rman package, named
+# after its directory, with the version in `[workspace.package]`.
+packages: [gateway]
 
 # Install, sync the lockfile and publish with pnpm.
 packageManager:

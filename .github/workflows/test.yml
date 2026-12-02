@@ -191,8 +191,10 @@ jobs:
       - name: Run linter test
         run: rman lint
 
+      # Not the Rust workspace: the preset's check runs dpdm in every package, gateway/ included,
+      # and fails there for want of a package.json (@panates/rman-preset 2.2.2).
       - name: Run circular dependency test
-        run: rman check
+        run: rman check --ignore gateway
 
       # Was `npm run compile`, which is the same `tsc -b ... --noEmit` under a name that read like
       # a build. The preset contributes no typecheck command - it builds with `tsc -b` and this is

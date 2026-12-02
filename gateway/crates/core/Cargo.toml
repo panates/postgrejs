@@ -1,0 +1,17 @@
+[package]
+name = "postgrejs-gateway-core"
+description = "The relay between a WebSocket and PostgreSQL, shared by the gateway's binaries"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes.workspace = true
+fastwebsockets.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tokio.workspace = true

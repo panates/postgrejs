@@ -177,7 +177,7 @@ importers:
         version: 2.4.0(@eslint/js@10.0.1(eslint@10.13.0(supports-color@8.1.1)))(eslint-config-prettier@10.1.8(eslint@10.13.0(supports-color@8.1.1)))(eslint-plugin-import-x@4.17.1(@typescript-eslint/utils@8.72.0(eslint@10.13.0(supports-color@8.1.1))(supports-color@8.1.1)(typescript@6.0.3))(eslint@10.13.0(supports-color@8.1.1))(supports-color@8.1.1))(eslint-plugin-prettier@5.5.7(eslint-config-prettier@10.1.8(eslint@10.13.0(supports-color@8.1.1)))(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10))(eslint-plugin-security@4.2.0)(eslint-plugin-simple-import-sort@14.0.0(eslint@10.13.0(supports-color@8.1.1)))(eslint@10.13.0(supports-color@8.1.1))(globals@17.15.0)(typescript-eslint@8.72.0(eslint@10.13.0(supports-color@8.1.1))(supports-color@8.1.1)(typescript@6.0.3))(typescript@6.0.3)
       '@panates/rman-preset':
         specifier: ^2.2.2
-        version: 2.2.2(dpdm@4.3.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.39.0)
+        version: 2.2.2(dpdm@4.3.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.47.4)
       '@panates/tsconfig':
         specifier: ^2.1.8
         version: 2.1.8
@@ -211,6 +211,9 @@ importers:
       mocha:
         specifier: ^12.0.3
         version: 12.0.3
+      rman:
+        specifier: ^2.47.4
+        version: 2.47.4
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -1629,9 +1632,9 @@ packages:
   fast-levenshtein@2.0.6:
     resolution: {integrity: sha512-DCXu6Ifhqcks7TZKY3Hxp3y6qphY5SJZmrWMDrKcERSOXWQdMhU9Ig/PYrzyw/ul9jOIyh0N4M0tbC5hodg8dw==}
 
-  fast-tokenizer@1.10.1:
-    resolution: {integrity: sha512-M/Zfg3DncTJ1E0ZFkUpvXKONpajgDo6uKaFAarq9yStZqXGCAoZSpLaDdoyWg6KX3U1UnAMQGLpghqQIcSv41w==}
-    engines: {node: '>=20.0'}
+  fast-tokenizer@1.10.3:
+    resolution: {integrity: sha512-Gx+cXmwmKANERAie0vBXMZ1T9YLFKAZoAy+eveA2whBqDXkMzRiirjScoLKsJTF6YbUwVW9ZetIONgrdsKBpxA==}
+    engines: {node: '>=22'}
 
   fastq@1.20.3:
     resolution: {integrity: sha512-XKv5nnLs6nLF71NgiKJLIZFLkPyIEuOselLG7ujZnGrRfQK8HpvY+WqKhAJUAdLomwVHErVS4LfxFlPq0/FTAw==}
@@ -2129,9 +2132,9 @@ packages:
     resolution: {integrity: sha512-g6QUff04oZpHs0eG5p83rFLhHeV00ug/Yf9nZM6fLeUrPguBTkTQOdpAWWspMh55TZfVQDPaN3NQJfbVRAxdIw==}
     engines: {iojs: '>=1.0.0', node: '>=0.10.0'}
 
-  rman@2.39.0:
-    resolution: {integrity: sha512-nkwf51Am5kWUpoGzbFIJwYEo3b0WHzcc6uXj2dX94XQ05JctPIk/jBZDjNw4vYpUu7BAKEgeJ6X6cVkBx1e2kg==}
-    engines: {node: '>=20.0'}
+  rman@2.47.4:
+    resolution: {integrity: sha512-0lXc+v6fSzPIuPW660T7QT5+dFO9YnLVWvIj0xoNBjqyxMn2j2zP5Sh2pjbmctfS3c+6YEA4R2x4ZXLXN9APDw==}
+    engines: {node: '>=22'}
     hasBin: true
 
   run-parallel@1.2.0:
@@ -2145,6 +2148,11 @@ packages:
 
   semver@7.8.5:
     resolution: {integrity: sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA==}
+    engines: {node: '>=10'}
+    hasBin: true
+
+  semver@7.8.6:
+    resolution: {integrity: sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==}
     engines: {node: '>=10'}
     hasBin: true
 
@@ -2171,6 +2179,10 @@ packages:
   slash@3.0.0:
     resolution: {integrity: sha512-g9Q1haeby36OSStwb4ntCGGGaKsaVSjQ68fBxoQcutl5fS1vuY18H3wSt3jFyFtrkx+Kz0V1G85A4MyAdDMi2Q==}
     engines: {node: '>=8'}
+
+  smol-toml@1.9.1:
+    resolution: {integrity: sha512-j7WyPdf0CJoutMzMoPLF/bVXHtKZIT9Rb4eGeEbWw8X2t5oirjPgpL+OpaENZrILYaXqYwnVH+qgUwVbl+pUJQ==}
+    engines: {node: '>= 18'}
 
   source-map-support@0.5.21:
     resolution: {integrity: sha512-uBHU3L3czsIyYXKX88fdrGovxdSCoTGDRZ6SYXtSRxLZUzHg5P/66Ht6uoUlHu9EZod+inXhKo3qQgwXUT/y1w==}
@@ -2875,13 +2887,13 @@ snapshots:
       eslint-plugin-simple-import-sort: 14.0.0(eslint@10.13.0(supports-color@8.1.1))
       globals: 17.15.0
 
-  '@panates/rman-preset@2.2.2(dpdm@4.3.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.39.0)':
+  '@panates/rman-preset@2.2.2(dpdm@4.3.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.47.4)':
     dependencies:
       '@npmcli/package-json': 8.0.0
       dpdm: 4.3.0
       eslint: 10.13.0(supports-color@8.1.1)
       prettier: 3.9.10
-      rman: 2.39.0
+      rman: 2.47.4
       tinyglobby: 0.2.17
 
   '@panates/tsconfig@2.1.8': {}
@@ -3544,7 +3556,7 @@ snapshots:
 
   fast-levenshtein@2.0.6: {}
 
-  fast-tokenizer@1.10.1:
+  fast-tokenizer@1.10.3:
     dependencies:
       tslib: 2.9.1
 
@@ -4046,7 +4058,7 @@ snapshots:
 
   reusify@1.1.0: {}
 
-  rman@2.39.0:
+  rman@2.47.4:
     dependencies:
       '@jsopen/objects': 2.3.4
       '@netlify/parse-npm-script': 0.1.2
@@ -4055,13 +4067,14 @@ snapshots:
       easy-table: 1.2.0
       envinfo: 7.21.0
       fast-glob: 3.3.3
-      fast-tokenizer: 1.10.1
+      fast-tokenizer: 1.10.3
       ini: 7.0.0
       js-yaml: 5.5.0
       micromatch: 4.0.8
       power-tasks: 1.14.2
-      semver: 7.8.5
+      semver: 7.8.6
       signal-exit: 4.1.0
+      smol-toml: 1.9.1
       yargs: 18.2.0
 
   run-parallel@1.2.0:
@@ -4076,6 +4089,8 @@ snapshots:
 
   semver@7.8.5: {}
 
+  semver@7.8.6: {}
+
   serialize-javascript@7.1.4: {}
 
   shebang-command@2.0.0:
@@ -4089,6 +4104,8 @@ snapshots:
   signal-exit@4.1.0: {}
 
   slash@3.0.0: {}
+
+  smol-toml@1.9.1: {}
 
   source-map-support@0.5.21:
     dependencies:
