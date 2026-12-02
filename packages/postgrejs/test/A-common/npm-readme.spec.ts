@@ -41,4 +41,35 @@ describe('npm README', () => {
     for (const [, , src] of logos) expect(src).not.toMatch(/-dark\./);
     expect(npm).not.toMatch(/href="[^"]*#gh-(dark|light)-mode-only"/);
   });
+
+  it('should list one card per runtime under Runs Where You Run', () => {
+    const readme = readFileSync(path.join(root, 'README.md'), 'utf8');
+    const section = readme.slice(
+      readme.indexOf('### Runs Where You Run'),
+      readme.indexOf('</table>', readme.indexOf('### Runs Where You Run')),
+    );
+    const cards = [
+      ...section.matchAll(/<b><a href="([^"]+)">([^<]+)<\/a><\/b>/g),
+    ];
+    expect(cards.map(m => m[2])).toStrictEqual([
+      'Node.js',
+      'Bun',
+      'Cloudflare Workers',
+      'Web Browsers',
+    ]);
+    expect(cards[3][1]).toStrictEqual(
+      'https://www.postgrejs.com/docs/guides/browsers',
+    );
+    const browsers = [
+      ...section.matchAll(
+        /<img src="https:\/\/www\.postgrejs\.com\/img\/browser-([a-z]+)\.svg"/g,
+      ),
+    ];
+    expect(browsers.map(m => m[1])).toStrictEqual([
+      'chrome',
+      'firefox',
+      'safari',
+      'edge',
+    ]);
+  });
 });
