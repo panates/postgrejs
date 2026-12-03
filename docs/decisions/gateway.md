@@ -271,8 +271,14 @@ Release binaries come from the shared workflow
 `panates/github-actions/.github/workflows/rust-binaries.yaml@v3`, added to `release.yml` as a job
 after `release`. It builds from the `v*` tag on native runners for linux musl x86_64 and aarch64,
 both macOS targets and Windows MSVC, and attaches one archive per binary and target with a
-`SHA256SUMS`. Neither the Cargo support nor this workflow has run against real crates yet; the
-first release with crates in it is their test, and what breaks goes back to the rman session.
+`SHA256SUMS`. The job lists only `postgrejs-gateway` until the agent exists. The release build
+itself runs `rman build --ignore gateway`, since the binaries job builds the workspace anyway.
+
+Checked before the first such release on 2026-12-03: `rman version`, run in a scratch clone, wrote
+the new version to `[workspace.package]` and to both crates' entries in `Cargo.lock`, and the
+binary built with `--locked` reported it. A linux musl build with rustls on ring, made in the
+`rust:1` container, came out statically linked at 2.2 MB. The shared workflow itself has not run
+yet: the first release with the gateway in it is its test.
 
 An npm wrapper that installs the right binary through per-platform `optionalDependencies`, as
 esbuild does, can come later and needs nothing new from rman.

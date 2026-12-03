@@ -109,3 +109,23 @@ jobs:
     permissions:
       id-token: write
       contents: write
+    # The Rust workspace is left out of this build: the binaries job below builds it, once per
+    # target on runners of their own, from the release commit. Building it here as well would
+    # cost a release build of the gateway and add a step that can fail, and nothing here would
+    # use the result. gateway/ publishes nothing, so `rman publish` skips it either way.
+    with:
+      build_script: rman build --ignore gateway
+
+  # postgrejs-gateway for linux musl (x86_64 and arm64), both macOS targets and Windows,
+  # attached to the GitHub Release the job above created, with a SHA256SUMS. It builds from the
+  # `v*` tag `rman version` left on main, so each binary reports the version that was released.
+  # postgrejs-agent joins the list once it exists; naming it before then would fail the build.
+  binaries:
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    uses: panates/github-actions/.github/workflows/rust-binaries.yaml@v3
+    permissions:
+      contents: write
+    with:
+      workspace: gateway
+      binaries: postgrejs-gateway

@@ -79,8 +79,10 @@ wss.on('connection', ws => {
 
 ## postgrejs-gateway
 
-The proxy this repository is building (see `docs/decisions/gateway.md`). No release ships a binary
-of it yet. Build it from `gateway/` with `cargo build --release`.
+The proxy this repository is building (see `docs/decisions/gateway.md`). Releases after 3.17.1
+attach a binary of it to the GitHub Release for each platform: Linux (static, x86_64 and arm64),
+macOS (Intel and Apple silicon) and Windows, with a `SHA256SUMS`. 3.17.1 and earlier have none. To
+build one yourself, run `cargo build --release` in `gateway/`.
 
 ```bash
 postgrejs-gateway --listen 0.0.0.0:8443 --upstream 10.0.0.5:5432 \
