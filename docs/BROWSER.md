@@ -74,8 +74,31 @@ wss.on('connection', ws => {
 });
 ```
 
-`postgrejs-gateway`, the Rust proxy in `gateway/`, passes the same tests (`pnpm run
-test:gateway`). No other relay has been tested here.
+`postgrejs-gateway`, the Rust proxy in `gateway/`, passes the same tests over `ws://` and over
+`wss://` (`pnpm run test:gateway` and `test:gateway:tls`). No other relay has been tested here.
+
+## postgrejs-gateway
+
+The proxy this repository is building (see `docs/decisions/gateway.md`). No release ships a binary
+of it yet. Build it from `gateway/` with `cargo build --release`.
+
+```bash
+postgrejs-gateway --listen 0.0.0.0:8443 --upstream 10.0.0.5:5432 \
+  --tls-cert cert.pem --tls-key key.pem --allow-origin https://app.example.com
+```
+
+- `--upstream` is the one PostgreSQL server every connection goes to. The client cannot choose
+  another.
+- `--tls-cert` and `--tls-key` turn on `wss://`. They take PEM files: the certificate chain with
+  the proxy's own certificate first, and the private key. Without them the proxy serves plain
+  `ws://`, and it warns when that address is not a loopback one.
+- `--allow-origin` names a page origin that may connect. Repeat it for each one. A browser always
+  sends its page's origin, and a handshake from any other origin gets `403`. Without the flag no
+  browser can connect at all. `*` allows every page, which is meant only for development. A client
+  that sends no `Origin` header is not a browser and is let through: such a client could send any
+  origin it liked, so only PostgreSQL's own authentication can keep it out.
+- `--listen` defaults to `127.0.0.1:8080`. The proxy prints the address it listens on, and one line
+  for each session opened and closed.
 
 ## Security
 

@@ -5,6 +5,14 @@
 //! written to PostgreSQL as they are; bytes from PostgreSQL go back as binary frames. The relay
 //! does not parse the protocol, so authentication, transactions, `COPY` and `LISTEN/NOTIFY` work
 //! as they do over TCP. A cancel request is a session of its own, as it is over TCP.
+//!
+//! Before a session starts, the handshake's `Origin` is checked against [`Origins`]. With a TLS
+//! configuration the relay serves `wss://` (see [`tls`]).
+
+mod origin;
+pub mod tls;
+
+pub use origin::Origins;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -23,6 +31,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
+use tokio_rustls::TlsAcceptor;
+use tokio_rustls::rustls::ServerConfig;
 
 /// Any error a session ends with. Sessions log it; nothing above them handles it.
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -32,6 +42,10 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub struct Config {
     /// The PostgreSQL server every session is relayed to, as `host:port`.
     pub upstream: String,
+    /// The browser origins that may open a session.
+    pub origins: Origins,
+    /// Serves `wss://` with this configuration when set, plain `ws://` when not.
+    pub tls: Option<Arc<ServerConfig>>,
 }
 
 /// Close code sent when the client sends a text frame: the protocol is binary.
@@ -43,6 +57,9 @@ pub const CLOSE_INTERNAL_ERROR: u16 = 1011;
 /// before it drops the WebSocket.
 const CLOSE_GRACE: Duration = Duration::from_secs(5);
 
+/// How long a client has to finish the TLS handshake.
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// The size of the buffer each session reads PostgreSQL's bytes into. A read sends one frame of
 /// at most this many bytes.
 const READ_BUFFER: usize = 64 * 1024;
@@ -50,10 +67,12 @@ const READ_BUFFER: usize = 64 * 1024;
 /// Accepts connections on `listener` until it fails, and relays every WebSocket among them to
 /// `config.upstream`. Each session runs on its own task.
 ///
-/// A request that is not a WebSocket upgrade gets `426 Upgrade Required`. Every session writes
+/// A request that is not a WebSocket upgrade gets `426 Upgrade Required`, and a handshake from an
+/// origin `config.origins` does not allow gets `403 Forbidden`. Every session writes
 /// `session <n> opened from <address>` to standard error before the handshake completes, and
 /// `session <n> closed` when it ends.
 pub async fn serve(listener: TcpListener, config: Config) -> std::io::Result<()> {
+    let acceptor = config.tls.clone().map(TlsAcceptor::from);
     let config = Arc::new(config);
     let sessions = Arc::new(AtomicU64::new(0));
     loop {
@@ -70,14 +89,30 @@ pub async fn serve(listener: TcpListener, config: Config) -> std::io::Result<()>
         let _ = stream.set_nodelay(true);
         let config = config.clone();
         let sessions = sessions.clone();
+        let acceptor = acceptor.clone();
         tokio::spawn(async move {
-            let service = service_fn(move |req| handle(req, peer, config.clone(), sessions.clone()));
-            let _ = http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), service)
-                .with_upgrades()
-                .await;
+            let Some(acceptor) = acceptor else {
+                return serve_http(stream, peer, config, sessions).await;
+            };
+            match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
+                Ok(Ok(tls)) => serve_http(tls, peer, config, sessions).await,
+                Ok(Err(e)) => eprintln!("TLS handshake with {peer} failed: {e}"),
+                Err(_) => eprintln!("TLS handshake with {peer} timed out"),
+            }
         });
     }
+}
+
+/// Serves HTTP on one connection, plain or TLS, until the client closes it or upgrades it.
+async fn serve_http<I>(io: I, peer: SocketAddr, config: Arc<Config>, sessions: Arc<AtomicU64>)
+where
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let service = service_fn(move |req| handle(req, peer, config.clone(), sessions.clone()));
+    let _ = http1::Builder::new()
+        .serve_connection(TokioIo::new(io), service)
+        .with_upgrades()
+        .await;
 }
 
 /// Answers one HTTP request: a WebSocket upgrade starts a session, anything else is refused.
@@ -91,6 +126,14 @@ async fn handle(
         return Ok(Response::builder()
             .status(StatusCode::UPGRADE_REQUIRED)
             .header(header::UPGRADE, "websocket")
+            .body(Empty::new())
+            .expect("a fixed response is valid"));
+    }
+    let origin = req.headers().get(header::ORIGIN).map(|v| v.to_str().unwrap_or("?"));
+    if !config.origins.allows(origin) {
+        eprintln!("refused {peer}: origin {} is not allowed", origin.unwrap_or_default());
+        return Ok(Response::builder()
+            .status(StatusCode::FORBIDDEN)
             .body(Empty::new())
             .expect("a fixed response is valid"));
     }

@@ -17,6 +17,10 @@ export interface WsRelay {
  *
  * With `POSTGREJS_GATEWAY_BIN` set to a built `postgrejs-gateway`, that
  * binary is the relay, so the WebSocket tests run through the real proxy.
+ * With `POSTGREJS_GATEWAY_TLS_CERT` and `POSTGREJS_GATEWAY_TLS_KEY` as well,
+ * it serves `wss://` with that certificate, which the test process must
+ * trust (`NODE_EXTRA_CA_CERTS`); `support/test-gateway.mjs --tls` sets all of
+ * it up.
  * Without it, the relay is the simplest kind there is, in Node: one TCP
  * connection to PostgreSQL per WebSocket, bytes copied both ways unchanged.
  */
@@ -41,11 +45,11 @@ async function startGateway(
   host: string,
   port: number,
 ): Promise<WsRelay> {
-  const child = spawn(
-    bin,
-    ['--listen', '127.0.0.1:0', '--upstream', `${host}:${port}`],
-    { stdio: ['ignore', 'pipe', 'pipe'] },
-  );
+  const args = ['--listen', '127.0.0.1:0', '--upstream', `${host}:${port}`];
+  const { POSTGREJS_GATEWAY_TLS_CERT: cert, POSTGREJS_GATEWAY_TLS_KEY: key } =
+    process.env;
+  if (cert && key) args.push('--tls-cert', cert, '--tls-key', key);
+  const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
   const exited = new Promise<void>(resolve =>
     child.once('exit', () => resolve()),
   );
@@ -68,7 +72,7 @@ async function startGateway(
       reject(new Error(`postgrejs-gateway exited with code ${code}`)),
     );
     readline.createInterface({ input: child.stdout! }).once('line', line => {
-      const m = /^listening on (ws:\/\/\S+)$/.exec(line);
+      const m = /^listening on (wss?:\/\/\S+)$/.exec(line);
       if (m) resolve(m[1]);
       else reject(new Error(`Unexpected postgrejs-gateway output: ${line}`));
     });

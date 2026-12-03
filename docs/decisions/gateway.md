@@ -292,8 +292,14 @@ Phase 2 has started. Its first slice is on `dev`: `postgrejs-gateway` relays pla
 connections to one PostgreSQL server given on the command line, sends binary frames only, closes on
 a text frame with code 1003, and writes everything the client sent before its close to PostgreSQL
 before shutting the TCP side, which is what a cancel request needs. `pnpm run test:gateway` runs
-the whole test suite with the WebSocket tests going through it. `wss`, the `Origin` check and CI
-for the Rust workspace are next.
+the whole test suite with the WebSocket tests going through it.
+
+The second slice adds `wss://` and the `Origin` check. TLS uses rustls on the `ring` provider, so the
+release builds need no cmake or NASM. The certificate and key are PEM files given on the command
+line, and they are read once, so a renewed certificate takes effect only when the proxy restarts. The
+`Origin` check is an allowlist, and an empty one admits no browser. A request with no `Origin` header
+is let through, because only a non-browser client omits it, and such a client can forge the header
+anyway. CI runs the suite through the proxy over both `ws://` and `wss://`.
 
 ## Still open
 

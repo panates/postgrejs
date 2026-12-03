@@ -472,3 +472,14 @@ jobs:
           INIT_PG: true
           LOGIN_MD5: postgrejs_test_md5
           LOGIN_SCRAM: postgrejs_test_scram
+
+      # Again over wss://, with a self-signed certificate the script makes with openssl.
+      - name: Run the suite through the proxy over TLS
+        run: pnpm run test:gateway:tls
+        env:
+          PGUSER: postgres
+          PGSOCKET: /var/run/postgresql
+          PGDATABASE: postgrejs_test
+          INIT_PG: true
+          LOGIN_MD5: postgrejs_test_md5
+          LOGIN_SCRAM: postgrejs_test_scram

@@ -29,7 +29,8 @@ configuration lives there and covers all packages at once.
 Rust toolchain with `clippy` and `rustfmt` ([rustup](https://rustup.rs)).
 `rman run lint` runs clippy and `cargo fmt --check` there, and
 `pnpm run test:gateway` builds the proxy and runs the test suite with the
-WebSocket tests going through it.
+WebSocket tests going through it. `pnpm run test:gateway:tls` does the same
+over `wss://`, with a self-signed certificate it makes with `openssl`.
 
 ## Development Workflow
 

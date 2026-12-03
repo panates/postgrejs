@@ -26,6 +26,9 @@ fastwebsockets = { version = "0.10", features = ["upgrade", "unstable-split"] }
 http-body-util = "0.1.5"
 hyper = { version = "1.13.0", features = ["http1", "server", "client"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
+# rustls through tokio-rustls, on ring: see crates/core/src/tls.rs.
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
+rcgen = "0.14.10"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
 
 [profile.release]

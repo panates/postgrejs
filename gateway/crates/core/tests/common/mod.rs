@@ -1,0 +1,164 @@
+//! What the relay's tests share: a relay on a free port, a fake PostgreSQL the test drives by
+//! hand, and WebSocket clients over plain TCP and over TLS.
+
+// Each test file uses its own part of this module.
+#![allow(dead_code)]
+
+use std::future::Future;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use fastwebsockets::{Frame, OpCode, WebSocket, handshake};
+use http_body_util::Empty;
+use hyper::Request;
+use hyper::header::{CONNECTION, HOST, ORIGIN, UPGRADE};
+use hyper::upgrade::Upgraded;
+use hyper_util::rt::TokioIo;
+use postgrejs_gateway_core::{Config, Origins, serve};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_rustls::TlsConnector;
+use tokio_rustls::rustls::crypto::ring;
+use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+use tokio_rustls::rustls::{ClientConfig, RootCertStore, ServerConfig};
+
+pub type Client = WebSocket<TokioIo<Upgraded>>;
+
+pub const WAIT: Duration = Duration::from_secs(5);
+
+struct SpawnExecutor;
+
+impl<F> hyper::rt::Executor<F> for SpawnExecutor
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    fn execute(&self, fut: F) {
+        tokio::spawn(fut);
+    }
+}
+
+/// A plain `ws://` configuration relaying to `upstream`, allowing any origin.
+pub fn config(upstream: String) -> Config {
+    Config {
+        upstream,
+        origins: Origins::any(),
+        tls: None,
+    }
+}
+
+/// Starts the relay on a free port.
+pub async fn start_relay(config: Config) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(serve(listener, config));
+    addr
+}
+
+/// A listener standing in for PostgreSQL, and its address.
+pub async fn fake_upstream() -> (TcpListener, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    (listener, addr)
+}
+
+/// A WebSocket client of the relay at `relay`, over plain TCP and with no `Origin` header.
+pub async fn connect(relay: SocketAddr) -> Client {
+    let stream = TcpStream::connect(relay).await.unwrap();
+    handshake_over(stream, relay, None).await.unwrap()
+}
+
+/// A WebSocket client of the relay at `relay`, over TLS trusting `client`'s roots.
+pub async fn connect_tls(relay: SocketAddr, client: Arc<ClientConfig>) -> Client {
+    let stream = TcpStream::connect(relay).await.unwrap();
+    let name = ServerName::try_from("127.0.0.1").unwrap();
+    let tls = TlsConnector::from(client).connect(name, stream).await.unwrap();
+    handshake_over(tls, relay, None).await.unwrap()
+}
+
+/// The WebSocket handshake on a stream that is already connected, sending `origin` if given.
+pub async fn handshake_over<S>(
+    stream: S,
+    relay: SocketAddr,
+    origin: Option<&str>,
+) -> Result<Client, fastwebsockets::WebSocketError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let mut req = Request::builder()
+        .method("GET")
+        .uri(format!("http://{relay}/"))
+        .header(HOST, relay.to_string())
+        .header(UPGRADE, "websocket")
+        .header(CONNECTION, "upgrade")
+        .header("Sec-WebSocket-Key", handshake::generate_key())
+        .header("Sec-WebSocket-Version", "13");
+    if let Some(origin) = origin {
+        req = req.header(ORIGIN, origin);
+    }
+    let (ws, _) = handshake::client(&SpawnExecutor, req.body(Empty::<Bytes>::new()).unwrap(), stream).await?;
+    Ok(ws)
+}
+
+/// The status line the relay answers a raw HTTP/1.1 request with: `head` holds the request line
+/// and headers, without the blank line that ends them.
+pub async fn status_line(relay: SocketAddr, head: &str) -> String {
+    let mut stream = TcpStream::connect(relay).await.unwrap();
+    stream
+        .write_all(format!("{head}\r\nConnection: close\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut response = String::new();
+    tokio::time::timeout(WAIT, stream.read_to_string(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    response.lines().next().unwrap_or_default().to_string()
+}
+
+/// The close code of a close frame.
+pub fn close_code(frame: &Frame<'_>) -> u16 {
+    assert!(
+        matches!(frame.opcode, OpCode::Close),
+        "expected a close frame, got {:?}",
+        frame.opcode
+    );
+    u16::from_be_bytes([frame.payload[0], frame.payload[1]])
+}
+
+/// A self-signed certificate for 127.0.0.1: the server's configuration, a client configuration
+/// that trusts it, and the certificate and key as PEM.
+pub struct SelfSigned {
+    pub server: Arc<ServerConfig>,
+    pub client: Arc<ClientConfig>,
+    pub cert_pem: String,
+    pub key_pem: String,
+}
+
+pub fn self_signed() -> SelfSigned {
+    let certified = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
+    let cert = CertificateDer::from(certified.cert.der().to_vec());
+    let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der()));
+    let provider = Arc::new(ring::default_provider());
+    let server = ServerConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.clone()], key)
+        .unwrap();
+    let mut roots = RootCertStore::empty();
+    roots.add(cert).unwrap();
+    let client = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    SelfSigned {
+        server: Arc::new(server),
+        client: Arc::new(client),
+        cert_pem: certified.cert.pem(),
+        key_pem: certified.signing_key.serialize_pem(),
+    }
+}
