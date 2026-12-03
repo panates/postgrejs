@@ -90,7 +90,7 @@ const PSS_HASHES: Record<string, string> = {
  * The hash a certificate was signed with, for `tls-server-end-point`
  * channel binding.
  *
- * @param der The server's certificate, as DER.
+ * @param der - The server's certificate, as DER.
  * @returns The Node digest name to bind with - SHA-256 where the
  * signature's own hash is MD5 or SHA-1, as the RFC requires.
  */

@@ -131,7 +131,7 @@ export interface DatabaseConnectionParams {
   connectTimeoutMs?: number;
   /**
    * Specifies weather execute query in auto-commit mode
-   * @default false
+   * @defaultValue false
    */
   autoCommit?: boolean;
   /**
@@ -147,7 +147,7 @@ export interface DatabaseConnectionParams {
    * before 1.21, which hands each transaction a different backend, so a
    * statement prepared on one is missing on the next.
    *
-   * @default true
+   * @defaultValue true
    */
   prepare?: boolean;
   /**
@@ -156,14 +156,14 @@ export interface DatabaseConnectionParams {
    * builds SQL text dynamically cannot accumulate statements on the server
    * without bound.
    *
-   * @default 64
+   * @defaultValue 64
    */
   preparedStatementCacheSize?: number;
   /**
    * When on, if a statement in a transaction block generates an error,
    * the error is ignored and the transaction continues.
    * When off (the default), a statement in a transaction block that generates an error aborts the entire transaction
-   * @default true
+   * @defaultValue true
    */
   rollbackOnError?: boolean;
   /**
@@ -176,7 +176,7 @@ export interface DatabaseConnectionParams {
    * connection) - set to `false` to skip it, which is also what makes an
    * apples-to-apples benchmark against a client that does not offer this
    * fair.
-   * @default true
+   * @defaultValue true
    */
   asyncErrorHandling?: boolean;
   /**
@@ -189,7 +189,7 @@ export interface DatabaseConnectionParams {
    * every call whether or not the result is ever inspected, and one a
    * client that does not offer this at all does not pay. Set to `true` to
    * turn it on, connection-wide or for one call.
-   * @default false
+   * @defaultValue false
    */
   timing?: boolean;
   debugLogger?: DebugLogger;

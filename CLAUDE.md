@@ -98,6 +98,10 @@ A declaration gets a TSDoc block that answers the caller's question - what it is
 parameters and return mean, what it throws, an example where one earns its place - with
 `@param`/`@returns` and every other tag **inside** that block.
 
+`rman lint` checks the TSDoc syntax (`tsdoc/syntax`, from `@panates/eslint-config-ts` 2.5). Write
+`@param name - text` with the hyphen, `@defaultValue` (not `@default`) and no `{type}` after
+`@param`. Keep a code span on one line. Write a bare `>`, `{` or `}` only inside a code span.
+
 Everything else this codebase writes down - why a thing is the way it is, what was measured, what
 was tried and thrown away, which branch cannot currently fire - goes in a plain block comment
 **between the TSDoc and the declaration**:
@@ -106,7 +110,7 @@ was tried and thrown away, which branch cannot currently fire - goes in a plain 
 /**
  * What a caller needs.
  *
- * @param n How many.
+ * @param n - How many.
  */
 /* Why it is the way it is: the measurement, the alternative that lost,
    the constraint nobody would guess. */

@@ -23,7 +23,7 @@ const HARD_MAX = 1024 * 1024 * 1024 * 2; // 2 GB
 /**
  * The most a buffer may ever hold, given how much memory the machine has.
  *
- * @param totalMemory Bytes of memory, or 0 when that cannot be known.
+ * @param totalMemory - Bytes of memory, or 0 when that cannot be known.
  * @returns Half of it, capped - or the cap alone when it is unknown.
  */
 /* `os.totalmem()` answers 0 where there is no machine to ask about:

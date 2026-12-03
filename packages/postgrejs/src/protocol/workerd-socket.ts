@@ -137,8 +137,8 @@ export class WorkerdSocket extends SafeEventEmitter {
   /**
    * Opens the connection and emits `connect` once it is writable.
    *
-   * @param port The port to reach.
-   * @param host The host to reach.
+   * @param port - The port to reach.
+   * @param host - The host to reach.
    */
   connect(port: number, host: string): void {
     void (async () => {
@@ -166,7 +166,7 @@ export class WorkerdSocket extends SafeEventEmitter {
   /**
    * Reads one chunk and hands it over, without starting the loop.
    *
-   * @param cb Called with the bytes, or with nothing if the connection
+   * @param cb - Called with the bytes, or with nothing if the connection
    * ended first.
    */
   /* What the SSLRequest exchange needs: a single answer, read while no
@@ -187,7 +187,7 @@ export class WorkerdSocket extends SafeEventEmitter {
   /**
    * Upgrades the connection in place.
    *
-   * @param servername The name to check the certificate against.
+   * @param servername - The name to check the certificate against.
    */
   /* The locks have to go back before the socket is replaced, and the new
      one needs its own reader and writer and its own read loop. */
@@ -223,8 +223,8 @@ export class WorkerdSocket extends SafeEventEmitter {
   /**
    * Writes to the connection.
    *
-   * @param data The bytes to send.
-   * @param cb Called once they are written, or with the error.
+   * @param data - The bytes to send.
+   * @param cb - Called once they are written, or with the error.
    * @returns True - the runtime offers no "buffer is full" answer.
    */
   write(data: Uint8Array, cb?: (err?: Error | null) => void): boolean {

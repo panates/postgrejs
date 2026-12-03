@@ -122,7 +122,11 @@ export namespace Frontend {
     argFormats?: Protocol.DataFormat[];
     /** `null` for an SQL NULL argument. */
     args: Maybe<Nullable<Buffer>>[];
-    /** Format the function's return value comes back in. @default text */
+    /**
+     * Format the function's return value comes back in.
+     *
+     * @defaultValue text
+     */
     resultFormat?: Protocol.DataFormat;
   }
 }
@@ -239,8 +243,8 @@ export class Frontend {
    * Bind, carrying the parameter values - the one message in a statement
    * whose size is the caller's data rather than a few dozen bytes.
    *
-   * @param args The portal, statement, parameters and result formats.
-   * @param copy When false, the returned buffer is a view into the
+   * @param args - The portal, statement, parameters and result formats.
+   * @param copy - When false, the returned buffer is a view into the
    * shared send buffer rather than a copy of it. It stays valid only
    * until the next message is written, so a caller passing false must
    * consume it - `Buffer.concat()`, a write - before building anything

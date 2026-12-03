@@ -308,7 +308,7 @@ export class PostgrejsInstrumentation {
    * Reports the connection metrics of a pool created before this
    * instrumentation was. A pool created afterwards is found on its own.
    *
-   * @param pool The pool.
+   * @param pool - The pool.
    */
   observePool(pool: PoolLike): void {
     this._metrics.observePool(pool);

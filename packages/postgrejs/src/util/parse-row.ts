@@ -5,11 +5,11 @@ import type { AnyParseFunction } from '../types.js';
 /**
  * Reads one row into an array of values.
  *
- * @param parsers One per column, already chosen for its format.
- * @param data The row's own bytes, from the DataRow message.
- * @param columnCount How many values it holds.
- * @param options Passed to each parser.
- * @param start Where the row's values begin in `data`.
+ * @param parsers - One per column, already chosen for its format.
+ * @param data - The row's own bytes, from the DataRow message.
+ * @param columnCount - How many values it holds.
+ * @param options - Passed to each parser.
+ * @param start - Where the row's values begin in `data`.
  * @returns The values, in column order.
  */
 export function parseRow(
@@ -81,8 +81,8 @@ let memoDeclined = false;
  * Compiles a function that builds this query's row object in one shot,
  * from a single object literal with every column name in it.
  *
- * @param fields The columns to build the literal from.
- * @param columnCount How many of them the rows carry.
+ * @param fields - The columns to build the literal from.
+ * @param columnCount - How many of them the rows carry.
  * @returns The factory, or `null` when this shape cannot be compiled -
  * a column named `__proto__`, or a runtime with Function construction
  * disabled - which leaves the caller on the assignment path.
@@ -145,12 +145,12 @@ function getObjectRowFactory(
 /**
  * Reads one row into an object keyed by column name.
  *
- * @param parsers One per column, already chosen for its format.
- * @param data The row's own bytes, from the DataRow message.
- * @param columnCount How many values it holds.
- * @param options Passed to each parser.
- * @param fields The columns, whose names become the keys.
- * @param start Where the row's values begin in `data`.
+ * @param parsers - One per column, already chosen for its format.
+ * @param data - The row's own bytes, from the DataRow message.
+ * @param columnCount - How many values it holds.
+ * @param options - Passed to each parser.
+ * @param fields - The columns, whose names become the keys.
+ * @param start - Where the row's values begin in `data`.
  * @returns The row as an object.
  */
 export function parseObjectRow(

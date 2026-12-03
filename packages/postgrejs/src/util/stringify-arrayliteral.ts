@@ -21,9 +21,9 @@ const BARE_NUMBER = /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/;
 /**
  * Renders an array as the literal the server parses - `{1,2,{3,4}}`.
  *
- * @param value The array, nested to any depth.
- * @param options Passed to the element encoder.
- * @param encode The element type's own text encoder, when the type is
+ * @param value - The array, nested to any depth.
+ * @param options - Passed to the element encoder.
+ * @param encode - The element type's own text encoder, when the type is
  * known; without one each element is taken as it stringifies.
  * @returns The literal.
  */
@@ -143,10 +143,10 @@ const WRITE_BYTES_FROM = 16;
  * declared one keeps the binary encoding. Anything else, and anything
  * under `WRITE_BYTES_FROM` elements, is handed to the string path.
  *
- * @param io The buffer to write into - the connection's own.
- * @param value The array to write.
- * @param options Passed to the element encoder, when there is one.
- * @param encode The element type's own text encoder, if the type was
+ * @param io - The buffer to write into - the connection's own.
+ * @param value - The array to write.
+ * @param options - Passed to the element encoder, when there is one.
+ * @param encode - The element type's own text encoder, if the type was
  * declared.
  */
 /* The string was never wanted: writeLString() encoded it to UTF-8 and

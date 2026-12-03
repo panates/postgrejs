@@ -11,8 +11,8 @@ export interface CopyFromRowsOptions extends DataMappingOptions {
   typeMap?: DataTypeMap;
   /**
    * Destination columns, in the order the rows supply them. Omitted means
-   * every column of the table, in table order - the same default `COPY
-   * table FROM STDIN` has without a column list.
+   * every column of the table, in table order - the same default
+   * `COPY table FROM STDIN` has without a column list.
    */
   columns?: string[];
   /**

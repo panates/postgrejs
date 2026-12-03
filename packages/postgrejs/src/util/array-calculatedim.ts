@@ -5,7 +5,7 @@
  * length. A ragged JavaScript array is squared off against these numbers
  * by the writers, with the missing elements written as NULL.
  *
- * @param arr The array to measure.
+ * @param arr - The array to measure.
  * @returns One length per level; `[0]` for an empty array.
  */
 export function arrayCalculateDim(arr: any[]): number[] {

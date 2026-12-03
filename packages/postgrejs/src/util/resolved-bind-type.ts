@@ -30,10 +30,10 @@ const DATE_ARRAYS: ReadonlySet<OID> = new Set([
  * Returns `declared` unchanged unless some parameter can be improved, so
  * the common call allocates nothing.
  *
- * @param declared What went into Parse - `0`/undefined where this client
+ * @param declared - What went into Parse - `0`/undefined where this client
  * declared nothing and left the type to the server.
- * @param params The values about to be written.
- * @param resolved What the server answered for this statement, in order.
+ * @param params - The values about to be written.
+ * @param resolved - What the server answered for this statement, in order.
  * @returns The types to hand `getBindMessage`.
  */
 /* A Date goes out as text because nothing but the server knows whether

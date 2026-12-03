@@ -59,8 +59,8 @@ export class WebSocketSocket extends SafeEventEmitter {
   private _errored = false;
 
   /**
-   * @param url The relay's address, `ws://` or `wss://`.
-   * @param factory Builds the WebSocket; the global constructor by default.
+   * @param url - The relay's address, `ws://` or `wss://`.
+   * @param factory - Builds the WebSocket; the global constructor by default.
    */
   constructor(
     private readonly _url: string,
@@ -130,8 +130,8 @@ export class WebSocketSocket extends SafeEventEmitter {
   /**
    * Sends bytes as one binary frame.
    *
-   * @param data The bytes to send.
-   * @param cb Called once the frame is handed to the WebSocket, or with
+   * @param data - The bytes to send.
+   * @param cb - Called once the frame is handed to the WebSocket, or with
    * the error if it could not be.
    * @returns Whether the frame was handed over.
    */
@@ -149,8 +149,8 @@ export class WebSocketSocket extends SafeEventEmitter {
   /**
    * Sends a last frame, if given, then closes.
    *
-   * @param data Bytes to send before closing.
-   * @param cb Called once the frame was handed over.
+   * @param data - Bytes to send before closing.
+   * @param cb - Called once the frame was handed over.
    */
   /* The cancel request is sent this way: one frame and goodbye. */
   end(data?: Uint8Array | (() => void), cb?: () => void): this {

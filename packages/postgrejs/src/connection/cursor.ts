@@ -117,7 +117,7 @@ export class Cursor extends SafeEventEmitter implements AsyncDisposable {
    * the cursor is closed - which is how the end is told apart from a
    * batch boundary.
    *
-   * @param nRows How many rows to read at most.
+   * @param nRows - How many rows to read at most.
    * @returns The rows read, in order.
    */
   async fetch(nRows: number): Promise<Row[]> {
@@ -174,7 +174,7 @@ export class Cursor extends SafeEventEmitter implements AsyncDisposable {
   /**
    * One Execute of the portal, its rows decoded and queued.
    *
-   * @param context Told how many rows came back, when traced.
+   * @param context - Told how many rows came back, when traced.
    */
   /* Traced from outside the task queue, in the caller's context, so the
      span has the caller's parent and covers what the caller waited. */

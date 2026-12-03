@@ -19,9 +19,9 @@ const DefaultTextColumnParser: AnyParseFunction = (data, offset, len) =>
  * Chooses one parser per column, for the format that column is coming
  * back in.
  *
- * @param typeMap Where the types are registered.
- * @param fields The columns, as the server described them.
- * @param options `fetchAsString` and the rest of the mapping options.
+ * @param typeMap - Where the types are registered.
+ * @param fields - The columns, as the server described them.
+ * @param options - `fetchAsString` and the rest of the mapping options.
  * @returns One parser per column, in order.
  */
 export function getParsers(

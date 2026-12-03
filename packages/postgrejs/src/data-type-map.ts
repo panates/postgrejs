@@ -142,7 +142,7 @@ export class DataTypeMap {
   /**
    * The type registered for an OID.
    *
-   * @param oid The type to look up.
+   * @param oid - The type to look up.
    * @returns Its `DataType`, or `undefined` when nothing is registered -
    * in which case values of that type come back as raw `Buffer`s.
    */
@@ -156,7 +156,7 @@ export class DataTypeMap {
    * The array counterpart is its own registration: register both to have
    * both read and written.
    *
-   * @param dataTypes The type, or several at once.
+   * @param dataTypes - The type, or several at once.
    */
   register(dataTypes: DataType | DataType[]): void {
     dataTypes = Array.isArray(dataTypes) ? dataTypes : [dataTypes];

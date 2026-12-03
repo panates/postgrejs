@@ -12,8 +12,8 @@ import { formatDateParam } from './format-datetime.js';
  * For the `sql` tag, which puts values into the text rather than sending
  * them as parameters.
  *
- * @param arr The array, nested to any depth.
- * @param options Passed to the element encoder.
+ * @param arr - The array, nested to any depth.
+ * @param options - Passed to the element encoder.
  * @returns The literal, cast to the element type it was built for.
  */
 export function stringifyArrayForSQL(
@@ -67,8 +67,8 @@ function stringifyObjectForSQL(
 /**
  * Renders one value as the literal an SQL statement can carry.
  *
- * @param v The value.
- * @param options Passed to the type's own text encoder.
+ * @param v - The value.
+ * @param options - Passed to the type's own text encoder.
  * @returns The literal, quoted and escaped as the value needs.
  */
 export function stringifyValueForSQL(

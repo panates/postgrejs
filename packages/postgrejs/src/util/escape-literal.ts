@@ -5,7 +5,7 @@
  * For the `sql` tag and anything else that has to put a value into the
  * statement text; a parameter never needs this.
  *
- * @param str The value to quote.
+ * @param str - The value to quote.
  * @returns The quoted literal, `E`-prefixed when it carries a backslash.
  * @throws Error When the string holds a NUL byte, which PostgreSQL text
  * cannot.

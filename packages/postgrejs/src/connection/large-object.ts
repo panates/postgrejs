@@ -57,10 +57,10 @@ export class LargeObject {
    * Built by `Connection.createLargeObject()`/`openLargeObject()`, which
    * are what open the descriptor this wraps.
    *
-   * @param connection The connection the descriptor lives on.
-   * @param oid The large object's own identifier.
-   * @param fd The open descriptor, valid for this transaction only.
-   * @param ownsTransaction Whether opening it started the transaction,
+   * @param connection - The connection the descriptor lives on.
+   * @param oid - The large object's own identifier.
+   * @param fd - The open descriptor, valid for this transaction only.
+   * @param ownsTransaction - Whether opening it started the transaction,
    * and so whether `close()` should commit.
    */
   constructor(

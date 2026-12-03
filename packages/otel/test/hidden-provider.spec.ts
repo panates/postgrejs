@@ -11,7 +11,7 @@ import { PostgrejsInstrumentation } from 'postgrejs-otel';
 import { warnOnHiddenProvider } from '../src/hidden-provider.js';
 
 /**
- * A provider registered through an older minor of @opentelemetry/api than
+ * A provider registered through an older minor of `@opentelemetry/api` than
  * the copy this package loaded is invisible to it, and every span is
  * dropped without a word. That is what an application on API 1.10 running
  * dd-trace 6 (which keeps a 1.9.x copy) gets, so it has to be reported.

@@ -77,7 +77,7 @@ export class Range<T = any> {
   isEmpty: boolean;
 
   /**
-   * @param oid Which range type this is - `DataTypeOIDs.int4range` and so
+   * @param oid - Which range type this is - `DataTypeOIDs.int4range` and so
    *   on. A Range that came from a query already carries the one it was
    *   decoded from; give it here when building one to send, or name it at
    *   the call site with `new BindParam(oid, range)`.

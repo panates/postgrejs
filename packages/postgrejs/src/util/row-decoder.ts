@@ -71,7 +71,7 @@ export abstract class RowDecoder {
  * For the paths that set a row aside and read it later, and for a
  * caller's decoder that only implements `decode()`.
  *
- * @param msg The row as it arrived.
+ * @param msg - The row as it arrived.
  * @returns A view of just its values.
  */
 export function dataRowBytes(msg: {

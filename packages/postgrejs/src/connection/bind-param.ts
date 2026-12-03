@@ -19,8 +19,8 @@ import type { OID } from '../types.js';
  */
 export class BindParam {
   /**
-   * @param oid The type to declare for this parameter.
-   * @param value The value itself.
+   * @param oid - The type to declare for this parameter.
+   * @param value - The value itself.
    */
   constructor(
     public oid: OID,

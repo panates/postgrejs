@@ -40,8 +40,8 @@ export const CharType: DataType = {
    * parameter `"char"` to the server.
    *
    * Comparisons and inserts survived on an implicit cast, but concatenation
-   * had no single obvious one - `select code || $1` answered `operator is
-   * not unique: character varying || "char"` - and an array was worse
+   * had no single obvious one - `select code || $1` answered
+   * `operator is not unique: character varying || "char"` - and an array was worse
    * still. determine() types an array from its first element alone, so
    * `['A', 'BB', 'CCC']` became `_char` and came back `['A', 'B', 'C']`,
    * every later element cut to one byte with nothing reported.

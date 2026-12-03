@@ -9,7 +9,7 @@ which branch cannot currently fire.
 /**
  * What a caller needs.
  *
- * @param n How many.
+ * @param n - How many.
  */
 /* Why it is the way it is: the measurement, the alternative that lost,
    the constraint nobody would guess. */

@@ -52,8 +52,8 @@ export function buildProbeSql(table: string, columns?: string[]): string {
  * Writes the `COPY ... FROM STDIN (FORMAT binary)` the rows will be sent
  * under.
  *
- * @param table The destination, optionally schema-qualified.
- * @param columns Which columns the rows line up with; all of them when
+ * @param table - The destination, optionally schema-qualified.
+ * @param columns - Which columns the rows line up with; all of them when
  * absent.
  * @returns The statement.
  */

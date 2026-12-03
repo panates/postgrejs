@@ -39,7 +39,7 @@ const FOREIGN_KEYS: Record<string, string> = {
  * Whether a host is the address of a WebSocket relay rather than a
  * server: a `ws://` or `wss://` URL.
  *
- * @param host A host as configured.
+ * @param host - A host as configured.
  * @returns True for a WebSocket address.
  */
 /* The libpq convention a host starting with `/` follows, carried one step
@@ -66,7 +66,7 @@ function checkForeignKeys(config: object): void {
  * Resolves what a caller passed into the configuration a connection is
  * opened with.
  *
- * @param config An object, a connection string, or nothing at all.
+ * @param config - An object, a connection string, or nothing at all.
  * @returns The configuration, with the environment and PostgreSQL's own
  * defaults filling what was left out.
  * @throws Error When a field is named that no configuration has, which
@@ -134,7 +134,7 @@ const TARGET_SESSION_ATTRS: TargetSessionAttrs[] = [
   'prefer-standby',
 ];
 
-/** `a:5432,b` -> [{host:'a',port:5432},{host:'b',port:fallback}] */
+/** Splits `a:5432,b` into `[{host:'a',port:5432},{host:'b',port:fallback}]`. */
 function splitHosts(
   value: string,
   fallbackPort?: number,
@@ -170,7 +170,7 @@ const DATABASE_PATH_SCHEMES = ['pg:', 'postgres:', 'postgresql:'];
  * Reads a `postgres://` URL, or the `host=... port=...` keyword form,
  * into a configuration.
  *
- * @param str The connection string.
+ * @param str - The connection string.
  * @returns What it named.
  */
 export function parseConnectionString(str: string): ConnectionConfiguration {

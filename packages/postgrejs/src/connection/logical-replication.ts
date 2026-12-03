@@ -112,7 +112,7 @@ export class LogicalReplication extends SafeEventEmitter {
   protected _streamDone?: Promise<any>;
 
   /**
-   * @param options The publication to follow, the slot to follow it in,
+   * @param options - The publication to follow, the slot to follow it in,
    * and how to reach the server.
    * @throws TypeError When no publication is named.
    */

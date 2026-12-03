@@ -10,7 +10,7 @@ export interface FunctionCallOptions {
   argFormats?: DataFormat[];
   /**
    * Format the function's return value comes back in.
-   * @default DataFormat.text
+   * @defaultValue DataFormat.text
    */
   resultFormat?: DataFormat;
 }

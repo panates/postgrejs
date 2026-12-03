@@ -16,7 +16,7 @@ export interface BarChartOptions {
 }
 
 /**
- * GitHub renders ```mermaid fences natively, so a chart here is plain
+ * GitHub renders Mermaid code fences natively, so a chart here is plain
  * committed text - no image files to generate/regenerate/gitignore.
  * Shared by the latency/throughput/GC/heap/network charts - only the
  * title/unit/value-per-library, canvas width, and (for ops/sec) bar color

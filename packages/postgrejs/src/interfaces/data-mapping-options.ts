@@ -138,7 +138,7 @@ export interface DataMappingOptions {
 
   /**
    * If true UTC time will be used for date decoding, else system time offset will be used
-   * @default false
+   * @defaultValue false
    */
   utcDates?: boolean;
 
@@ -178,7 +178,7 @@ export interface DataMappingOptions {
    * Off by default, and it is not free: the column types have to be known
    * before the Bind that asks for them, so a query that has not been
    * prepared yet is prepared on first sight (one extra round trip per
-   * distinct statement per connection, measured at 233µs -> 447µs on
+   * distinct statement per connection: 447µs instead of 233µs, measured on
    * loopback), and one run with `prepare: false` asks for the whole row
    * as text.
    *

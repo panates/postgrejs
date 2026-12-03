@@ -35,12 +35,12 @@
  * Which way a wrong answer goes is not symmetric, and the tests are built
  * on that: saying *several* about one statement costs it its prepared
  * plan and nothing else, while saying *one* about several reaches the
- * caller as `42601 cannot insert multiple commands into a prepared
- * statement`.
+ * caller as
+ * `42601 cannot insert multiple commands into a prepared statement`.
  *
  * One boundary, left as it is: under `standard_conforming_strings = off`
- * a backslash escapes inside a plain `'...'` too, so `select 'a\'; select
- * 2` is one malformed statement to the server and two to this. Both roads
+ * a backslash escapes inside a plain `'...'` too, so
+ * `select 'a\'; select 2` is one malformed statement to the server and two to this. Both roads
  * end in an error, nothing is decoded wrongly, and that setting has
  * defaulted to `on` since PostgreSQL 9.1.
  */

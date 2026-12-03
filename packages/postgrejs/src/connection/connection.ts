@@ -83,12 +83,12 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
   protected _closing = false;
 
   /**
-   * @param pool The pool this connection belongs to.
-   * @param intlCon The internals it is a handle on.
+   * @param pool - The pool this connection belongs to.
+   * @param intlCon - The internals it is a handle on.
    */
   constructor(pool: Pool, intlCon: IntlConnection);
   /**
-   * @param config How to reach the server - an object, a connection
+   * @param config - How to reach the server - an object, a connection
    * string, or nothing to take it all from the environment.
    */
   constructor(config?: ConnectionConfiguration | string);
@@ -199,7 +199,7 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
    * wait for active queries before terminating the connection.
    * At the end of the given time, it forces to close the socket and then emits the ` terminate ` event.
    *
-   * @param terminateWait {number} - Determines how long the connection will wait for active queries before terminating.
+   * @param terminateWait - Determines how long the connection will wait for active queries before terminating.
    */
   async close(terminateWait?: number): Promise<void> {
     this._notificationListeners?.removeAllListeners();
@@ -262,8 +262,8 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
   /**
    * Executes single or multiple SQL scripts using Simple Query protocol.
    *
-   * @param sql {string} - SQL script that will be executed
-   * @param options {ScriptExecuteOptions} - Execute options
+   * @param sql - SQL script that will be executed
+   * @param options - Execute options
    */
   /* Not async itself, for the reason given on query(). */
   execute(
@@ -336,8 +336,8 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
    * A statement built with the `sql` tag carries its own parameters and
    * is passed on its own.
    *
-   * @param sql The statement, or one built with the `sql` tag.
-   * @param options Parameters, row shape, type mapping, cursor, signal.
+   * @param sql - The statement, or one built with the `sql` tag.
+   * @param options - Parameters, row shape, type mapping, cursor, signal.
    * @returns The rows, the command tag, and what the columns were.
    * @throws DatabaseError When the server refuses the statement.
    */
@@ -390,7 +390,7 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
    * The stream must be consumed or destroyed: until the copy finishes the
    * connection is still mid-statement.
    *
-   * @param sql {string} - A COPY ... TO STDOUT statement
+   * @param sql - A COPY ... TO STDOUT statement
    */
   async copyTo(sql: string): Promise<CopyToStream> {
     /* c8 ignore start */
@@ -426,7 +426,7 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
    * byte was written. If the source fails, `pipeline()` destroys the stream
    * and a CopyFail is sent, so the connection stays usable.
    *
-   * @param sql {string} - A COPY ... FROM STDIN statement
+   * @param sql - A COPY ... FROM STDIN statement
    */
   /**
    * Bulk-loads rows into a table with `COPY ... FROM STDIN (FORMAT binary)`,
@@ -516,9 +516,9 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
    * does not apply, since a portal suspended mid-pipeline would break that
    * mapping.
    *
-   * @param requests Statements to run, as `sql` tag output, plain SQL
+   * @param requests - Statements to run, as `sql` tag output, plain SQL
    *   strings, or `{ sql, params }` objects.
-   * @param options Applied to every statement.
+   * @param options - Applied to every statement.
    */
   async pipeline(
     requests: (string | QueryRequest | PipelineRequest)[],
@@ -581,9 +581,9 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
    * `source` can be an array, an iterable, or an async iterable - a
    * stream of rows is never held whole.
    *
-   * @param table The destination table, optionally schema-qualified.
-   * @param source The rows to load.
-   * @param options Which columns, how to encode them, a signal.
+   * @param table - The destination table, optionally schema-qualified.
+   * @param source - The rows to load.
+   * @param options - Which columns, how to encode them, a signal.
    * @returns How many rows the server took.
    * @throws DatabaseError When a row is refused, which ends the copy.
    */
@@ -626,7 +626,7 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
    * await stream.end();
    * ```
    *
-   * @param sql The `COPY ... FROM STDIN` statement.
+   * @param sql - The `COPY ... FROM STDIN` statement.
    * @returns A writable stream; `end()` completes the copy and resolves
    * with what the server took.
    * @throws DatabaseError When the statement itself is refused.
@@ -652,8 +652,8 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
 
   /**
    * Creates a PreparedStatement instance
-   * @param sql {string} - SQL script that will be executed
-   * @param options {StatementPrepareOptions} - Options
+   * @param sql - SQL script that will be executed
+   * @param options - Options
    */
   /* Not async itself, for the reason given on query(). */
   prepare(
@@ -856,7 +856,7 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
 
   /**
    * Starts transaction and creates a savepoint
-   * @param name {string} - Name of the savepoint
+   * @param name - Name of the savepoint
    */
   async savepoint(name: string): Promise<void> {
     if (!this._intlCon.inTransaction) await this._intlCon.startTransaction();
@@ -865,7 +865,7 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
 
   /**
    * Rolls back the current transaction to given savepoint
-   * @param name {string} - Name of the savepoint
+   * @param name - Name of the savepoint
    */
   rollbackToSavepoint(name: string): Promise<void> {
     return this._captureErrorStack(this._intlCon.rollbackToSavepoint(name));
@@ -873,7 +873,7 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
 
   /**
    * Releases savepoint
-   * @param name {string} - Name of the savepoint
+   * @param name - Name of the savepoint
    * @param immediate - Releases right away, ignoring how many nested
    *   savepoint() calls under this name are still unmatched by a
    *   releaseSavepoint().
@@ -898,8 +898,8 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
    * });
    * ```
    *
-   * @param channel The channel to subscribe to.
-   * @param callback Called with each notification on it.
+   * @param channel - The channel to subscribe to.
+   * @param callback - Called with each notification on it.
    */
   /* This used to test whether ANY channel had a listener rather than
      this one, so a second channel added after the first never had its
@@ -927,7 +927,7 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
    *
    * Does nothing when the channel was never listened to.
    *
-   * @param channel The channel to unsubscribe from.
+   * @param channel - The channel to unsubscribe from.
    */
   async unListen(channel: string) {
     channel = normalizeChannelName(channel);

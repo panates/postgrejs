@@ -9,7 +9,7 @@ import type { DataMappingOptions } from './data-mapping-options.js';
 export interface ScriptExecuteOptions extends DataMappingOptions {
   /**
    * Specifies weather execute query in auto-commit mode
-   * @default true
+   * @defaultValue true
    */
   autoCommit?: boolean;
   /**
@@ -50,10 +50,10 @@ export interface ScriptExecuteOptions extends DataMappingOptions {
    */
   pipeline?: boolean;
   /**
-   * Specifies if rows will be fetched as <FieldName, Value> pair objects or array of values
+   * Specifies if rows will be fetched as objects keyed by field name or as arrays of values
    * @deprecated Use `rowDecoder: 'object'` instead - `objectRows: true` still works exactly
    * as before, it's just the same thing `rowDecoder` now also expresses.
-   * @default false
+   * @defaultValue false
    */
   objectRows?: boolean;
   /**
@@ -62,19 +62,19 @@ export interface ScriptExecuteOptions extends DataMappingOptions {
    * `objectRows` has always produced); pass an instance of your own `RowDecoder` subclass
    * to take over decoding entirely instead - e.g. for lazy per-cell decoding. Takes
    * precedence over `objectRows` when both are set.
-   * @default 'array'
+   * @defaultValue 'array'
    */
   rowDecoder?: 'array' | 'object' | RowDecoder;
   /**
    * Data type map instance
-   * @default GlobalTypeMap
+   * @defaultValue GlobalTypeMap
    */
   typeMap?: DataTypeMap;
   /**
    * When on, if a statement in a transaction block generates an error,
    * the error is ignored and the transaction continues.
    * When off (the default), a statement in a transaction block that generates an error aborts the entire transaction
-   * @default true
+   * @defaultValue true
    */
   rollbackOnError?: boolean;
 
@@ -92,13 +92,13 @@ export interface ScriptExecuteOptions extends DataMappingOptions {
   /**
    * Overrides the connection's own `asyncErrorHandling` for this call only -
    * see `DatabaseConnectionParams.asyncErrorHandling`.
-   * @default the connection's own setting
+   * @defaultValue the connection's own setting
    */
   asyncErrorHandling?: boolean;
   /**
    * Overrides the connection's own `timing` for this call only - see
    * `DatabaseConnectionParams.timing`.
-   * @default the connection's own setting
+   * @defaultValue the connection's own setting
    */
   timing?: boolean;
 }

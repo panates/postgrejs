@@ -467,7 +467,7 @@ export class IntlConnection extends SafeEventEmitter {
   /**
    * Opens the connection.
    *
-   * @param pool The pool opening it, if one is; only reported to tracing.
+   * @param pool - The pool opening it, if one is; only reported to tracing.
    */
   connect(pool?: Pool): Promise<void> {
     if (this.socket.state === ConnectionState.READY) return Promise.resolve();
@@ -916,8 +916,8 @@ export class IntlConnection extends SafeEventEmitter {
    *
    * Binary COPY performs no conversion server-side, so the destination
    * column types have to be known exactly. They are read from the server
-   * unless the caller supplies them: a Describe of `select <columns> from
-   * <table> where false` against the unnamed statement returns a
+   * unless the caller supplies them: a Describe of
+   * `select <columns> from <table> where false` against the unnamed statement returns a
    * RowDescription carrying each column's OID, which costs one round trip
    * and leaves nothing to close (the next Parse replaces the unnamed
    * statement). Letting PostgreSQL resolve the name is the reason to do it
@@ -991,8 +991,8 @@ export class IntlConnection extends SafeEventEmitter {
    * Runs a COPY ... FROM STDIN and hands back a stream to feed it.
    * Resolves once the server is ready for data.
    *
-   * @param sql The COPY statement.
-   * @param table The table `copyFromRows()` was given, for tracing.
+   * @param sql - The COPY statement.
+   * @param table - The table `copyFromRows()` was given, for tracing.
    */
   async copyFrom(sql: string, table?: string): Promise<CopyFromStream> {
     this.assertConnected();
@@ -1007,8 +1007,8 @@ export class IntlConnection extends SafeEventEmitter {
    * and types `copyFromRows()` was not given. Published on
    * `postgrejs:prepare`, as a prepare of the table.
    *
-   * @param table The table to describe.
-   * @param columns The columns to describe; all of them when not given.
+   * @param table - The table to describe.
+   * @param columns - The columns to describe; all of them when not given.
    * @returns The server's description of the columns.
    */
   protected async _describeTable(
@@ -1036,9 +1036,9 @@ export class IntlConnection extends SafeEventEmitter {
    * Sends a transaction command, published on `postgrejs:execute` with
    * the command it is.
    *
-   * @param command What the statement does.
-   * @param sql The statement.
-   * @param run Sends it, the way the caller would have without tracing.
+   * @param command - What the statement does.
+   * @param sql - The statement.
+   * @param run - Sends it, the way the caller would have without tracing.
    * @internal
    */
   traceCommand(
@@ -1062,10 +1062,10 @@ export class IntlConnection extends SafeEventEmitter {
    * Sends a COPY statement and runs it to the end in the background,
    * feeding the server's messages to the stream.
    *
-   * @param sql The COPY statement.
-   * @param direction Which way the data moves.
-   * @param stream The stream that captures the copy's messages.
-   * @param table The table `copyFromRows()` was given, if any.
+   * @param sql - The COPY statement.
+   * @param direction - Which way the data moves.
+   * @param stream - The stream that captures the copy's messages.
+   * @param table - The table `copyFromRows()` was given, if any.
    */
   /* The promise sendQueryMessage() returns settles at ReadyForQuery, so it
      spans the copy as the server sees it: from the statement until every
@@ -1806,8 +1806,8 @@ export class IntlConnection extends SafeEventEmitter {
    *
    * The Describe answers with the parameters too, and that answer is worth
    * keeping: it is the only place the server says what it made of a
-   * parameter the client declared nothing for. `insert into t(v)
-   * values($1)` resolves `$1` from the column, not from the value - which
+   * parameter the client declared nothing for.
+   * `insert into t(v) values($1)` resolves `$1` from the column, not from the value - which
    * is why it is stable across executions and why a caller who wants the
    * binary encoding back can read it and name that type with BindParam.
    */
@@ -2665,8 +2665,8 @@ export class IntlConnection extends SafeEventEmitter {
   /**
    * The session's DateStyle, when it is not ISO.
    *
-   * Read off the reported parameters rather than cached once: `SET
-   * DateStyle` is answered with a fresh ParameterStatus, so the string
+   * Read off the reported parameters rather than cached once:
+   * `SET DateStyle` is answered with a fresh ParameterStatus, so the string
    * changes under us and a connection that changes it mid-session must
    * not go on decoding by the old one. The comparison is against the
    * same string the socket holds, so it costs a read and a pointer
@@ -2703,7 +2703,7 @@ export class IntlConnection extends SafeEventEmitter {
 /**
  * The internals behind a `Connection`.
  *
- * @param connection The handle.
+ * @param connection - The handle.
  * @returns What it wraps.
  */
 export function getIntlConnection(connection: Connection): IntlConnection {

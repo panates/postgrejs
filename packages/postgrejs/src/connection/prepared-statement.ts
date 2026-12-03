@@ -73,9 +73,9 @@ export class PreparedStatement
   /**
    * Builds the handle; `prepare()` is what sends anything.
    *
-   * @param connection The connection this statement lives on.
-   * @param sql The statement text.
-   * @param paramTypes Declared parameter types, if the caller named any.
+   * @param connection - The connection this statement lives on.
+   * @param sql - The statement text.
+   * @param paramTypes - Declared parameter types, if the caller named any.
    */
   constructor(connection: Connection, sql: string, paramTypes?: OID[]) {
     super();
@@ -92,9 +92,9 @@ export class PreparedStatement
    *
    * `Connection.prepare()` is the way to call this.
    *
-   * @param connection The connection to prepare on.
-   * @param sql The statement text.
-   * @param options Declared parameter types.
+   * @param connection - The connection to prepare on.
+   * @param sql - The statement text.
+   * @param options - Declared parameter types.
    * @returns The prepared statement.
    * @throws DatabaseError When the server refuses to parse it.
    */
@@ -171,7 +171,7 @@ export class PreparedStatement
    * Takes the same options `Connection.query()` does, minus the SQL -
    * parameters, row shape, type mapping, `cursor`, a signal.
    *
-   * @param options Parameters and how to read the result.
+   * @param options - Parameters and how to read the result.
    * @returns The rows, the command tag, and what the columns were.
    * @throws DatabaseError When the server refuses the execution.
    */
@@ -255,8 +255,8 @@ export class PreparedStatement
    * updates of one shape - at the cost of PostgreSQL's 65535-parameter
    * ceiling. This is the general answer when neither fits.
    *
-   * @param paramSets One array of bind parameters per execution.
-   * @param options Applied to every set - the same options `execute()`
+   * @param paramSets - One array of bind parameters per execution.
+   * @param options - Applied to every set - the same options `execute()`
    *   takes, minus `fetchCount` and `cursor`, which a batch cannot honour.
    */
   /* Not async itself, for the reason given on execute(). The checks run
@@ -576,7 +576,7 @@ export class PreparedStatement
    * statement was already fully closed by someone else (mirrors close()'s
    * own `if (this._closed) return;` idempotency guard - re-sending
    * Close(statement) for an already-closed name would error) or the
-   * decremented refcount is still > 0 (statement still referenced
+   * decremented refcount is still above 0 (statement still referenced
    * elsewhere - e.g. another cursor from the same PreparedStatement, or
    * the statement's own +1 from prepare()). Returns true only when it
    * actually performed the combined Close(portal)+Close(statement)+Sync.

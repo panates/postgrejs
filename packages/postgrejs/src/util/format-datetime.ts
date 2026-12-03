@@ -44,8 +44,8 @@ function coerce(v: Date | number | string): Date | string {
 /**
  * Renders a value as the `YYYY-MM-DD` a `date` parameter goes out as.
  *
- * @param v The date, an epoch milliseconds, or text to pass through.
- * @param options `utcDates` decides which clock its components are read
+ * @param v - The date, an epoch milliseconds, or text to pass through.
+ * @param options - `utcDates` decides which clock its components are read
  * from.
  * @returns The date's text.
  */
@@ -62,8 +62,8 @@ export function formatDate(
 /**
  * Renders a value as the `HH:MM:SS.mmm` a `time` parameter goes out as.
  *
- * @param v The time, an epoch milliseconds, or text to pass through.
- * @param options `utcDates` decides which clock its components are read
+ * @param v - The time, an epoch milliseconds, or text to pass through.
+ * @param options - `utcDates` decides which clock its components are read
  * from.
  * @returns The time's text.
  */
@@ -81,9 +81,9 @@ export function formatTime(
  * Renders a value as the `YYYY-MM-DD HH:MM:SS.mmm` a `timestamp`
  * parameter goes out as.
  *
- * @param v The timestamp, an epoch milliseconds, or text to pass
+ * @param v - The timestamp, an epoch milliseconds, or text to pass
  * through.
- * @param options `utcDates` decides which clock its components are read
+ * @param options - `utcDates` decides which clock its components are read
  * from.
  * @returns The timestamp's text.
  */

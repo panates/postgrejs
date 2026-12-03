@@ -80,7 +80,7 @@ interface ClientSocket {
 /**
  * Whether a connection is going to ask for TLS at all.
  *
- * @param options The connection's own options.
+ * @param options - The connection's own options.
  * @returns True when any of the three ways of asking is set.
  */
 /* Read in two places that have to agree: which socket to open, and
@@ -238,7 +238,7 @@ export class PgSocket extends SafeEventEmitter {
   /**
    * The socket a connection, or a cancel request, is opened on.
    *
-   * @param target The host it is for.
+   * @param target - The host it is for.
    * @returns A WebSocket for a `ws://` or `wss://` host, else a TCP socket.
    */
   /* Workerd cannot upgrade a `net.Socket`, and the socket that can be

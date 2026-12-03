@@ -15,9 +15,9 @@ import type { PoolLike } from './types.js';
  * `server.address` and `server.port` for a host, or nothing when there is
  * no host to name.
  *
- * @param host The host as the driver has it: a name or IP, a unix socket
+ * @param host - The host as the driver has it: a name or IP, a unix socket
  * directory, or the `ws://` or `wss://` address of a WebSocket relay.
- * @param port The port beside it, used for a name or IP only.
+ * @param port - The port beside it, used for a name or IP only.
  * @returns The attributes.
  */
 /* A relay is the server this client talks to, so it is named by its own
@@ -115,7 +115,7 @@ export class PostgrejsMetrics {
   /**
    * Records with this provider from now on instead of the global one.
    *
-   * @param meterProvider The provider.
+   * @param meterProvider - The provider.
    */
   setMeterProvider(meterProvider: MeterProvider): void {
     this._meterProvider = meterProvider;
@@ -138,8 +138,8 @@ export class PostgrejsMetrics {
   /**
    * Notes when an operation started and what it is.
    *
-   * @param ctx The context the driver published.
-   * @param attributes The operation's span attributes; only the ones a
+   * @param ctx - The context the driver published.
+   * @param attributes - The operation's span attributes; only the ones a
    * metric may carry are kept.
    */
   operationStart(ctx: object, attributes: Attributes): void {
@@ -154,9 +154,9 @@ export class PostgrejsMetrics {
   /**
    * Records an operation that ended, failed or not.
    *
-   * @param ctx The context the driver published, with `error` set when
+   * @param ctx - The context the driver published, with `error` set when
    * the operation failed.
-   * @param rows The rows it returned, when it returns rows and succeeded.
+   * @param rows - The rows it returned, when it returns rows and succeeded.
    */
   operationEnd(ctx: { error?: unknown }, rows?: number): void {
     const seconds = this._elapsed(ctx);
@@ -176,7 +176,7 @@ export class PostgrejsMetrics {
    * Notes the start of something timed against a pool: a wait for a
    * connection, or opening one.
    *
-   * @param ctx The context the driver published.
+   * @param ctx - The context the driver published.
    */
   timedStart(ctx: object): void {
     this._starts.set(ctx, performance.now());
@@ -185,8 +185,8 @@ export class PostgrejsMetrics {
   /**
    * Records how long a caller waited for a pooled connection.
    *
-   * @param ctx The acquire context.
-   * @param pool The pool waited on.
+   * @param ctx - The acquire context.
+   * @param pool - The pool waited on.
    */
   waitEnd(ctx: object, pool: PoolLike): void {
     const seconds = this._elapsed(ctx);
@@ -197,8 +197,8 @@ export class PostgrejsMetrics {
   /**
    * Records how long a pool took to open a connection.
    *
-   * @param ctx The connect context.
-   * @param pool The pool that opened it.
+   * @param ctx - The connect context.
+   * @param pool - The pool that opened it.
    */
   createEnd(ctx: object, pool: PoolLike): void {
     const seconds = this._elapsed(ctx);
@@ -209,7 +209,7 @@ export class PostgrejsMetrics {
   /**
    * Notes a pooled connection handed out.
    *
-   * @param resource The pool's own object for the connection.
+   * @param resource - The pool's own object for the connection.
    */
   checkout(resource: object): void {
     this._checkouts.set(resource, performance.now());
@@ -218,8 +218,8 @@ export class PostgrejsMetrics {
   /**
    * Records how long a pooled connection was held, now that it is back.
    *
-   * @param resource The pool's own object for the connection.
-   * @param pool The pool it came back to.
+   * @param resource - The pool's own object for the connection.
+   * @param pool - The pool it came back to.
    */
   checkin(resource: object, pool: PoolLike): void {
     const start = this._checkouts.get(resource);
@@ -234,7 +234,7 @@ export class PostgrejsMetrics {
   /**
    * Counts a caller that gave up waiting for a pooled connection.
    *
-   * @param pool The pool waited on.
+   * @param pool - The pool waited on.
    */
   timeout(pool: PoolLike): void {
     this._get().timeouts.add(1, this._attributesOf(pool));
@@ -244,7 +244,7 @@ export class PostgrejsMetrics {
    * Starts reporting how full a pool is. Reporting stops when the pool
    * closes or is collected.
    *
-   * @param pool The pool.
+   * @param pool - The pool.
    */
   observePool(pool: PoolLike): void {
     if (this._known.has(pool)) return;
@@ -257,7 +257,7 @@ export class PostgrejsMetrics {
   /**
    * Stops reporting a pool.
    *
-   * @param pool The pool.
+   * @param pool - The pool.
    */
   forgetPool(pool: PoolLike): void {
     if (!this._known.has(pool)) return;
@@ -466,7 +466,7 @@ function poolAddress(host: string, port?: number): string {
  * `error.type`, and `db.response.status_code` when the server sent one,
  * for a failed operation.
  *
- * @param error What the operation failed with.
+ * @param error - What the operation failed with.
  * @returns The attributes.
  * @internal
  */

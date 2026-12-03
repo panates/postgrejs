@@ -105,7 +105,7 @@ export class Pool extends SafeEventEmitter {
   readonly config: PoolConfiguration;
 
   /**
-   * @param config How to reach the server and how many connections to
+   * @param config - How to reach the server and how many connections to
    * keep - an object, a connection string, or nothing to take it all
    * from the environment.
    */
@@ -436,8 +436,8 @@ export class Pool extends SafeEventEmitter {
    * The connection is released by `close()` on the statement, so one
    * that is never closed holds a connection out of the pool for good.
    *
-   * @param sql The statement to prepare.
-   * @param options Declared parameter types.
+   * @param sql - The statement to prepare.
+   * @param options - Declared parameter types.
    * @returns The prepared statement, ready to execute.
    */
   async prepare(
@@ -455,7 +455,7 @@ export class Pool extends SafeEventEmitter {
   /**
    * Gives a connection taken with `acquire()` back to the pool.
    *
-   * @param connection The connection to release.
+   * @param connection - The connection to release.
    */
   release(connection: Connection): Promise<void> {
     return this._pool.releaseAsync(getIntlConnection(connection));
@@ -470,8 +470,8 @@ export class Pool extends SafeEventEmitter {
    * `listen()` opens one connection outside the pool and every channel
    * shares it. `unListenAll()` closes it again.
    *
-   * @param channel The channel to subscribe to.
-   * @param callback Called with each notification on it.
+   * @param channel - The channel to subscribe to.
+   * @param callback - Called with each notification on it.
    */
   /* The channel name is normalized here as well as in
      Connection.listen(), because this emitter's keys have to be the same
@@ -496,7 +496,7 @@ export class Pool extends SafeEventEmitter {
    * Drops every callback on one channel, and closes the notification
    * connection when it was the last one.
    *
-   * @param channel The channel to unsubscribe from.
+   * @param channel - The channel to unsubscribe from.
    */
   async unListen(channel: string) {
     channel = normalizeChannelName(channel);
@@ -595,8 +595,8 @@ export class Pool extends SafeEventEmitter {
    * The exclusions below are not policy, they are statements that need a
    * connection to themselves for longer than the call takes to resolve:
    * a cursor reads from a portal afterwards, a transaction spans later
-   * statements, a COPY holds the connection mid-stream, `autoCommit:
-   * false` says a transaction is being managed by hand, and an
+   * statements, a COPY holds the connection mid-stream,
+   * `autoCommit: false` says a transaction is being managed by hand, and an
    * `AbortSignal` cancels by tearing down whatever the connection is
    * doing - which, shared, is not only this query.
    */

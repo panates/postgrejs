@@ -12,9 +12,9 @@ export const TIME_PATTERN =
 /**
  * Reads a time of day into a Date on the epoch day.
  *
- * @param str The value's text.
- * @param parseTimeZone Whether an offset in the text should be applied.
- * @param utc Whether to build the Date in UTC rather than locally.
+ * @param str - The value's text.
+ * @param parseTimeZone - Whether an offset in the text should be applied.
+ * @param utc - Whether to build the Date in UTC rather than locally.
  * @returns A Date carrying that clock time.
  */
 export function parseTime(

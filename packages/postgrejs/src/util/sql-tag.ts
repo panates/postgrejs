@@ -103,7 +103,8 @@ export function sql(
  * Quotes a table, column or schema name for use inside a `sql` template.
  *
  * Values become parameters, but names cannot: `$1` is always a value, so
- * `sql`select ${col} from t`` selects the string, not the column. This
+ * `select ${col} from t` written in a `sql` template selects the string,
+ * not the column. This
  * writes the name into the statement instead, quoted the way PostgreSQL's
  * own `quote_ident()` does.
  *

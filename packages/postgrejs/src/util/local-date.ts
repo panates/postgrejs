@@ -7,7 +7,7 @@
  * comes back as a Date reading 10:30 locally rather than the instant
  * 10:30Z.
  *
- * @param ms The instant whose UTC components are the wall clock wanted.
+ * @param ms - The instant whose UTC components are the wall clock wanted.
  * @returns A Date reading that wall clock in the local zone.
  */
 /* Doing this by reading the seven getUTC* components off one Date and
