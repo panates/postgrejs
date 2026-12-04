@@ -199,6 +199,44 @@ describe('LogicalReplication', () => {
       expect(intlCon.calls).toContain('pause');
     });
 
+    it("should stamp each change with its own transaction's commit time", () => {
+      const intlCon = fakeIntlCon();
+      const lr = new LogicalReplication({ publication: 'p' });
+      (lr as any)._intlCon = intlCon;
+      // Microseconds since 2000-01-01, as pgoutput sends them.
+      const PG_EPOCH_MS = Date.UTC(2000, 0, 1);
+      const time = (d: Date) => {
+        const b = Buffer.alloc(8);
+        b.writeBigUInt64BE(BigInt(d.getTime() - PG_EPOCH_MS) * 1000n);
+        return b;
+      };
+      const begin = (d: Date) =>
+        Buffer.concat([
+          Buffer.from('B'),
+          Buffer.alloc(8),
+          time(d),
+          Buffer.alloc(4),
+        ]);
+      const commit = (d: Date) =>
+        Buffer.concat([Buffer.from('C'), Buffer.alloc(1 + 8 + 8), time(d)]);
+      const t1 = new Date('2026-01-01T10:00:00.000Z');
+      const t2 = new Date('2026-01-01T10:00:05.000Z');
+      for (const m of [
+        relationMessage(1, 'public', 't'),
+        begin(t1),
+        insertMessage(1),
+        commit(t1),
+        begin(t2),
+        insertMessage(1),
+        commit(t2),
+      ])
+        (lr as any)._handleCopyData(xlogData(m));
+      const queue = (lr as any)._queue;
+      expect(queue.length).toStrictEqual(2);
+      expect(queue[0].timestamp).toStrictEqual(t1);
+      expect(queue[1].timestamp).toStrictEqual(t2);
+    });
+
     it('should not queue anything for a bookkeeping-only message (commit)', () => {
       const lr = new LogicalReplication({ publication: 'p' });
       const commit = Buffer.concat([

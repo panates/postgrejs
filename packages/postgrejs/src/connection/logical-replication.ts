@@ -321,7 +321,9 @@ export class LogicalReplication extends SafeEventEmitter {
   protected _toChanges(message: PgOutputMessage, lsn: bigint): Change[] {
     let change: Change | undefined;
     switch (message.kind) {
-      case 'commit':
+      case 'begin':
+        // Begin carries the commit time and arrives ahead of the
+        // transaction's rows; Commit repeats it only after them.
         this._commitTime = message.commitTime;
         return [];
       case 'insert':
