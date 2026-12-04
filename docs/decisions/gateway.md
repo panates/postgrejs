@@ -289,7 +289,7 @@ esbuild does, can come later and needs nothing new from rman.
    MD5 in JavaScript. Done, on `dev` for 3.17.0.
 2. The proxy in classic mode: `wss`, `Origin` checking, SCRAM passing through, the relay.
 3. Sessions and tokens: the shared store, per-proxy keys, revocation over `NOTIFY`, closing live
-   connections.
+   connections. Designed in [gateway-phase3.md](gateway-phase3.md).
 4. The agent binary and the tunnel protocol, with a tunnel to every proxy.
 5. The PostgreSQL 18 `oauth` validator.
 6. The agent as a pgrx extension.
@@ -309,10 +309,10 @@ anyway. CI runs the suite through the proxy over both `ws://` and `wss://`.
 
 ## Still open
 
-- The gateway state database: its schema, and whether it may share a server with a customer
-  database in small installations.
-- Token lifetime within the 5 to 15 minute range, and where the browser keeps the token - in
-  memory, or in a cookie, which makes the `Origin` check essential.
+The state database, the token's lifetime and where the browser keeps the token were settled for
+phase 3 on 2026-12-04: see [gateway-phase3.md](gateway-phase3.md).
+
+
 - How a proxy is told about its peers and about agents in environments without DNS that lists
   every instance.
 - Certificates for `wss` and for the tunnel: who issues them and how they rotate.
