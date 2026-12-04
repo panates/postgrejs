@@ -68,7 +68,7 @@ export interface LogicalReplicationOptions extends ConnectionConfiguration {
    * Keep the slot after disconnecting. Off by default, deliberately.
    *
    * `true` with no `slot` name creates a permanent slot under a random
-   * name; read it from `LogicalReplication.slot` to
+   * name, which `close()` keeps; read it from `LogicalReplication.slot` to
    * resume later or to drop it. Unset and `false` differ for a named slot:
    * unset expects the slot to exist already, `false` creates a temporary
    * one of that name.
@@ -205,7 +205,11 @@ export class LogicalReplication extends SafeEventEmitter {
     this._keepAliveTimer.unref();
   }
 
-  /** Ends the subscription and closes its connection. */
+  /**
+   * Ends the subscription and closes its connection. A temporary slot that
+   * `start()` created is dropped; a permanent slot is kept, so a later
+   * subscription can resume from where this one confirmed.
+   */
   async close(): Promise<void> {
     const wasStreaming = !this._finished;
     this._finished = true;
@@ -224,9 +228,12 @@ export class LogicalReplication extends SafeEventEmitter {
       intlCon.socket.sendCopyDone();
       await this._streamDone?.catch(() => undefined);
     }
+    // Only a temporary slot this subscription made is dropped here - the
+    // server would drop it with the connection anyway. A permanent one is
+    // kept, which is what asking for `permanent` means.
     if (
       this._slotCreated &&
-      this.options.permanent &&
+      !this.options.permanent &&
       intlCon.state === ConnectionState.READY
     ) {
       await intlCon

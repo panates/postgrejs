@@ -294,6 +294,31 @@ describe('LogicalReplication', () => {
     });
   });
 
+  describe('close()', () => {
+    for (const [permanent, drops] of [
+      [undefined, true],
+      [false, true],
+      [true, false],
+    ] as const) {
+      it(`should ${drops ? 'drop' : 'keep'} a slot it created when permanent is ${permanent}`, async () => {
+        const intlCon = fakeIntlCon(2); // READY
+        const executed: string[] = [];
+        intlCon.execute = async (sql: string) => {
+          executed.push(sql);
+        };
+        const lr = new LogicalReplication({ publication: 'p', permanent });
+        (lr as any)._intlCon = intlCon;
+        (lr as any)._slotCreated = true;
+        (lr as any)._finished = true; // streaming already over
+        await lr.close();
+        expect(executed.some(s => s.startsWith('DROP_REPLICATION_SLOT'))).toBe(
+          drops,
+        );
+        expect(intlCon.calls).toContain('close');
+      });
+    }
+  });
+
   describe('_fail()', () => {
     it('should record the error, finish, and wake a pending iterator', () => {
       const lr = new LogicalReplication({ publication: 'p' });
