@@ -893,7 +893,7 @@ export class Connection
    * @returns The open large object.
    */
   async createLargeObject(
-    mode = LargeObjectMode.readWrite,
+    mode: number = LargeObjectMode.readWrite,
   ): Promise<LargeObject> {
     const ownsTransaction = await this._beginForLargeObject();
     const created = await this.query('select lo_creat(-1) as oid');
@@ -926,7 +926,7 @@ export class Connection
    */
   async openLargeObject(
     oid: number,
-    mode = LargeObjectMode.read,
+    mode: number = LargeObjectMode.read,
   ): Promise<LargeObject> {
     const ownsTransaction = await this._beginForLargeObject();
     return this._openLargeObject(oid, mode, ownsTransaction);

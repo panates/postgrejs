@@ -1,7 +1,9 @@
 import { expect } from 'expect';
 import {
+  type Connection,
   type CopyRow,
   type CopyRowSource,
+  LargeObjectMode,
   parseDate,
   type PgDateStyle,
 } from 'postgrejs';
@@ -23,5 +25,17 @@ describe('Public types', () => {
     const rows: CopyRow[] = [[1, 'a'], { id: 2, name: 'b' }];
     const source: CopyRowSource = rows;
     expect([...(source as Iterable<CopyRow>)]).toHaveLength(2);
+  });
+
+  it('should take any LargeObjectMode in createLargeObject() and openLargeObject()', () => {
+    // A default of LargeObjectMode.read once narrowed the parameter to that
+    // one constant, so passing write or readWrite did not compile.
+    const use = async (connection: Connection) => {
+      await connection.createLargeObject(LargeObjectMode.read);
+      await connection.createLargeObject(LargeObjectMode.write);
+      await connection.openLargeObject(1, LargeObjectMode.write);
+      await connection.openLargeObject(1, LargeObjectMode.readWrite);
+    };
+    expect(typeof use).toStrictEqual('function');
   });
 });
