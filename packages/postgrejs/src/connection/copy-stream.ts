@@ -172,6 +172,7 @@ export class CopyFromStream extends Writable {
   protected readonly _socket: PgSocket;
   protected _error?: Error;
   protected _started?: (err?: Error) => void;
+  protected _isStarted = false;
   protected _completed?: (err?: Error) => void;
   protected _copyEnded = false;
   protected _settled = false;
@@ -189,6 +190,7 @@ export class CopyFromStream extends Writable {
   readonly capture: CaptureCallback = (code, msg, done) => {
     switch (code) {
       case BackendMessageCode.CopyInResponse:
+        this._isStarted = true;
         this._started?.();
         this._started = undefined;
         break;
@@ -213,9 +215,11 @@ export class CopyFromStream extends Writable {
 
   /**
    * Resolves once the server is ready for data, rejects if it never asks
-   * for any.
+   * for any. `Connection.copyFrom()` already waits for this before it
+   * returns the stream, so a later call resolves at once.
    */
   waitStarted(): Promise<void> {
+    if (this._isStarted) return Promise.resolve();
     if (this._error) return Promise.reject(this._error);
     return new Promise((resolve, reject) => {
       this._started = (err?: Error) => (err ? reject(err) : resolve());

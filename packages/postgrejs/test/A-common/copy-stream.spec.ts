@@ -246,6 +246,21 @@ describe('CopyFromStream', () => {
     await p;
   });
 
+  it('should resolve waitStarted() immediately once already started', async () => {
+    // copyFrom() awaits waitStarted() before it hands the stream over, so a
+    // caller's own call always comes after the start.
+    const stream = new CopyFromStream(fakeSocket());
+    const first = stream.waitStarted();
+    stream.capture(Code.CopyInResponse, {}, noop);
+    await first;
+    const pending = Symbol('pending');
+    const second = await Promise.race([
+      stream.waitStarted().then(() => 'resolved'),
+      new Promise(resolve => setImmediate(() => resolve(pending))),
+    ]);
+    expect(second).toStrictEqual('resolved');
+  });
+
   it('should reject waitStarted() immediately once already errored', async () => {
     const stream = new CopyFromStream(fakeSocket());
     // An ErrorResponse also destroys the stream immediately here (unlike
