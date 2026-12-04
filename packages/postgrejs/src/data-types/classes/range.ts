@@ -103,11 +103,10 @@ export class Range<T = any> {
    * @param upper - The upper bound, or null (the default) for a range
    *   unbounded above.
    * @param bounds - Which ends include their bound. Defaults to `'[)'`.
-   * @param oid - Which range type this is - `DataTypeOIDs.int4range` and so
-   *   on. A Range that came from a query already carries the one it was
-   *   decoded from; give it here when building one to send, or name it at
-   *   the call site with `new BindParam(oid, range)`. A Range with neither
-   *   makes the query it is passed to throw a `TypeError`.
+   * @param oid - The range type, such as `DataTypeOIDs.int4range`. Needed
+   *   to send a Range you build, unless you wrap it in
+   *   `new BindParam(oid, range)`; without either, the query throws a
+   *   `TypeError`.
    */
   constructor(
     lower: T | null = null,

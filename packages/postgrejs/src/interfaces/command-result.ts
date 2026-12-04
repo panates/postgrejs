@@ -32,42 +32,27 @@ export interface CommandResult {
    */
   executeTime?: number;
   /**
-   * True when the server stopped at the `fetchCount` limit instead of
-   * running the statement to completion: the portal suspended and the rows
-   * behind it were never fetched, so `rows` is a prefix rather than the
-   * whole result.
-   *
-   * Only ever set when an explicit `fetchCount` was given - the default
-   * asks for every row. Note the server does not look ahead: a statement
-   * whose result is exactly `fetchCount` rows long suspends too, so this
-   * means "the limit was reached", not "there are definitely more rows".
-   *
-   * Use a Cursor when the point is to read a large result in batches; a
-   * suspended portal on this path is simply discarded by the Sync that
-   * follows.
+   * True when the statement stopped at the `fetchCount` limit, so `rows`
+   * holds only the first rows. It is also set when the result had exactly
+   * `fetchCount` rows. Use a `Cursor` to read a large result in batches.
    */
+  /* Only ever set when an explicit fetchCount was given; the server does
+     not look ahead. The suspended portal is discarded by the Sync that
+     follows. */
   suspended?: boolean;
   /**
-   * How many rows the statement changed, for INSERT/UPDATE/DELETE/MERGE
-   * (MERGE reports its own total of inserted, updated and deleted rows,
-   * and needs PostgreSQL 15+). Left undefined for every other command,
-   * including SELECT - the count those report describes rows returned or
-   * moved, not rows affected. `rowCount` has that count.
+   * How many rows an INSERT, UPDATE, DELETE or MERGE changed. Undefined for
+   * other commands, SELECT included; see `rowCount` for those.
    */
+  /* MERGE reports its total of inserted, updated and deleted rows, and
+     needs PostgreSQL 15+. */
   rowsAffected?: number;
   /**
-   * The row count in the server's command tag, as sent, for every command
-   * whose tag carries one: INSERT, UPDATE, DELETE, MERGE, SELECT, MOVE,
-   * FETCH and COPY. Undefined for a command whose tag has no count, such as
-   * `SHOW` or `CREATE TABLE`, and when the statement stopped at
-   * `fetchCount` before completing.
-   *
-   * For SELECT and FETCH it is the number of rows returned, and for MOVE
-   * the number of rows the cursor moved past. It is the same figure `pg`
-   * reports as `rowCount`. A COPY runs through `copyTo()` or `copyFrom()`,
-   * whose streams have a `rowCount` of their own.
-   *
-   * Added in 3.17.0.
+   * The row count from the server's command tag, for INSERT, UPDATE,
+   * DELETE, MERGE, SELECT, MOVE, FETCH and COPY: rows returned for SELECT
+   * and FETCH, rows moved past for MOVE. The same figure `pg` reports.
+   * Undefined when the tag has no count or the statement stopped at
+   * `fetchCount`. Added in 3.17.0.
    *
    * @example
    * ```ts
@@ -76,5 +61,7 @@ export interface CommandResult {
    * r.rowsAffected; // undefined: a MOVE changes nothing
    * ```
    */
+  /* A COPY runs through copyTo() or copyFrom(), whose streams have a
+     rowCount of their own. */
   rowCount?: number;
 }

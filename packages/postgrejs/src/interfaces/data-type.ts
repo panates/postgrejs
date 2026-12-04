@@ -46,29 +46,24 @@ export interface DataType {
    */
   isType: (v: any) => boolean;
   /**
-   * Whether DataTypeMap.determine() may pick this type for a value, which
-   * it does by asking `isType`.
-   *
-   * `false` is for a type that can genuinely hold the value - so `isType`
-   * answers truthfully for anyone who asks it directly - but that no
-   * caller means when they pass a plain JavaScript value. Inference then
-   * passes it by and the type is reached only by asking for it, with
-   * `new BindParam(oid, value)`.
+   * Whether `DataTypeMap.determine()` may choose this type for a plain
+   * JavaScript value. With `false`, the type is used only when asked for
+   * with `new BindParam(oid, value)`.
    *
    * @defaultValue true
    */
+  /* For a type that can hold the value, so isType answers truthfully when
+     asked directly, but that no caller means when they pass a plain value. */
   inferrable?: boolean;
   /**
-   * Reads a value out of the binary wire format, called as
-   * `(buf, offset, len, options)`.
-   *
-   * `buf` is the whole row's shared buffer, not a slice holding only this
-   * value, so the decoder must not read past `offset + len`: what lies
-   * beyond is the next column's bytes, and reading them fails silently.
-   *
-   * Changed in 3.3.0: it used to receive a `Buffer` already sliced to
-   * the value, and `DataType` had a `fixedBinarySize` field; both are gone.
+   * Reads a value from the binary wire format, called as
+   * `(buf, offset, len, options)`. `buf` is the whole row's buffer: read
+   * only the `len` bytes from `offset`.
    */
+  /* Bytes past offset + len are the next column's, and reading them fails
+     silently. Changed in 3.3.0: it used to receive a Buffer already sliced
+     to the value, and DataType had a fixedBinarySize field; both are
+     gone. */
   decodeBinary: DecodeBinaryFunction;
   /** Reads a value out of the text the server rendered. */
   decodeText: DecodeTextFunction;

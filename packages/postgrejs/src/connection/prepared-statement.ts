@@ -153,23 +153,18 @@ export class PreparedStatement
   }
 
   /**
-   * What the server made of each parameter, in order, as its Describe
-   * answered - not what was asked for in `paramTypes`. `undefined` on a
-   * statement that has not been prepared yet.
-   *
-   * A parameter the caller declared nothing for is resolved by the
-   * server from where it appears: the column it is inserted into, the
-   * operator it sits beside, the function it is passed to. It never
-   * looks at the value, which is still three messages away, so this is
-   * a property of the statement and does not change between executions.
-   *
-   * Useful for two things. It says what a parameter with no context
-   * became - `select $1` resolves to `text`, which is why an array
-   * there comes back as an array literal rather than an array. And it
-   * is the type to name with `new BindParam(oid, v)` for a caller who
-   * wants the binary encoding a large numeric array gives up by going
-   * out untyped (see `isUnspecifiedParam`).
+   * The type the server chose for each parameter, in order, which may
+   * differ from `paramTypes`. Use it to pick the OID for
+   * `new BindParam(oid, value)`. `undefined` until the statement is
+   * prepared.
    */
+  /* A parameter with no declared type is resolved from where it appears:
+     the column it goes into, the operator beside it, the function it is
+     passed to. The value is never looked at, so this does not change
+     between executions. `select $1` resolves to text, which is why an array
+     there comes back as an array literal. Naming the OID gets the binary
+     encoding a large numeric array gives up when sent untyped (see
+     isUnspecifiedParam). */
   get resolvedParamTypes(): Maybe<OID[]> {
     return this._resolvedParamTypes;
   }

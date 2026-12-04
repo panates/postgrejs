@@ -51,27 +51,24 @@ export interface LogicalReplicationOptions extends ConnectionConfiguration {
   /** Publication(s) to subscribe to; they must already exist on the server. */
   publication: string | string[];
   /**
-   * Replication slot name. A slot is what makes the server keep WAL until it
-   * is confirmed, so the default is a temporary one, dropped when the
-   * connection ends. A permanent slot outlives the process and keeps WAL
-   * piling up until it is either read or dropped - which is how a disk fills.
-   *
-   * With no name, `start()` creates a slot named `postgrejs_` plus a random
-   * suffix. A named slot must already exist on the server, unless
-   * `permanent` is `false`, in which case `start()` creates a temporary
-   * slot of that name.
+   * Replication slot name. Without one, `start()` creates a temporary slot
+   * with a random `postgrejs_` name. A named slot must already exist,
+   * unless `permanent` is `false`, which creates a temporary one.
    *
    * @defaultValue a random `postgrejs_*` name
    */
+  /* A slot makes the server keep WAL until it is confirmed, which is why
+     the default is temporary, dropped when the connection ends. A permanent
+     slot keeps WAL piling up until it is read or dropped - which is how a
+     disk fills. */
   slot?: string;
   /**
-   * Keep the slot after disconnecting. Off by default, deliberately.
+   * Keep the slot after disconnecting, so a later subscription can resume.
+   * With no `slot` name the slot gets a random name: read it from
+   * `LogicalReplication.slot`. For a named slot, unset expects it to exist
+   * and `false` creates a temporary one.
    *
-   * `true` with no `slot` name creates a permanent slot under a random
-   * name, which `close()` keeps; read it from `LogicalReplication.slot` to
-   * resume later or to drop it. Unset and `false` differ for a named slot:
-   * unset expects the slot to exist already, `false` creates a temporary
-   * one of that name.
+   * @defaultValue false
    */
   permanent?: boolean;
   /**

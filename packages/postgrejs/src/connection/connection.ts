@@ -202,13 +202,10 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
   }
 
   /**
-   * The server's NegotiateProtocolVersion reply, if it sent one during
-   * connect() - undefined means the server fully recognized everything
-   * this client's startup packet asked for (protocol minor version, any
-   * `_pq_.*` options). Present only when the server is older/stricter
-   * than what was requested, or didn't recognize one of the options -
-   * check it after connect() if a feature gated behind such an option
-   * doesn't seem to have taken effect.
+   * The server's NegotiateProtocolVersion reply, if it sent one while
+   * connecting. Set only when the server did not support the requested
+   * protocol version or a `_pq_.*` option; check it if such a feature,
+   * like `longCancelKey`, seems to have no effect.
    */
   get protocolNegotiation(): Maybe<Protocol.NegotiateProtocolVersionMessage> {
     return this._intlCon.protocolNegotiation;

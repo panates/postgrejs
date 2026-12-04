@@ -24,28 +24,21 @@ export class DatabaseError extends Error {
    */
   failedIndex?: number;
   /**
-   * The sets that had already completed when the batch failed, in
-   * submission order - only set by PreparedStatement.executeBatch().
-   * Connection.pipeline() sets `failedIndex` but not this: the results of
-   * the statements before the failed one are not kept. The sets did run,
-   * but the batch shares one implicit transaction, so unless an explicit
-   * transaction was already open they are rolled back with it.
+   * The parameter sets that completed before the failure, in order. Set
+   * only by `PreparedStatement.executeBatch()`, not by `pipeline()`. Unless
+   * a transaction was already open, they were rolled back with the batch.
    */
+  /* The batch shares one implicit transaction. pipeline() keeps no results
+     of the statements before the failed one. */
   batchResults?: BatchCommandResult[];
   /**
-   * The message exactly as PostgreSQL sent it.
-   *
-   * `message` is decorated where the server reported a position - the
-   * line and column, the offending source line and a caret under it -
-   * which is what makes an error readable in a terminal with no extra
-   * work, and would otherwise leave nothing holding the original. A
-   * consumer that parses the text needs the original: PostgreSQL does
-   * not always put the interesting part in a field, so an anchored
-   * pattern like `/^column (.+) does not exist$/` is how the column name
-   * is read, and a suffix defeats it.
-   *
-   * Always set, and equal to `message` when nothing was decorated.
+   * The message exactly as PostgreSQL sent it. `message` may have the
+   * position, the source line and a caret added; match patterns against
+   * this one. Equal to `message` when nothing was added.
    */
+  /* PostgreSQL does not always put the interesting part in a field, so an
+     anchored pattern like /^column (.+) does not exist$/ is how a column
+     name is read, and the decoration would defeat it. */
   readonly serverMessage: string;
   /**
    * How serious the error is: `ERROR`, `FATAL` or `PANIC`, or for a

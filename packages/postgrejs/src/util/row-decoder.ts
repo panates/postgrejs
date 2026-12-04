@@ -4,39 +4,29 @@ import type { AnyParseFunction } from '../types.js';
 import { parseObjectRow, parseRow } from './parse-row.js';
 
 /**
- * Extension point for turning one row's raw wire data into whatever shape a
- * caller wants. `data` is the row's own zero-copy buffer view and
- * `columnCount`/`parsers` are exactly what `parseRow`/`parseObjectRow` take -
- * a subclass is free to defer decoding individual columns (e.g. lazily, on
- * first access) instead of eagerly decoding the whole row up front.
+ * Base class for a custom row decoder, which turns each row's raw data
+ * into the shape you want. Pass an instance as the `rowDecoder` option;
+ * the strings `'array'` and `'object'` select the built-in
+ * `ArrayRowDecoder` and `ObjectRowDecoder`.
  *
- * Contract: `data` is never written to or reused by PostgreJS once `decode()`
- * is called with it - it's safe to retain a reference to it (or a
- * `Buffer.subarray()` of it) for as long as you want, e.g. to defer decoding
- * a column until it's actually read. The only cost of doing so is memory:
- * `data` is itself a zero-copy view into the socket's own read buffer (up to
- * ~64KB), so holding onto even one row's `data` keeps that whole chunk (and
- * every other row's bytes in it) alive until released.
- *
- * To use one, pass an instance of the subclass as the `rowDecoder`
- * option of `QueryOptions` or `ScriptExecuteOptions`. The strings
- * `'array'` and `'object'` select the two built-ins, `ArrayRowDecoder`
- * and `ObjectRowDecoder`, by name.
+ * The `data` buffer passed to `decode()` is never reused, so a decoder
+ * may keep it to decode columns lazily. Keeping it holds up to 64KB of
+ * the socket's read buffer in memory.
  */
+/* data is a zero-copy view into the socket's read buffer, and
+   columnCount/parsers are exactly what parseRow/parseObjectRow take.
+   Holding even one row's data keeps the whole chunk, and every other
+   row's bytes in it, alive until released. */
 export abstract class RowDecoder {
   /**
-   * What `QueryResult.rowType`/`Cursor.rowType` reports for rows this
-   * decoder produced - a promise to the caller about their shape, so it
-   * is the decoder's to make. `'custom'` here is the honest answer for
-   * a decoder nobody else knows anything about; the two built-ins name
-   * their own shape, and a subclass of one that still produces that
-   * shape inherits the right answer without doing anything.
-   *
-   * Set it when a subclass changes the shape - a decoder that hands
-   * back a lazy view rather than a plain array is not an `'array'`, and
-   * a caller that indexes it because the result said so would be
-   * reading the wrong thing.
+   * The row shape `QueryResult.rowType` reports for rows from this decoder.
+   * Override it when a subclass returns a different shape.
    */
+  /* 'custom' is the honest answer for a decoder nothing else knows about.
+     The two built-ins name their own shape, and a subclass of one that
+     keeps that shape inherits it. A decoder that returns a lazy view rather
+     than a plain array is not 'array': a caller that indexes it because
+     the result said so would read the wrong thing. */
   readonly rowType: 'array' | 'object' | 'custom' = 'custom';
 
   /**
@@ -60,16 +50,21 @@ export abstract class RowDecoder {
   ): any;
 
   /**
-   * The same, reading the row where it already is: `buffer` is the
-   * socket's own read buffer and the row's values run for `len` bytes
-   * from `offset`.
+   * Optional faster form of `decode()` that reads the row in place: the
+   * values are the `len` bytes at `offset` in `buffer`. Implement it when
+   * the decoder does not keep the row's bytes.
    *
-   * Optional, and what a decoder implements when it has no use for a
-   * `Buffer` of its own - which is every decoder that reads its values
-   * and does not keep them. Implementing it means no view is built for
-   * the row at all; a decoder that only implements `decode()` still gets
-   * one, exactly as before.
+   * @param parsers - One decode function per column, in column order.
+   * @param buffer - The socket's read buffer, shared with other rows.
+   * @param offset - Where the row's values start in `buffer`.
+   * @param len - How many bytes the row's values take.
+   * @param columnCount - The number of columns in the row.
+   * @param options - The query's data-mapping options.
+   * @param fields - The column metadata, in column order.
+   * @returns The row, in whatever shape this decoder produces.
    */
+  /* Implementing it means no Buffer view is built for the row at all; a
+     decoder that only implements decode() still gets one, as before. */
   decodeAt?(
     parsers: AnyParseFunction[],
     buffer: Buffer,
