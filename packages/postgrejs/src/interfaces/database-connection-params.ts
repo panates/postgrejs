@@ -261,6 +261,9 @@ export interface DatabaseConnectionParams {
    * `util.format`-style arguments.
    *
    * Nothing in the driver calls it.
+   *
+   * @deprecated Ignored, and removed in the next major version. Listen to
+   * the `debug` event on `Connection` or `Pool` instead.
    */
   debugLogger?: DebugLogger;
 }

@@ -82,6 +82,9 @@ export type AnyParseFunction = ResolvedColumnParser;
 /**
  * What `debugLogger` is called with - a namespace, then `util.format`
  * arguments.
+ *
+ * @deprecated `debugLogger` is ignored; this type goes with it in the next
+ * major version.
  */
 export type DebugLogger = (
   namespace: string,

@@ -21,6 +21,9 @@ import { formatDateParam } from './format-datetime.js';
  * is written, as described for stringifyValueForSQL().
  * @returns The `ARRAY[...]` expression.
  * @throws TypeError When an element is a `Range` built without a type OID.
+ * @deprecated Nothing in the driver uses it any more, and it will be
+ * removed in the next major version. Send values as parameters, or write a
+ * statement with the `sql` tag and render it with `QueryRequest.stringify()`.
  */
 /* QueryRequest.stringify() does not use this any more; it encodes through
    the type map itself (sql-tag.ts). Nothing in src/ calls it, but it is
@@ -106,6 +109,9 @@ function stringifyObjectForSQL(
  * @throws TypeError When `v` is a `Range` built without a type OID, rather
  * than writing it as JSON.
  * @throws Error When a quoted value contains a NUL byte.
+ * @deprecated Nothing in the driver uses it any more, and it will be
+ * removed in the next major version. Send values as parameters, or write a
+ * statement with the `sql` tag and render it with `QueryRequest.stringify()`.
  */
 export function stringifyValueForSQL(
   v: any,
