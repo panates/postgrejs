@@ -1,5 +1,6 @@
 import { updateErrorMessage } from '@jsopen/objects';
 import { ConnectionState, DataTypeOIDs } from '../constants.js';
+import type { ConnectionEvents } from '../interfaces/connection-events.js';
 import type {
   CopyFromRowsOptions,
   CopyFromRowsResult,
@@ -73,42 +74,12 @@ let transactionScopeCounter = 0;
  * `await using` closes it at the end of the scope, and every query
  * method accepts an `AbortSignal`.
  *
- * Events:
- *
- * - `connecting` `()` - the connection has started opening its socket.
- * - `ready` `()` - start-up is done, including the `search_path` and
- *   `timezone` statements the configuration asks for. Fires once per
- *   `connect()`.
- * - `close` `(reason?: ConnectionLostError)` - the socket has closed.
- *   `reason` is present only when it closed on its own (the backend was
- *   terminated, a failover, a network fault), never after `close()`. A
- *   query that was running rejects with the same object, so a handler can
- *   pair the two by identity.
- * - `terminate` `()` - `close(terminateWait)` forced the socket closed
- *   because active queries did not finish within `terminateWait` ms.
- * - `release` `()` - a pooled connection went back to its `Pool` on
- *   `close()`. Never fires on a standalone connection.
- * - `error` `(err: ConnectionLostError)` - the socket of a connection that
- *   was up closed on its own; `err.code` is always `'08006'`. Fires before
- *   `close`, with the same object, and is the only report when no query was
- *   running. Safe to leave unhandled: an `error` nobody listens for is
- *   dropped rather than thrown. A failed `connect()` rejects instead.
- * - `notice` `(msg: DatabaseError)` - each NoticeResponse the server sends
- *   (`RAISE NOTICE`, "does not exist, skipping"), whether a statement is
- *   running or not. It never rejects or changes the running call.
- * - `notification` `(msg: NotificationMessage)` - a `NOTIFY` on a channel
- *   this connection listens to.
- * - `execute` `(sql: string, options?: ScriptExecuteOptions)` - right before
- *   `execute()`, `copyTo()` or `copyFrom()` sends its SQL. The copy methods
- *   pass no options.
- * - `query` `(sql: string, options?: QueryOptions)` - right before `query()`
- *   sends its SQL.
- * - `debug` `(event: { location: string; message: string; sql?: string })` -
- *   internal tracing, built only while a listener is attached. The payload
- *   always has `location` and `message`, sometimes `sql`, and may carry
- *   other fields.
+ * Its events and their arguments are listed in `ConnectionEvents`.
  */
-export class Connection extends SafeEventEmitter implements AsyncDisposable {
+export class Connection
+  extends SafeEventEmitter<ConnectionEvents>
+  implements AsyncDisposable
+{
   protected _pool?: Pool;
   protected _intlCon: IntlConnection;
   protected _notificationListeners?: SafeEventEmitter;

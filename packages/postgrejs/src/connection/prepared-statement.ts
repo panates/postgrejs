@@ -2,6 +2,7 @@ import { DataTypeNames, DataTypeOIDs } from '../constants.js';
 import { GlobalTypeMap } from '../data-type-map.js';
 import type { BatchResult } from '../interfaces/batch-result.js';
 import type { FieldInfo } from '../interfaces/field-info.js';
+import type { PreparedStatementEvents } from '../interfaces/prepared-statement-events.js';
 import type { QueryOptions } from '../interfaces/query-options.js';
 import type { QueryResult } from '../interfaces/query-result.js';
 import type { StatementPrepareOptions } from '../interfaces/statement-prepare-options.js';
@@ -54,18 +55,10 @@ let portalCounter = 0;
  * from a `Pool` holds that pool's connection with it, so it must be
  * closed - `await using` does it at the end of the scope.
  *
- * Events:
- *
- * - `close` `()` - the statement has been closed on the server, after
- *   every outstanding reference (see `close()`) was released.
- *
- * - `notice` `(msg)` - the server sent a `NoticeResponse`, as a
- *   `DatabaseError`, while this statement's own Close/Sync messages were
- *   in flight. The connection emits it too. Notices raised by
- *   `execute()` arrive on the connection only.
+ * Its events and their arguments are listed in `PreparedStatementEvents`.
  */
 export class PreparedStatement
-  extends SafeEventEmitter
+  extends SafeEventEmitter<PreparedStatementEvents>
   implements AsyncDisposable
 {
   private readonly _connection: Connection;

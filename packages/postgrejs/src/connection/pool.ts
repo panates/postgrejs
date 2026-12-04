@@ -6,6 +6,7 @@ import {
 import { coerceToBoolean, coerceToInt } from 'putil-varhelpers';
 import { ConnectionState } from '../constants.js';
 import type { PoolConfiguration } from '../interfaces/database-connection-params.js';
+import type { PoolEvents } from '../interfaces/pool-events.js';
 import type { QueryOptions } from '../interfaces/query-options.js';
 import type { QueryResult } from '../interfaces/query-result.js';
 import type { ScriptExecuteOptions } from '../interfaces/script-execute-options.js';
@@ -82,43 +83,9 @@ interface PipelineSlot {
  * statements - a session setting, an advisory lock - and its connection
  * must be released.
  *
- * Events:
- *
- * - `acquire` `(resource)` - a connection left the pool. `resource` is
- *   the pool's internal connection object, not the `Connection` that
- *   `acquire()` returns.
- *
- * - `release` `(resource)` - a connection went back into the pool. Same
- *   internal `resource` as `acquire`.
- *
- * - `destroy` `(resource, reason?)` - the pool removed a connection.
- *   Fires both for an ordinary eviction (idle timeout, `close()`, a failed
- *   validation) and for a connection that died. `reason` is a
- *   `ConnectionLostError`, set only when the socket closed without being
- *   asked to.
- *
- * - `error` - comes in two shapes. `(err, info)`, with
- *   `info` holding `requestTime`, `tries` and `maxRetries`, when the pool
- *   could not open a connection (during `acquire()` retries, for
- *   instance). `(err)` alone, a `ConnectionLostError` with
- *   `code === '08006'`, when a pooled connection died; the same error is
- *   the `reason` of its `destroy` event. Check for `info` or the code to
- *   tell them apart. A connection that could not be given back to the pool
- *   in the background is also reported here, as `(err)`.
- *
- * - `notice` `(msg, connection)` - a pooled connection received a
- *   `NoticeResponse`. `msg` is a `DatabaseError`; `connection` is
- *   included because a `pool.query()` caller never holds one.
- *
- * - `debug`, `execute`, `query` - forwarded from the connection's events
- *   of the same name.
- *
- * `notice`, `debug`, `execute` and `query` are wired to a connection
- * when it is acquired, and only if the pool has a listener for them at
- * that moment. A listener added later sees connections acquired after
- * it, not the ones already out.
+ * Its events and their arguments are listed in `PoolEvents`.
  */
-export class Pool extends SafeEventEmitter {
+export class Pool extends SafeEventEmitter<PoolEvents> {
   protected readonly _pool: LightningPool<IntlConnection>;
   protected readonly _notificationListeners = new SafeEventEmitter();
   protected _notificationConnection?: Connection;

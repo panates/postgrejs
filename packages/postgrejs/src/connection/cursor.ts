@@ -1,6 +1,7 @@
 import { updateErrorMessage } from '@jsopen/objects';
 import DoublyLinked from 'doublylinked';
 import { TaskQueue } from 'power-tasks';
+import type { CursorEvents } from '../interfaces/cursor-events.js';
 import type { FieldInfo } from '../interfaces/field-info.js';
 import type { QueryOptions } from '../interfaces/query-options.js';
 import { SafeEventEmitter } from '../safe-event-emitter.js';
@@ -43,13 +44,17 @@ import type { PreparedStatement } from './prepared-statement.js';
  * }
  * ```
  *
- * Emits `fetch` with each batch as it arrives, and `close` once.
+ * Emits `fetch` with each batch as it arrives, and `close` once; see
+ * `CursorEvents`.
  */
 /* The portal lives inside the implicit transaction the statement opened,
    so any other statement on the same connection ends it - see
    _fetchRows() for what that looks like when it happens, and why the
    error says more than the server's own does. */
-export class Cursor extends SafeEventEmitter implements AsyncDisposable {
+export class Cursor
+  extends SafeEventEmitter<CursorEvents>
+  implements AsyncDisposable
+{
   private readonly _statement: PreparedStatement;
   private readonly _portal: Portal;
   private readonly _parsers: AnyParseFunction[];
