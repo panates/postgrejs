@@ -59,6 +59,15 @@ function formatBound(v: unknown): string {
  * PostgreSQL accepts back, but not byte-for-byte what a `daterange`
  * prints. The exact wire form is what goes out when the Range is passed
  * as a parameter, where the element type's own renderer is in reach.
+ *
+ * The six range types and their multirange counterparts all decode to
+ * `Range`: a multirange comes back as a plain `Range[]`. A `Range`
+ * decoded from a query carries the OID of the type it came from (on a
+ * non-enumerable symbol, so it does not show up in `JSON.stringify()` or
+ * `Object.keys()`), so it can be passed back as a parameter without
+ * naming the type again. One you build yourself needs the `oid`
+ * constructor argument or a `BindParam`; without either, passing it as a
+ * parameter throws a `TypeError`.
  */
 export class Range<T = any> {
   /**
@@ -71,16 +80,34 @@ export class Range<T = any> {
   lower: T | null;
   /** The upper bound, or null when the range runs to infinity. */
   upper: T | null;
+  /**
+   * Whether the range includes its lower bound. Always false when
+   * `lower` is null.
+   */
   lowerInclusive: boolean;
+  /**
+   * Whether the range includes its upper bound. Always false when
+   * `upper` is null, and false for every decoded `int4range`,
+   * `int8range` and `daterange` (see the class doc).
+   */
   upperInclusive: boolean;
   /** True for `empty`, which contains no values - not the same as `(,)`. */
   isEmpty: boolean;
 
   /**
+   * An absent bound is never inclusive, whatever `bounds` says: the
+   * server prints `(` for it.
+   *
+   * @param lower - The lower bound, or null (the default) for a range
+   *   unbounded below.
+   * @param upper - The upper bound, or null (the default) for a range
+   *   unbounded above.
+   * @param bounds - Which ends include their bound. Defaults to `'[)'`.
    * @param oid - Which range type this is - `DataTypeOIDs.int4range` and so
    *   on. A Range that came from a query already carries the one it was
    *   decoded from; give it here when building one to send, or name it at
-   *   the call site with `new BindParam(oid, range)`.
+   *   the call site with `new BindParam(oid, range)`. A Range with neither
+   *   makes the query it is passed to throw a `TypeError`.
    */
   constructor(
     lower: T | null = null,
@@ -98,7 +125,12 @@ export class Range<T = any> {
     if (oid !== undefined) setTypeOid(this, oid);
   }
 
-  /** The empty range, which contains no values. */
+  /**
+   * The empty range, which contains no values.
+   *
+   * @param oid - Which range type this is, as for the constructor.
+   * @returns A Range whose `isEmpty` is true.
+   */
   static empty<T = any>(oid?: OID): Range<T> {
     const r = new Range<T>(null, null, '[)', oid);
     r.isEmpty = true;

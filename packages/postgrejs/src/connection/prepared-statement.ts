@@ -54,7 +54,15 @@ let portalCounter = 0;
  * from a `Pool` holds that pool's connection with it, so it must be
  * closed - `await using` does it at the end of the scope.
  *
- * Emits `close` and `notice`.
+ * Events:
+ *
+ * - `close` `()` - the statement has been closed on the server, after
+ *   every outstanding reference (see `close()`) was released.
+ *
+ * - `notice` `(msg)` - the server sent a `NoticeResponse`, as a
+ *   `DatabaseError`, while this statement's own Close/Sync messages were
+ *   in flight. The connection emits it too. Notices raised by
+ *   `execute()` arrive on the connection only.
  */
 export class PreparedStatement
   extends SafeEventEmitter
@@ -146,7 +154,8 @@ export class PreparedStatement
 
   /**
    * What the server made of each parameter, in order, as its Describe
-   * answered - not what was asked for in `paramTypes`.
+   * answered - not what was asked for in `paramTypes`. `undefined` on a
+   * statement that has not been prepared yet.
    *
    * A parameter the caller declared nothing for is resolved by the
    * server from where it appears: the column it is inserted into, the
@@ -171,9 +180,21 @@ export class PreparedStatement
    * Takes the same options `Connection.query()` does, minus the SQL -
    * parameters, row shape, type mapping, `cursor`, a signal.
    *
+   * A `BindParam` in `params` is unwrapped to its value. It cannot change
+   * the parameter's type, which the statement fixed when it was prepared:
+   * naming the type the parameter already has (declared in `paramTypes`,
+   * or else `resolvedParamTypes`) is accepted, naming any other is an
+   * error. The same rule holds for every set of `executeBatch()`.
+   *
+   * With `cursor: true` the result carries a `Cursor`, and the statement
+   * stays open on the server until that cursor is closed too (see
+   * `close()`).
+   *
    * @param options - Parameters and how to read the result.
    * @returns The rows, the command tag, and what the columns were.
    * @throws DatabaseError When the server refuses the execution.
+   * @throws `TypeError` When a `BindParam` names a type other than the
+   * one this statement has for that parameter.
    */
   /* Not async itself, so that the untraced path hands back the promise
      unchanged. */
@@ -258,6 +279,15 @@ export class PreparedStatement
    * @param paramSets - One array of bind parameters per execution.
    * @param options - Applied to every set - the same options `execute()`
    *   takes, minus `fetchCount` and `cursor`, which a batch cannot honour.
+   * @returns One result per set, in order, and the sum of their affected
+   * rows.
+   * @throws DatabaseError When the server rejects a set; `failedIndex`
+   * and `batchResults` on it say which set and what completed before it.
+   * @throws `TypeError` When `paramSets` is not an array, or a `BindParam`
+   * names a type other than the one this statement has for that
+   * parameter.
+   * @throws Error When `options.cursor` is set: a batch runs every set to
+   * completion under one Sync, so no portal is left to fetch from.
    */
   /* Not async itself, for the reason given on execute(). The checks run
      inside the traced call, so a rejected argument shows up on the span. */
@@ -306,36 +336,26 @@ export class PreparedStatement
   }
 
   /**
-   * A notice reaches both this statement and the connection it ran on.
-   *
-   * These are the three loops the statement keeps for its own close and
-   * cancel traffic; an `execute()` runs through the connection's loop
-   * instead and is forwarded there. Without this second hop a notice
-   * arriving on one of these three would be the only kind a caller
-   * holding a `Connection` never saw. Hard to provoke - `DEALLOCATE`
-   * does not normally raise one - which is why there is no test for it.
-   */
-  /**
    * Takes the value out of a `BindParam`, and refuses one that names a
    * type this statement is not.
-   *
-   * A prepared statement's parameter types are fixed by its Parse, so a
-   * `BindParam` here cannot change one: the Bind's format code says
-   * binary or text, and the server decodes with the type it already
-   * resolved. Naming a different one and being believed would read the
-   * bytes as something else - which is why the mismatch is an error
-   * rather than something to quietly honour.
-   *
-   * It used to be neither: nothing unwrapped the object, so it reached
-   * the encoder as a value with no type of its own and went out as
-   * `'' + v`. A text column took `"[object Object]"` and said nothing.
-   *
-   * What it is compared against is what the caller declared at
-   * `prepare()`, or failing that what the server resolved - which is the
-   * same type either way, and is why an agreeing `BindParam` is simply
-   * unwrapped. Where there is nothing to compare against, the value is
-   * taken as given.
    */
+  /*
+     A prepared statement's parameter types are fixed by its Parse, so a
+     BindParam here cannot change one: the Bind's format code says
+     binary or text, and the server decodes with the type it already
+     resolved. Naming a different one and being believed would read the
+     bytes as something else - which is why the mismatch is an error
+     rather than something to quietly honour.
+
+     It used to be neither: nothing unwrapped the object, so it reached
+     the encoder as a value with no type of its own and went out as
+     '' + v. A text column took "[object Object]" and said nothing.
+
+     What it is compared against is what the caller declared at
+     prepare(), or failing that what the server resolved - which is the
+     same type either way, and is why an agreeing BindParam is simply
+     unwrapped. Where there is nothing to compare against, the value is
+     taken as given. */
   protected _unwrapBindParams(params: Maybe<any[]>): Maybe<any[]> {
     if (!params) return params;
     let out: any[] | undefined;
@@ -361,6 +381,13 @@ export class PreparedStatement
     return out || params;
   }
 
+  /** Emits a notice on this statement and on its connection. */
+  /* These are the three loops the statement keeps for its own close and
+     cancel traffic; an execute() runs through the connection's loop
+     instead and is forwarded there. Without this second hop a notice
+     arriving on one of these three would be the only kind a caller
+     holding a Connection never saw. Hard to provoke - DEALLOCATE does
+     not normally raise one - which is why there is no test for it. */
   protected _emitNotice(msg: any): void {
     this.emit('notice', msg);
     getIntlConnection(this.connection).emit('notice', msg);
@@ -485,8 +512,11 @@ export class PreparedStatement
    * Closes the statement on the server and releases what it was holding
    * - the connection too, when it came from a pool.
    *
-   * Idempotent, and deferred while a cursor of this statement is still
-   * open. Emits `close`.
+   * Each `Cursor` obtained from `execute({ cursor: true })` holds a
+   * reference to the statement alongside the caller's own, so the
+   * server-side statement (and a pooled connection) is released only
+   * once every such cursor has been closed as well. `close` is emitted
+   * then. Calling this after the statement has closed does nothing.
    */
   async close(): Promise<void> {
     if (this._closed) return;
@@ -695,6 +725,7 @@ export class PreparedStatement
     this.emit('close');
   }
 
+  /** Calls `close()`, so `await using` closes the statement at the end of the scope. */
   [Symbol.asyncDispose](): Promise<void> {
     return this.close();
   }

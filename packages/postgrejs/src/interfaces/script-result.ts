@@ -11,8 +11,9 @@ export interface ScriptResult {
    */
   totalCommands: number;
   /**
-   * Total execution time - only measured when `timing` is enabled (off by
-   * default; see `DatabaseConnectionParams.timing`).
+   * Time the whole script took, in milliseconds. Only measured when
+   * `timing` is enabled (off by default; see
+   * `DatabaseConnectionParams.timing`).
    */
   totalTime?: number;
 }

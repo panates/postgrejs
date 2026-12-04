@@ -29,6 +29,12 @@
  * working. What happened to *this* connection is on the object instead -
  * `processID` names the backend, and `cause` carries the socket error
  * when there was one (a clean FIN leaves none).
+ *
+ * A `close()` you called yourself never produces one: a call still in
+ * flight is rejected with a plain `Error('Connection closed')` instead.
+ * So `code === '08006'` reliably means something went wrong.
+ *
+ * Built by the client; you do not construct it yourself.
  */
 export class ConnectionLostError extends Error {
   /**
@@ -39,6 +45,12 @@ export class ConnectionLostError extends Error {
   /** The backend's process id, as it was before the connection reset. */
   readonly processID?: number;
 
+  /**
+   * The message is always `Connection terminated unexpectedly`.
+   *
+   * @param processID - The backend's process id.
+   * @param cause - The socket error that closed the connection, if any.
+   */
   constructor(processID?: number, cause?: unknown) {
     super('Connection terminated unexpectedly');
     this.name = 'ConnectionLostError';

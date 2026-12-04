@@ -33,7 +33,12 @@ export interface DataType {
   isArray?: boolean;
   /** What a decoded value is, named for `FieldInfo.jsType`. */
   jsType: string;
-  /** What separates elements in this type's array literal - a comma for all but `box`. */
+  /**
+   * What separates elements in this type's array literal - a comma for
+   * all but `box`, which uses a semicolon.
+   *
+   * @defaultValue `','`
+   */
   arraySeparator?: string;
   /**
    * Whether a JavaScript value could be of this type, asked when nothing
@@ -42,27 +47,39 @@ export interface DataType {
   isType: (v: any) => boolean;
   /**
    * Whether DataTypeMap.determine() may pick this type for a value, which
-   * it does by asking `isType`. Defaults to true.
+   * it does by asking `isType`.
    *
    * `false` is for a type that can genuinely hold the value - so `isType`
    * answers truthfully for anyone who asks it directly - but that no
    * caller means when they pass a plain JavaScript value. Inference then
    * passes it by and the type is reached only by asking for it, with
    * `new BindParam(oid, value)`.
+   *
+   * @defaultValue true
    */
   inferrable?: boolean;
-  /** Reads a value out of the binary wire format. */
+  /**
+   * Reads a value out of the binary wire format, called as
+   * `(buf, offset, len, options)`.
+   *
+   * `buf` is the whole row's shared buffer, not a slice holding only this
+   * value, so the decoder must not read past `offset + len`: what lies
+   * beyond is the next column's bytes, and reading them fails silently.
+   *
+   * Changed in 3.3.0: it used to receive a `Buffer` already sliced to
+   * the value, and `DataType` had a `fixedBinarySize` field; both are gone.
+   */
   decodeBinary: DecodeBinaryFunction;
   /** Reads a value out of the text the server rendered. */
   decodeText: DecodeTextFunction;
   /**
-   * Reads a text value straight from the wire buffer, when the type can
-   * do better than being handed a string.
+   * Reads a text value straight from the wire buffer, instead of the
+   * UTF-8 string `decodeText` is handed. Optional; used only for scalar
+   * columns that arrive in text format.
    */
   /* The pre-converted UTF-8 string decodeText receives costs an
-     allocation per value; a type that can read the bytes skips it. Only
-     meaningful for text-format scalar columns - see get-parsers.ts for
-     when it is preferred. */
+     allocation per value; a type that can read the bytes skips it. See
+     get-parsers.ts for when it is preferred. */
   decodeTextBuffer?: DecodeTextBufferFunction;
   /** Whether a value should go out as SQL NULL rather than be encoded. */
   encodeAsNull?: EncodeAsNullFunction;

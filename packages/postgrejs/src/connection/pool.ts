@@ -82,8 +82,41 @@ interface PipelineSlot {
  * statements - a session setting, an advisory lock - and its connection
  * must be released.
  *
- * Emits `connect`, `acquire`, `release`, `remove`, `close`, `error` and
- * `terminate`.
+ * Events:
+ *
+ * - `acquire` `(resource)` - a connection left the pool. `resource` is
+ *   the pool's internal connection object, not the `Connection` that
+ *   `acquire()` returns.
+ *
+ * - `release` `(resource)` - a connection went back into the pool. Same
+ *   internal `resource` as `acquire`.
+ *
+ * - `destroy` `(resource, reason?)` - the pool removed a connection.
+ *   Fires both for an ordinary eviction (idle timeout, `close()`, a failed
+ *   validation) and for a connection that died. `reason` is a
+ *   `ConnectionLostError`, set only when the socket closed without being
+ *   asked to.
+ *
+ * - `error` - comes in two shapes. `(err, info)`, with
+ *   `info` holding `requestTime`, `tries` and `maxRetries`, when the pool
+ *   could not open a connection (during `acquire()` retries, for
+ *   instance). `(err)` alone, a `ConnectionLostError` with
+ *   `code === '08006'`, when a pooled connection died; the same error is
+ *   the `reason` of its `destroy` event. Check for `info` or the code to
+ *   tell them apart. A connection that could not be given back to the pool
+ *   in the background is also reported here, as `(err)`.
+ *
+ * - `notice` `(msg, connection)` - a pooled connection received a
+ *   `NoticeResponse`. `msg` is a `DatabaseError`; `connection` is
+ *   included because a `pool.query()` caller never holds one.
+ *
+ * - `debug`, `execute`, `query` - forwarded from the connection's events
+ *   of the same name.
+ *
+ * `notice`, `debug`, `execute` and `query` are wired to a connection
+ * when it is acquired, and only if the pool has a listener for them at
+ * that moment. A listener added later sees connections acquired after
+ * it, not the ones already out.
  */
 export class Pool extends SafeEventEmitter {
   protected readonly _pool: LightningPool<IntlConnection>;
@@ -255,7 +288,12 @@ export class Pool extends SafeEventEmitter {
     return this._pool.size;
   }
 
-  /** How many callers are waiting for a connection to be free. */
+  /**
+   * How many callers are waiting for a connection to be free.
+   *
+   * A caller that gave up after `acquireTimeoutMillis` is no longer
+   * counted. Added in 3.15.0.
+   */
   /* Needs lightning-pool 4.14.2: before it, a request that timed out stayed
      in the queue and `pending` kept counting a caller who had left. */
   get pendingAcquires(): number {
@@ -274,7 +312,14 @@ export class Pool extends SafeEventEmitter {
   }
 
   /**
-   * Obtains a connection from the connection pool
+   * Takes a connection out of the pool, opening one if none is idle and
+   * `max` allows it, or waiting for one otherwise.
+   *
+   * The caller must give the connection back, with `connection.close()`
+   * or `pool.release(connection)`. One that is never given back is lost
+   * to the pool until the pool closes.
+   *
+   * @returns A connection reserved for the caller.
    */
   /* Not async itself, for the reason given on Connection.query(). */
   acquire(): Promise<Connection> {
@@ -289,7 +334,12 @@ export class Pool extends SafeEventEmitter {
   }
 
   /**
-   * Shuts down the pool and destroys all resources.
+   * Closes every connection of the pool, and the notification connection
+   * if `listen()` opened one.
+   *
+   * @param terminateWait - How long, in ms, to wait for a connection's
+   * active queries to finish before its socket is closed anyway.
+   * Defaults to 10000.
    */
   async close(terminateWait?: number): Promise<void> {
     this._notificationListeners.removeAllListeners();
@@ -303,7 +353,17 @@ export class Pool extends SafeEventEmitter {
   }
 
   /**
-   * Executes a script
+   * Takes a connection, runs a script on it with the Simple Query
+   * protocol, and gives the connection back.
+   *
+   * With `pipeline` on (per call or in the pool config), the script may
+   * run on a connection other callers are using at the same time; see
+   * `QueryOptions.pipeline`.
+   *
+   * @param sql - One or more SQL statements, or a statement built with
+   * the `sql` tag.
+   * @param options - The same options `Connection.execute()` takes.
+   * @returns The result of each statement in the script.
    */
   async execute(
     sql: string | QueryRequest,
@@ -338,7 +398,22 @@ export class Pool extends SafeEventEmitter {
   }
 
   /**
-   * Executes a query
+   * Takes a connection, runs one query on it with the Extended Query
+   * protocol, and gives the connection back.
+   *
+   * With `cursor: true` the connection is held until the returned
+   * `Cursor` closes instead, because the cursor reads from a portal that
+   * lives on that connection. With `pipeline` on (per call or in the pool
+   * config), the query may run on a connection other callers are using
+   * at the same time; see `QueryOptions.pipeline`.
+   *
+   * @param sql - The statement, or one built with the `sql` tag (which
+   * carries its own parameters).
+   * @param options - The same options `Connection.query()` takes.
+   * @returns The query result, with `cursor` set when `cursor: true` was
+   * given.
+   * @throws `TypeError` when `sql` was built with the `sql` tag and
+   * `options.params` is given as well.
    */
   async query(
     sql: string | QueryRequest,
@@ -416,6 +491,11 @@ export class Pool extends SafeEventEmitter {
    * A transaction cannot be spread over pool.query() calls - each of those
    * is free to pick a different connection, and a transaction lives on
    * one. This is the way to get several statements onto the same one.
+   *
+   * @param fn - Runs inside the transaction, on the acquired connection.
+   * Its throwing rolls the transaction back.
+   * @param options - Isolation level, read-only and deferrable.
+   * @returns What `fn` returns.
    */
   async transaction<T>(
     fn: (connection: Connection) => Promise<T>,
@@ -455,6 +535,10 @@ export class Pool extends SafeEventEmitter {
   /**
    * Gives a connection taken with `acquire()` back to the pool.
    *
+   * Unlike `connection.close()`, this does not roll back a transaction
+   * left open on the connection or drop its `LISTEN` subscriptions first;
+   * prefer `close()` unless the connection is known to be clean.
+   *
    * @param connection - The connection to release.
    */
   release(connection: Connection): Promise<void> {
@@ -468,7 +552,10 @@ export class Pool extends SafeEventEmitter {
    * A pooled connection cannot carry a subscription - it goes back to
    * the pool and the next caller would receive them - so the first
    * `listen()` opens one connection outside the pool and every channel
-   * shares it. `unListenAll()` closes it again.
+   * shares it. `unListenAll()` closes it again. If that connection drops,
+   * the pool reconnects every 500 ms until it succeeds and issues `LISTEN`
+   * again for every channel; notifications sent while it was down are
+   * lost.
    *
    * @param channel - The channel to subscribe to.
    * @param callback - Called with each notification on it.
@@ -520,10 +607,6 @@ export class Pool extends SafeEventEmitter {
     }
   }
 
-  /**
-   * A pooled connection reported that its socket closed. `reason` is set
-   * only when that was not asked for - see PgSocket._handleClose().
-   */
   protected async _acquire(): Promise<Connection> {
     const intlCon = await this._pool.acquire();
     /* c8 ignore start */
@@ -552,6 +635,10 @@ export class Pool extends SafeEventEmitter {
     return connection;
   }
 
+  /**
+   * A pooled connection reported that its socket closed. `reason` is set
+   * only when that was not asked for - see PgSocket._handleClose().
+   */
   protected _onConnectionClosed(intlCon: IntlConnection, reason?: Error) {
     if (reason) this._destroyReasons.set(intlCon, reason);
     this._pool.destroy(intlCon);

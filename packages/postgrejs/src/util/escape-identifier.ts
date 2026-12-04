@@ -8,9 +8,20 @@
  * in double quotes and any embedded double quote is doubled, so whatever it
  * contains stays a single identifier.
  *
- * Named after PostgreSQL's own `quote_ident()`. Ported from
- * src/interfaces/libpq/fe-exec.c.
+ * The result is always quoted, so it is case-sensitive: `escapeIdentifier('Users')`
+ * names the table `Users`, not `users`.
+ *
+ * ```ts
+ * escapeIdentifier('my"column'); // '"my""column"'
+ * ```
+ *
+ * @param str - The table, column or schema name to quote.
+ * @returns The name in double quotes, with embedded double quotes doubled.
+ * @throws Error When `str` contains a NUL (`\0`) byte, which would cut the
+ * name short on the wire.
  */
+/* Named after PostgreSQL's own `quote_ident()`. Ported from
+   src/interfaces/libpq/fe-exec.c. */
 export function escapeIdentifier(str: string): string {
   // A NUL byte would silently truncate the identifier at the protocol level
   // - same reason escapeLiteral() refuses it.

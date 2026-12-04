@@ -5,11 +5,24 @@ import type { DataMappingOptions } from './data-mapping-options.js';
 /**
  * What `execute()` takes for a script of several statements - how much of
  * each result to keep, and how to read the rows it does.
+ *
+ * A script runs over the Simple Query protocol, so unlike `QueryOptions`
+ * there are no `params`, no `cursor`, no `columnFormat` and no
+ * `fetchCount`.
  */
 export interface ScriptExecuteOptions extends DataMappingOptions {
   /**
-   * Specifies weather execute query in auto-commit mode
-   * @defaultValue true
+   * Whether this statement commits on its own.
+   *
+   * Left unset, the connection's `autoCommit` decides. `false` sends
+   * `BEGIN` before the statement when no transaction is open, so one
+   * opens implicitly and stays open until `commit()` or `rollback()`.
+   * `true` inside an open transaction sends `COMMIT` once the statement
+   * succeeds, ending that transaction. A statement that is itself a
+   * transaction command (`BEGIN`, `COMMIT`, `ROLLBACK`, ...) is run as
+   * it is, whatever this says.
+   *
+   * @defaultValue the connection's own `autoCommit`
    */
   autoCommit?: boolean;
   /**
@@ -71,10 +84,11 @@ export interface ScriptExecuteOptions extends DataMappingOptions {
    */
   typeMap?: DataTypeMap;
   /**
-   * When on, if a statement in a transaction block generates an error,
-   * the error is ignored and the transaction continues.
-   * When off (the default), a statement in a transaction block that generates an error aborts the entire transaction
-   * @defaultValue true
+   * Whether a statement that fails inside a transaction leaves the
+   * transaction usable - see `DatabaseConnectionParams.rollbackOnError`.
+   *
+   * @defaultValue the connection's own `rollbackOnError`, which is `true`
+   * unless set
    */
   rollbackOnError?: boolean;
 

@@ -12,6 +12,8 @@ const BackendMessageCode = Protocol.BackendMessageCode;
  * No decoding happens here: the payload is handed on exactly as it arrived,
  * without a copy.
  *
+ * Returned by `Connection.copyTo()`; never constructed by user code.
+ *
  * The stream must be consumed (or destroyed): until the copy finishes the
  * connection is still mid-statement, and an unread stream pauses the socket
  * rather than buffering the whole export in memory.
@@ -152,6 +154,9 @@ export class CopyToStream extends Readable {
  * A COPY ... FROM STDIN in progress, as a Writable. Whatever is written is
  * forwarded as CopyData without being copied or reinterpreted, so the
  * caller decides the encoding by the format its statement asked for.
+ *
+ * Returned by `Connection.copyFrom()`, once the server is ready for data;
+ * never constructed by user code.
  *
  * 'finish' means the server accepted the whole copy: the stream waits for
  * CommandComplete rather than for the last byte to leave, so rowCount is

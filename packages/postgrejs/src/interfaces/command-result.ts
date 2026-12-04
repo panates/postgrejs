@@ -27,7 +27,7 @@ export interface CommandResult {
    */
   rowType?: 'array' | 'object' | 'custom';
   /**
-   * Time elapsed to execute command - only measured when `timing` is
+   * Time the command took, in milliseconds. Only measured when `timing` is
    * enabled (off by default; see `DatabaseConnectionParams.timing`).
    */
   executeTime?: number;
@@ -66,6 +66,8 @@ export interface CommandResult {
    * the number of rows the cursor moved past. It is the same figure `pg`
    * reports as `rowCount`. A COPY runs through `copyTo()` or `copyFrom()`,
    * whose streams have a `rowCount` of their own.
+   *
+   * Added in 3.17.0.
    *
    * @example
    * ```ts

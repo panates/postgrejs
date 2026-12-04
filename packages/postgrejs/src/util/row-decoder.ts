@@ -17,6 +17,11 @@ import { parseObjectRow, parseRow } from './parse-row.js';
  * `data` is itself a zero-copy view into the socket's own read buffer (up to
  * ~64KB), so holding onto even one row's `data` keeps that whole chunk (and
  * every other row's bytes in it) alive until released.
+ *
+ * To use one, pass an instance of the subclass as the `rowDecoder`
+ * option of `QueryOptions` or `ScriptExecuteOptions`. The strings
+ * `'array'` and `'object'` select the two built-ins, `ArrayRowDecoder`
+ * and `ObjectRowDecoder`, by name.
  */
 export abstract class RowDecoder {
   /**
@@ -34,6 +39,18 @@ export abstract class RowDecoder {
    */
   readonly rowType: 'array' | 'object' | 'custom' = 'custom';
 
+  /**
+   * Decodes one row.
+   *
+   * @param parsers - One decode function per column, in column order.
+   * @param data - The row's values, as a zero-copy view of their own (see
+   *   the class doc for how long it may be kept).
+   * @param columnCount - The number of columns in the row.
+   * @param options - The query's data-mapping options (`utcDates`,
+   *   `fetchAsString` and the rest).
+   * @param fields - The column metadata, in column order.
+   * @returns The row, in whatever shape this decoder produces.
+   */
   abstract decode(
     parsers: AnyParseFunction[],
     data: Buffer,
@@ -64,7 +81,6 @@ export abstract class RowDecoder {
   ): any;
 }
 
-/** Reads each row into an array of values, in column order. */
 /**
  * A row's bytes as a `Buffer` of their own.
  *
@@ -82,6 +98,12 @@ export function dataRowBytes(msg: {
   return msg.buffer.subarray(msg.offset, msg.offset + msg.len);
 }
 
+/**
+ * Reads each row into an array of values, in column order.
+ *
+ * The default: used when neither `rowDecoder` nor `objectRows` is set,
+ * and by `rowDecoder: 'array'`.
+ */
 export class ArrayRowDecoder extends RowDecoder {
   override readonly rowType: RowDecoder['rowType'] = 'array';
 
@@ -106,7 +128,11 @@ export class ArrayRowDecoder extends RowDecoder {
   }
 }
 
-/** Reads each row into an object keyed by column name. */
+/**
+ * Reads each row into an object keyed by column name.
+ *
+ * Used by `rowDecoder: 'object'` and by the deprecated `objectRows: true`.
+ */
 export class ObjectRowDecoder extends RowDecoder {
   override readonly rowType: RowDecoder['rowType'] = 'object';
 

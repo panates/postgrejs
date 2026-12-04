@@ -73,16 +73,18 @@ export interface DataMappingOptions {
    * `numeric`'s non-finite values keep the spelling PostgreSQL writes:
    * `'NaN'`, `'Infinity'`, `'-Infinity'`.
    *
-   * Off by default.
+   * @defaultValue false
    */
   decimalAsString?: boolean | OID[];
 
   /**
    * Decode PostgreSQL's date/time types into `Temporal` values instead
-   * of `Date`.
+   * of `Date` and `Interval`.
    *
-   * `true` takes all five - `date`, `time`, `timestamp`, `timestamptz`
-   * and `interval`; an array takes only the ones it names, and may name
+   * `true` takes all five: `date` becomes a `Temporal.PlainDate`, `time` a
+   * `Temporal.PlainTime`, `timestamp` a `Temporal.PlainDateTime`,
+   * `timestamptz` a `Temporal.ZonedDateTime` and `interval` a
+   * `Temporal.Duration`. An array takes only the ones it names, and may name
    * only those five (`DataTypeOIDs.timestamptz`, and so on - see
    * `TemporalCapableOIDs`). Each one selected brings its own array and
    * range types with it, because those carry a copy of the element's
@@ -99,7 +101,9 @@ export interface DataMappingOptions {
    * installs a polyfill (`temporal-polyfill`) and imports it before
    * connecting; building these values is also dearer than `new Date`.
    *
-   * Off by default.
+   * Added in 3.10.0.
+   *
+   * @defaultValue false
    */
   temporalTypes?: boolean | OID[];
 
@@ -129,15 +133,18 @@ export interface DataMappingOptions {
    * How the server renders money, which is what `money`'s wire format
    * cannot say on its own: it is an int64 of the smallest currency unit,
    * and how many of those make one is `lc_monetary` - a setting the
-   * server does not report. A connection asks it once on its way up (see
-   * `IntlConnection.ensureMoneyFormat()`) and fills this in; set it here
-   * to skip that question, or to read a value rendered by a different
-   * server than the one at hand.
+   * server does not report. A connection asks the server the first time
+   * a result has a `money` column to decode, before reading its rows, and
+   * keeps the answer for the rest of its life. Set it here to skip that
+   * question, or to read a value rendered by a different server than the
+   * one at hand.
    */
   moneyFormat?: MoneyFormat;
 
   /**
-   * If true UTC time will be used for date decoding, else system time offset will be used
+   * Whether date and time values are decoded as UTC rather than with the
+   * process's local time offset.
+   *
    * @defaultValue false
    */
   utcDates?: boolean;
@@ -160,6 +167,8 @@ export interface DataMappingOptions {
    * for the elements: an array, of the strings the server wrote, with
    * the nulls still null - the same thing naming that OID does for a
    * column of one.
+   *
+   * Any OID can be named, including one with no decoder registered.
    */
   fetchAsString?: FetchAsStringItem[];
 
@@ -175,7 +184,7 @@ export interface DataMappingOptions {
    * string PostgreSQL would have printed, which is what `pg` gives for
    * the same column.
    *
-   * Off by default, and it is not free: the column types have to be known
+   * Not free, which is why it is off: the column types have to be known
    * before the Bind that asks for them, so a query that has not been
    * prepared yet is prepared on first sight (one extra round trip per
    * distinct statement per connection: 447µs instead of 233µs, measured on
@@ -187,6 +196,8 @@ export interface DataMappingOptions {
    * back as the array literal rather than a JS array - there is no way to
    * know it is an array without reading the catalog, and `pg` answers the
    * same way. `fields[i].dataTypeName` stays empty for the same reason.
+   *
+   * @defaultValue false
    */
   unknownTypesAsString?: boolean;
 }

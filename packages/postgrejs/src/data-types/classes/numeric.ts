@@ -5,9 +5,11 @@
  * `numeric` exists precisely to hold numbers a double cannot - more than
  * about fifteen significant digits, or a magnitude past what prints in
  * plain notation - so decoding one into a double throws away the reason
- * the column was declared that way. A value that does fit still decodes
- * to a plain number; this class is what the rest become, and it carries
- * the digits exactly as the server wrote them.
+ * the column was declared that way. A `numeric` value decodes to a plain
+ * `number` when a double prints back exactly the same digits, and to a
+ * `Numeric` otherwise - the same contract `int8` has with `number` and
+ * `BigInt`. A `Numeric` carries the digits exactly as the server wrote
+ * them, and goes back out as a `numeric` parameter unchanged.
  *
  * It is a class rather than a bare string so that the value keeps
  * saying what it is. A bare string parameter does reach a numeric
@@ -24,8 +26,14 @@
  * `toNumber()` is the way to ask for the double and say so.
  */
 export class Numeric {
+  /** The decimal as text, exactly as PostgreSQL wrote it or as it was given. */
   readonly value: string;
 
+  /**
+   * @param value - The decimal. A string is stored as it is, with no
+   *   parsing or validation; a number or bigint is converted with
+   *   `String()`.
+   */
   constructor(value: string | number | bigint) {
     this.value = typeof value === 'string' ? value : String(value);
   }
@@ -35,6 +43,11 @@ export class Numeric {
     return this.value;
   }
 
+  /**
+   * The same text as `toString()`, so `JSON.stringify()` writes the
+   * decimal as a JSON string (`"123.45"`) rather than as an object with a
+   * `value` field.
+   */
   toJSON(): string {
     return this.value;
   }

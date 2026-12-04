@@ -19,7 +19,20 @@ import { unspecifiedText } from './unspecified-value.js';
 const BARE_NUMBER = /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/;
 
 /**
- * Renders an array as the literal the server parses - `{1,2,{3,4}}`.
+ * Renders an array as the array literal the server parses -
+ * `{1,2,{3,4}}`. This is the text an array value is sent as when it goes
+ * over the wire as text rather than binary.
+ *
+ * A `null` or `undefined` element is written as `NULL`. A number or
+ * `bigint` whose text is plain digits is written bare; every other element
+ * is double-quoted, with any backslash or double quote inside it escaped by
+ * a backslash. Nested arrays become nested braces, and a ragged array is
+ * padded with `NULL` to the size of its largest dimension.
+ *
+ * ```ts
+ * stringifyArrayLiteral([1, 2, null]); // {1,2,NULL}
+ * stringifyArrayLiteral(['a"b']);      // {"a\"b"}
+ * ```
  *
  * @param value - The array, nested to any depth.
  * @param options - Passed to the element encoder.

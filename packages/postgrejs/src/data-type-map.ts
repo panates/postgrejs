@@ -117,16 +117,19 @@ export class DataTypeMap {
   private _items: DataType[] = [];
 
   /**
-   * Copies another map, so a connection can start from GlobalTypeMap and
-   * override a type or two without touching the global one.
+   * Creates an empty map, or a copy of another one, so a connection can
+   * start from GlobalTypeMap and override a type or two without touching
+   * the global one.
    *
-   * Both indexes have to be copied. `_items` alone is what `determine()`
-   * walks, but every decode goes through `get()`, which reads
-   * `_itemsByOID` - a copy carrying only the first one answers `undefined`
-   * for every OID, and get-parsers.ts then falls back to its default
-   * parser, handing the caller raw Buffers instead of decoded values with
-   * nothing reported.
+   * @param other - An existing map to copy the registered types from.
+   *   Registering on the copy later does not change `other`.
    */
+  /* Both indexes have to be copied. `_items` alone is what `determine()`
+     walks, but every decode goes through `get()`, which reads
+     `_itemsByOID` - a copy carrying only the first one answers `undefined`
+     for every OID, and get-parsers.ts then falls back to its default
+     parser, handing the caller raw Buffers instead of decoded values with
+     nothing reported. */
   constructor(other?: DataTypeMap) {
     if (other instanceof DataTypeMap) {
       this._items = [...other._items];
@@ -199,6 +202,31 @@ export class DataTypeMap {
     this._inferArrays = arrays;
   }
 
+  /**
+   * Guesses the PostgreSQL type OID for a JavaScript value, by asking each
+   * registered type's `isType()` in turn, most recently registered first,
+   * until one claims it.
+   *
+   * A value that carries its own OID, such as a `Range` decoded from a
+   * query, answers that OID without the search. An array is typed from
+   * its first element that is not null or undefined, looking inside nested
+   * arrays, and is matched only against array types. Types registered
+   * with `inferrable: false` are never picked.
+   *
+   * Query parameters do not go through this when they are a string, a
+   * `Date`, or an array of numbers, bigints, strings or `Date`s: those
+   * are sent with no declared type, for the server to resolve from where
+   * they appear. A number with a fractional part is declared `numeric`
+   * rather than the `float8` this answers. Called directly, it still answers for them -
+   * `GlobalTypeMap.determine([1, 2])` is `DataTypeOIDs._int4`.
+   *
+   * @param value - The value to find a type for.
+   * @returns The type's OID, or `DataTypeOIDs.unknown` when `value` is
+   *   null or undefined or no registered type claims it.
+   * @throws TypeError - When `value` is an instance of a class that cannot
+   *   be typed by shape, such as a `Range` built without an OID, and the
+   *   value carries no OID.
+   */
   determine(value: any): OID {
     if (value == null) return DataTypeOIDs.unknown;
     if (typeof value === 'object') {

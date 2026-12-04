@@ -73,8 +73,40 @@ let transactionScopeCounter = 0;
  * `await using` closes it at the end of the scope, and every query
  * method accepts an `AbortSignal`.
  *
- * Emits `connecting`, `ready`, `close`, `terminate`, `error`, `notice`
- * and `debug`.
+ * Events:
+ *
+ * - `connecting` `()` - the connection has started opening its socket.
+ * - `ready` `()` - start-up is done, including the `search_path` and
+ *   `timezone` statements the configuration asks for. Fires once per
+ *   `connect()`.
+ * - `close` `(reason?: ConnectionLostError)` - the socket has closed.
+ *   `reason` is present only when it closed on its own (the backend was
+ *   terminated, a failover, a network fault), never after `close()`. A
+ *   query that was running rejects with the same object, so a handler can
+ *   pair the two by identity.
+ * - `terminate` `()` - `close(terminateWait)` forced the socket closed
+ *   because active queries did not finish within `terminateWait` ms.
+ * - `release` `()` - a pooled connection went back to its `Pool` on
+ *   `close()`. Never fires on a standalone connection.
+ * - `error` `(err: ConnectionLostError)` - the socket of a connection that
+ *   was up closed on its own; `err.code` is always `'08006'`. Fires before
+ *   `close`, with the same object, and is the only report when no query was
+ *   running. Safe to leave unhandled: an `error` nobody listens for is
+ *   dropped rather than thrown. A failed `connect()` rejects instead.
+ * - `notice` `(msg: DatabaseError)` - each NoticeResponse the server sends
+ *   (`RAISE NOTICE`, "does not exist, skipping"), whether a statement is
+ *   running or not. It never rejects or changes the running call.
+ * - `notification` `(msg: NotificationMessage)` - a `NOTIFY` on a channel
+ *   this connection listens to.
+ * - `execute` `(sql: string, options?: ScriptExecuteOptions)` - right before
+ *   `execute()`, `copyTo()` or `copyFrom()` sends its SQL. The copy methods
+ *   pass no options.
+ * - `query` `(sql: string, options?: QueryOptions)` - right before `query()`
+ *   sends its SQL.
+ * - `debug` `(event: { location: string; message: string; sql?: string })` -
+ *   internal tracing, built only while a listener is attached. The payload
+ *   always has `location` and `message`, sometimes `sql`, and may carry
+ *   other fields.
  */
 export class Connection extends SafeEventEmitter implements AsyncDisposable {
   protected _pool?: Pool;
@@ -83,6 +115,9 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
   protected _closing = false;
 
   /**
+   * Used by `Pool` to hand out its connections; application code does not
+   * call this overload.
+   *
    * @param pool - The pool this connection belongs to.
    * @param intlCon - The internals it is a handle on.
    */
@@ -139,18 +174,28 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
    * The host this connection reached. With several `hosts` configured it
    * is the one the connection ended up on, which `config.host` does not
    * say. Undefined before the connection is opened.
+   *
+   * Added in 3.15.0.
    */
   get host(): Maybe<string> {
     return this._intlCon.host;
   }
 
-  /** The port of {@link host}, 5432 unless configured. Undefined before the connection is opened. */
+  /**
+   * The port of {@link Connection.host}, 5432 unless configured. Undefined
+   * before the connection is opened.
+   *
+   * Added in 3.15.0.
+   */
   get port(): Maybe<number> {
     return this._intlCon.port;
   }
 
   /**
-   * Returns information parameters for the current session
+   * The run-time parameters the server reported for this session with
+   * ParameterStatus messages, by name: `server_version`, `TimeZone`,
+   * `client_encoding` and the like. The server sends an update whenever
+   * one of them changes, and this record follows it.
    */
   get sessionParameters(): Record<string, string> {
     return this._intlCon.sessionParameters;
@@ -170,7 +215,13 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
   }
 
   /**
-   * Returns the secret key of the current session
+   * The secret key the server issued for this session, which `cancel()`
+   * sends back along with {@link Connection.processID} to identify it.
+   * 4 bytes by default, up to 256 bytes with `longCancelKey`. Undefined
+   * before the connection is opened.
+   *
+   * A `Buffer` since 3.1.0, when variable-length keys came in; it was a
+   * `number` before that.
    */
   get secretKey(): Maybe<Buffer> {
     return this._intlCon.secretKey;
@@ -195,11 +246,19 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
   }
 
   /**
-   * Closes connection. You can define how long time the connection will
-   * wait for active queries before terminating the connection.
-   * At the end of the given time, it forces to close the socket and then emits the ` terminate ` event.
+   * Closes the connection. A connection taken from a `Pool` goes back to
+   * the pool instead, keeping its socket, and emits `release`.
    *
-   * @param terminateWait - Determines how long the connection will wait for active queries before terminating.
+   * Either way it first drops every `listen()` subscription and rolls back
+   * a transaction that is still open. Calling it on a connection that is
+   * already closed or closing does nothing.
+   *
+   * With queries still running and `terminateWait` above zero, it waits up
+   * to that long for them to finish; if they have not by then, it emits
+   * `terminate` and closes regardless. Without `terminateWait` it does not
+   * wait.
+   *
+   * @param terminateWait - How long to wait for running queries, in ms.
    */
   async close(terminateWait?: number): Promise<void> {
     this._notificationListeners?.removeAllListeners();
@@ -262,8 +321,14 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
   /**
    * Executes single or multiple SQL scripts using Simple Query protocol.
    *
-   * @param sql - SQL script that will be executed
+   * @param sql - The script, or one built with the `sql` tag. A tagged
+   *   statement has its parameters written into the text as literals,
+   *   since the Simple Query protocol carries no separate parameters.
    * @param options - Execute options
+   * @returns One result per statement in the script.
+   * @throws TypeError When a value in a tagged statement has no text
+   *   encoding to write it as a literal; `query()` can send it instead.
+   * @throws DatabaseError When the server refuses a statement.
    */
   /* Not async itself, for the reason given on query(). */
   execute(
@@ -300,6 +365,8 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
    * @param functionId - OID of the function to call
    * @param args - Each argument's own already-encoded wire bytes, or
    *   `null` for SQL NULL
+   * @param options - The format of the arguments and of the result.
+   * @returns The function's result, still in wire format.
    */
   callFunction(
     functionId: OID,
@@ -412,71 +479,6 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
   }
 
   /**
-   * Runs a `COPY ... FROM STDIN` and returns a stream to feed it. Whatever
-   * is written is forwarded verbatim, so the statement's own FORMAT decides
-   * the encoding.
-   *
-   * ```ts
-   * const inp = await connection.copyFrom(`COPY users FROM STDIN (FORMAT csv)`);
-   * await pipeline(fs.createReadStream('users.csv'), inp);
-   * console.log(inp.rowCount);
-   * ```
-   *
-   * 'finish' means the server accepted the copy, not merely that the last
-   * byte was written. If the source fails, `pipeline()` destroys the stream
-   * and a CopyFail is sent, so the connection stays usable.
-   *
-   * @param sql - A COPY ... FROM STDIN statement
-   */
-  /**
-   * Bulk-loads rows into a table with `COPY ... FROM STDIN (FORMAT binary)`,
-   * encoding every value with its own type's binary encoder instead of
-   * making the caller format a text payload.
-   *
-   * ```ts
-   * const { rowCount } = await connection.copyFromRows('users', [
-   *   [1, 'John', 10.5],
-   *   [2, 'Jane', 20.0],
-   * ], { columns: ['id', 'name', 'amount'] });
-   * ```
-   *
-   * Rows may be positional arrays or objects read by column name, and the
-   * source may be anything iterable - including an async iterable or a
-   * Readable, so a file far larger than memory streams straight in:
-   *
-   * ```ts
-   * await connection.copyFromRows('users', (async function* () {
-   *   for await (const { value } of jsonRows) yield [value.id, value.name];
-   * })(), { columns: ['id', 'name'] });
-   * ```
-   *
-   * Rows are pulled rather than pushed, so the source only produces the
-   * next row once the previous chunk has reached the socket - backpressure
-   * is the loop pausing, not a queue growing.
-   *
-   * Binary is both faster and cheaper to produce than text: 200,000 rows of
-   * int4/text/float8/timestamptz measured 232ms against 483ms for the
-   * equivalent CSV `copyFrom()`, client-side encoding included, because
-   * writing an int32 costs less than formatting a decimal string.
-   *
-   * Column types are read from the server (one Describe round trip) unless
-   * `columnTypes` supplies them. They have to be exact - binary COPY does
-   * no conversion - which is also why a column whose type has no binary
-   * encoder is rejected before any row is sent rather than mid-stream.
-   *
-   * `copyFrom()` remains the way to send an already-formatted text or CSV
-   * payload.
-   *
-   * A value the column's type cannot encode - `'abc'` for an integer
-   * column - aborts the copy by default, naming the row and column;
-   * `onInvalidValue` can instead null the value or drop the row, and the
-   * result says how many that happened to. NaN and Infinity in a float or
-   * numeric column are not invalid: PostgreSQL stores them as values
-   * distinct from NULL, so they go through untouched.
-   *
-   * @returns Rows sent, plus what a tolerant `onInvalidValue` swallowed.
-   */
-  /**
    * Runs several different statements in one round trip: every
    * Parse/Bind/Describe/Execute goes out before any response is waited
    * for, and a single Sync closes the lot.
@@ -514,11 +516,19 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
    * Results map to statements by position. Statements that return rows get
    * them decoded as `query()` would, `rowDecoder` included; `fetchCount`
    * does not apply, since a portal suspended mid-pipeline would break that
-   * mapping.
+   * mapping. An empty array resolves to an empty array without touching
+   * the server.
    *
    * @param requests - Statements to run, as `sql` tag output, plain SQL
    *   strings, or `{ sql, params }` objects.
-   * @param options - Applied to every statement.
+   * @param options - Applied to every statement, apart from `fetchCount`
+   *   and `cursor`, which a pipeline cannot honor.
+   * @returns One `QueryResult` per statement, in the order they were given.
+   * @throws TypeError When `requests` is not an array.
+   * @throws Error When `options.cursor` is set: every statement runs to
+   *   completion under one Sync, so there is no portal left to fetch from.
+   * @throws DatabaseError When the server rejects a statement. Its
+   *   `failedIndex` is the position of that statement in `requests`.
    */
   async pipeline(
     requests: (string | QueryRequest | PipelineRequest)[],
@@ -578,15 +588,51 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
    * ]);
    * ```
    *
-   * `source` can be an array, an iterable, or an async iterable - a
-   * stream of rows is never held whole.
+   * Rows may be positional arrays or objects read by column name. `source`
+   * can be an array, any iterable, an async iterable or a `Readable`, so a
+   * file far larger than memory streams straight in:
+   *
+   * ```ts
+   * await connection.copyFromRows('users', (async function* () {
+   *   for await (const { value } of jsonRows) yield [value.id, value.name];
+   * })(), { columns: ['id', 'name'] });
+   * ```
+   *
+   * Rows are pulled, not pushed: the source is asked for the next row only
+   * once the previous chunk has reached the socket, so a slow server pauses
+   * the loop instead of growing a queue.
+   *
+   * Column types are read from the server (one round trip) unless
+   * `columnTypes` supplies them. They have to be exact, since binary COPY
+   * does no conversion; a column whose type has no binary encoder is
+   * rejected before any row is sent.
+   *
+   * A value its column's type cannot encode (`'abc'` for an integer
+   * column) aborts the copy by default, naming the row and column.
+   * `onInvalidValue` can null the value or drop the row instead, and the
+   * result counts how often that happened. NaN and Infinity in a float or
+   * numeric column are not invalid: PostgreSQL stores them as values
+   * distinct from NULL, so they go through untouched.
+   *
+   * `copyFrom()` remains the way to send an already-formatted text or CSV
+   * payload.
    *
    * @param table - The destination table, optionally schema-qualified.
    * @param source - The rows to load.
-   * @param options - Which columns, how to encode them, a signal.
-   * @returns How many rows the server took.
-   * @throws DatabaseError When a row is refused, which ends the copy.
+   * @param options - The columns and their types, the type map to encode
+   *   with, the chunk size in bytes, and what to do with an invalid value.
+   * @returns How many rows the server took, and how many rows were skipped
+   *   or values nulled under `onInvalidValue`.
+   * @throws Error When a value cannot be encoded and `onInvalidValue` is
+   *   `'throw'`, or a column's type has no binary encoder. The copy is
+   *   abandoned and the connection stays usable.
+   * @throws DatabaseError When the server refuses the statement or a row,
+   *   which ends the copy.
    */
+  /* Binary is both faster and cheaper to produce than text: 200,000 rows of
+     int4/text/float8/timestamptz measured 232ms against 483ms for the
+     equivalent CSV copyFrom(), client-side encoding included, because
+     writing an int32 costs less than formatting a decimal string. */
   async copyFromRows(
     table: string,
     source: CopyRowSource,
@@ -618,17 +664,23 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
    * statement names - CSV a caller produced, or a binary payload from
    * somewhere else.
    *
+   * Whatever is written is forwarded verbatim, so the statement's own
+   * FORMAT decides the encoding.
+   *
    * ```ts
-   * const stream = await connection.copyFrom(
-   *   'copy customers from stdin (format csv)',
-   * );
-   * stream.write('1,Ada\n');
-   * await stream.end();
+   * const inp = await connection.copyFrom('COPY users FROM STDIN (FORMAT csv)');
+   * await pipeline(fs.createReadStream('users.csv'), inp);
+   * console.log(inp.rowCount);
    * ```
    *
+   * The stream's `finish` event means the server accepted the copy, not
+   * merely that the last byte was written. If the source fails,
+   * `pipeline()` destroys the stream, which sends CopyFail and leaves the
+   * connection usable.
+   *
    * @param sql - The `COPY ... FROM STDIN` statement.
-   * @returns A writable stream; `end()` completes the copy and resolves
-   * with what the server took.
+   * @returns A writable stream. Its `rowCount` is the number of rows the
+   *   server took, set before `finish`.
    * @throws DatabaseError When the statement itself is refused.
    */
   async copyFrom(sql: string): Promise<CopyFromStream> {
@@ -675,7 +727,8 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
   }
 
   /**
-   * Creates a large object and opens it for reading and writing.
+   * Creates a large object and opens it, for reading and writing unless
+   * `mode` says otherwise.
    *
    * A large object holds binary data outside any row, reachable a piece at
    * a time instead of whole the way a `bytea` column is - which is what it
@@ -692,6 +745,15 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
    * leaves the data behind, so unlinkLargeObject() has to be called when it
    * is no longer wanted. PostgreSQL ships `vacuumlo` for finding the ones
    * that were not.
+   *
+   * A large object can only be used inside a transaction. If the connection
+   * is not in one, this starts one, and the returned object's `close()`
+   * commits it; a transaction the caller already opened stays the
+   * caller's to end.
+   *
+   * @param mode - How to open it, one of the `LargeObjectMode` constants.
+   *   Defaults to `LargeObjectMode.readWrite`.
+   * @returns The open large object; its `oid` identifies it from then on.
    */
   async createLargeObject(
     mode = LargeObjectMode.readWrite,
@@ -703,8 +765,18 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
   }
 
   /**
-   * Opens an existing large object by its OID. See createLargeObject() for
-   * how the transaction is handled.
+   * Opens an existing large object by its OID, read-only unless `mode`
+   * says otherwise.
+   *
+   * A large object can only be used inside a transaction. If the connection
+   * is not in one, this starts one, and the returned object's `close()`
+   * commits it; a transaction the caller already opened stays the
+   * caller's to end.
+   *
+   * @param oid - OID of an existing large object.
+   * @param mode - How to open it, one of the `LargeObjectMode` constants.
+   *   Defaults to `LargeObjectMode.read`.
+   * @returns The open large object.
    */
   async openLargeObject(
     oid: number,
@@ -714,7 +786,11 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
     return this._openLargeObject(oid, mode, ownsTransaction);
   }
 
-  /** Deletes a large object and its data. */
+  /**
+   * Deletes a large object and its data.
+   *
+   * @param oid - OID of the large object to delete.
+   */
   async unlinkLargeObject(oid: number): Promise<void> {
     await this.query('select lo_unlink($1)', {
       params: [new BindParam(DataTypeOIDs.oid, oid)],
@@ -736,8 +812,24 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
   }
 
   /**
-   * Starts a transaction
+   * Starts a transaction or, if this connection already started one with
+   * `startTransaction()`, marks a nested level of it.
+   *
+   * Calls are counted: only the outermost one sends `BEGIN`, and the
+   * transaction commits once every call has a matching `commit()`.
+   * `rollback()` ends it at any depth.
+   *
+   * @param options - Isolation level, read-only and deferrable, sent on the
+   *   `BEGIN` itself.
+   * @throws TypeError When `options.isolationLevel` is not one PostgreSQL
+   *   has.
+   * @throws Error When `options` is given on a nested call. The modes belong
+   *   to the `BEGIN` that opened the transaction, and a nested call sends
+   *   none.
    */
+  /* A transaction opened with a raw execute('BEGIN') is not counted, so a
+     startTransaction() inside it is the first counted call: options given
+     there are ignored rather than refused, and no BEGIN is sent. */
   startTransaction(options?: TransactionOptions): Promise<void> {
     return this._captureErrorStack(this._intlCon.startTransaction(options));
   }
@@ -768,6 +860,18 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
    *
    * `fn` is handed this same connection: every statement it runs on it is
    * inside the transaction, and one it runs on another connection is not.
+   *
+   * @param fn - The work to run inside the transaction. It receives this
+   *   connection.
+   * @param options - Isolation level, read-only and deferrable, for the
+   *   `BEGIN`. Only allowed when no transaction is open yet.
+   * @returns Whatever `fn` resolved with, once the commit (or the savepoint
+   *   release) is done.
+   * @throws Error When `options` is given while a transaction is already
+   *   open: the inner scope is a savepoint, and the modes belong to the
+   *   `BEGIN` that opened the outer one.
+   * @throws Whatever `fn` threw, after rolling back. An error from the
+   *   rollback itself is dropped so it does not hide the original.
    */
   async transaction<T>(
     fn: (connection: this) => Promise<T>,
@@ -801,16 +905,27 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
   }
 
   /**
-   * Commits current transaction.
+   * Commits the current transaction, or unwinds one nesting level of it.
+   *
+   * While more than one `startTransaction()` call is still unmatched, this
+   * only lowers the count and sends nothing. `COMMIT` goes out when the
+   * count reaches zero.
+   *
    * @param immediate - Commits right away, ignoring how many nested
-   *   startTransaction() calls are still unmatched by a commit().
+   *   `startTransaction()` calls are still unmatched by a `commit()`.
+   *   Defaults to `false`.
    */
   commit(immediate?: boolean): Promise<void> {
     return this._captureErrorStack(this._intlCon.commit(immediate));
   }
 
   /**
-   * Rolls back current transaction
+   * Rolls back the current transaction.
+   *
+   * Not counted the way `commit()` is: it ends the whole transaction at
+   * once, however many nested `startTransaction()` calls are still open,
+   * and later `commit()` calls from those levels have nothing left to
+   * commit.
    */
   rollback(): Promise<void> {
     return this._captureErrorStack(this._intlCon.rollback());
@@ -835,6 +950,8 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
    *
    * PostgreSQL ships with `max_prepared_transactions` at zero, so this
    * fails until the server is configured for it.
+   *
+   * @param name - The name to identify the prepared transaction by.
    */
   prepareTransaction(name: string): Promise<void> {
     return this._captureErrorStack(this._intlCon.prepareTransaction(name));
@@ -844,19 +961,35 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
    * Commits a transaction left waiting by prepareTransaction(), by name.
    * Runs outside any transaction and needs no connection to the session
    * that prepared it.
+   *
+   * @param name - Name of the previously prepared transaction.
    */
   commitPrepared(name: string): Promise<void> {
     return this._captureErrorStack(this._intlCon.commitPrepared(name));
   }
 
-  /** Discards a transaction left waiting by prepareTransaction(), by name. */
+  /**
+   * Discards a transaction left waiting by prepareTransaction(), by name.
+   *
+   * @param name - Name of the previously prepared transaction.
+   */
   rollbackPrepared(name: string): Promise<void> {
     return this._captureErrorStack(this._intlCon.rollbackPrepared(name));
   }
 
   /**
-   * Starts transaction and creates a savepoint
-   * @param name - Name of the savepoint
+   * Creates a savepoint, starting a transaction first when none is open.
+   * That transaction is counted like a `startTransaction()` call, so it
+   * still needs a `commit()` or `rollback()` of its own.
+   *
+   * If a savepoint under the same `name` is already open, this marks a
+   * nested level of it instead: calls are counted per name, only the
+   * outermost one sends `SAVEPOINT`, and each needs a matching
+   * `releaseSavepoint()`.
+   *
+   * @param name - Name of the savepoint: a letter followed by letters,
+   *   digits or underscores.
+   * @throws Error When `name` is not a valid savepoint name.
    */
   async savepoint(name: string): Promise<void> {
     if (!this._intlCon.inTransaction) await this._intlCon.startTransaction();
@@ -864,19 +997,34 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
   }
 
   /**
-   * Rolls back the current transaction to given savepoint
-   * @param name - Name of the savepoint
+   * Rolls back the current transaction to the given savepoint, discarding
+   * everything done since it was created.
+   *
+   * Not counted the way `releaseSavepoint()` is: it clears the nesting
+   * count of `name` at once. A `releaseSavepoint(name)` still pending
+   * further up the call stack then sends `RELEASE SAVEPOINT` for a
+   * savepoint the server no longer has, and the server rejects it.
+   *
+   * @param name - Name of the savepoint.
+   * @throws Error When `name` is not a valid savepoint name.
    */
   rollbackToSavepoint(name: string): Promise<void> {
     return this._captureErrorStack(this._intlCon.rollbackToSavepoint(name));
   }
 
   /**
-   * Releases savepoint
-   * @param name - Name of the savepoint
+   * Releases (destroys) a savepoint, keeping the changes made since it was
+   * created, or unwinds one nesting level of it.
+   *
+   * Calls are counted per name, like `savepoint()`: while more than one
+   * `savepoint(name)` call is unmatched, this only lowers the count, and
+   * `RELEASE SAVEPOINT` goes out with the last one.
+   *
+   * @param name - Name of the savepoint.
    * @param immediate - Releases right away, ignoring how many nested
-   *   savepoint() calls under this name are still unmatched by a
-   *   releaseSavepoint().
+   *   `savepoint()` calls under this name are still unmatched by a
+   *   `releaseSavepoint()`. Defaults to `false`.
+   * @throws Error When `name` is not a valid savepoint name.
    */
   releaseSavepoint(name: string, immediate?: boolean): Promise<void> {
     return this._captureErrorStack(
@@ -889,8 +1037,11 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
    * this connection hears of it.
    *
    * Several callbacks can share a channel; only the first costs a round
-   * trip. The channel name is quoted for the server, so it may be
-   * anything a string can hold.
+   * trip. The channel may be any name PostgreSQL accepts, up to 63 bytes
+   * in UTF-8. A name that could be written unquoted is folded to lower case,
+   * as the server folds an unquoted `LISTEN`/`NOTIFY` identifier, so a
+   * mixed-case name matches the channel the server actually delivers on;
+   * any other name is used exactly as given.
    *
    * ```ts
    * await connection.listen('order_placed', msg => {
@@ -900,6 +1051,8 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
    *
    * @param channel - The channel to subscribe to.
    * @param callback - Called with each notification on it.
+   * @throws TypeError When `channel` is empty, contains a NUL character or
+   *   is longer than 63 bytes.
    */
   /* This used to test whether ANY channel had a listener rather than
      this one, so a second channel added after the first never had its
@@ -925,9 +1078,12 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
   /**
    * Drops every callback on one channel and sends `UNLISTEN` for it.
    *
-   * Does nothing when the channel was never listened to.
+   * Does nothing when the channel was never listened to. The name is
+   * folded to lower case the same way `listen()` folds it.
    *
    * @param channel - The channel to unsubscribe from.
+   * @throws TypeError When `channel` is empty, contains a NUL character or
+   *   is longer than 63 bytes.
    */
   async unListen(channel: string) {
     channel = normalizeChannelName(channel);
@@ -1216,35 +1372,6 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
   }
 
   /**
-   * Remembers where a call came from, so the error it may reject with points
-   * at the caller instead of at an internal async frame.
-   *
-   * `entry` is the public method to cut the trace at: everything from it
-   * inwards is this library's own plumbing and is dropped, which matters
-   * because the captured depth is deliberately small - spending four of five
-   * frames on our own call chain would leave one for the caller, and any
-   * helper of theirs would push the real call site off the end.
-   *
-   * Skippable via `asyncErrorHandling: false` - capturing costs a real,
-   * measurable slice of CPU time once many calls are in flight at once
-   * (a pipelined burst on one connection), where it has to compete with
-   * every other call for the same core instead of hiding behind network
-   * wait the way it does for a single sequential call.
-   *
-   * `asyncErrorHandling` is the per-call override (execute()/query()'s own
-   * option of the same name); when omitted, the connection's own
-   * `DatabaseConnectionParams.asyncErrorHandling` decides.
-   *
-   * Not `async` itself, deliberately: every branch below already returns a
-   * promise directly (`promise` itself, or `promise.catch(...)`'s own
-   * derived one) with no `await` in between, so there is nothing here that
-   * needs the function to be a coroutine. Marking it `async` anyway would
-   * still be correct, but the spec requires wrapping whatever an async
-   * function returns through a promise-resolve step, a genuine extra
-   * microtask tick on top of the one `promise`/`.catch()` already goes
-   * through - paid on every single query this wraps, disabled or not.
-   */
-  /**
    * The nested half of transaction(): a savepoint of its own, released on
    * success and rolled back to on failure.
    *
@@ -1284,6 +1411,35 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
     }
   }
 
+  /**
+   * Remembers where a call came from, so the error it may reject with points
+   * at the caller instead of at an internal async frame.
+   *
+   * `entry` is the public method to cut the trace at: everything from it
+   * inwards is this library's own plumbing and is dropped, which matters
+   * because the captured depth is deliberately small - spending four of five
+   * frames on our own call chain would leave one for the caller, and any
+   * helper of theirs would push the real call site off the end.
+   *
+   * Skippable via `asyncErrorHandling: false` - capturing costs a real,
+   * measurable slice of CPU time once many calls are in flight at once
+   * (a pipelined burst on one connection), where it has to compete with
+   * every other call for the same core instead of hiding behind network
+   * wait the way it does for a single sequential call.
+   *
+   * `asyncErrorHandling` is the per-call override (execute()/query()'s own
+   * option of the same name); when omitted, the connection's own
+   * `DatabaseConnectionParams.asyncErrorHandling` decides.
+   *
+   * Not `async` itself, deliberately: every branch below already returns a
+   * promise directly (`promise` itself, or `promise.catch(...)`'s own
+   * derived one) with no `await` in between, so there is nothing here that
+   * needs the function to be a coroutine. Marking it `async` anyway would
+   * still be correct, but the spec requires wrapping whatever an async
+   * function returns through a promise-resolve step, a genuine extra
+   * microtask tick on top of the one `promise`/`.catch()` already goes
+   * through - paid on every single query this wraps, disabled or not.
+   */
   protected _captureErrorStack<T>(
     promise: Promise<T>,
     entry?: (...args: any[]) => any,
@@ -1312,6 +1468,10 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
     });
   }
 
+  /**
+   * Calls `close()`, so a `Connection` can be declared with `await using`
+   * and is closed when the scope ends.
+   */
   [Symbol.asyncDispose](): Promise<void> {
     return this.close();
   }

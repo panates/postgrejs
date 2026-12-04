@@ -55,17 +55,39 @@ export interface LogicalReplicationOptions extends ConnectionConfiguration {
    * is confirmed, so the default is a temporary one, dropped when the
    * connection ends. A permanent slot outlives the process and keeps WAL
    * piling up until it is either read or dropped - which is how a disk fills.
+   *
+   * With no name, `start()` creates a slot named `postgrejs_` plus a random
+   * suffix. A named slot must already exist on the server, unless
+   * `permanent` is `false`, in which case `start()` creates a temporary
+   * slot of that name.
+   *
+   * @defaultValue a random `postgrejs_*` name
    */
   slot?: string;
-  /** Keep the slot after disconnecting. Off by default, deliberately. */
+  /**
+   * Keep the slot after disconnecting. Off by default, deliberately.
+   *
+   * `true` with no `slot` name creates a permanent slot under a random
+   * name; read it from `LogicalReplication.slot` to
+   * resume later or to drop it. Unset and `false` differ for a named slot:
+   * unset expects the slot to exist already, `false` creates a temporary
+   * one of that name.
+   */
   permanent?: boolean;
-  /** Only these commands are yielded. */
+  /**
+   * Only these commands are yielded: any of `'insert'`, `'update'`,
+   * `'delete'` and `'truncate'`. All four when unset.
+   */
   commands?: ChangeCommand[];
   /** Only these tables, as `users` or `public.users`. */
   tables?: string[];
   /** Anything the two above cannot express. */
   filter?: (change: Change) => boolean;
-  /** How often to tell the server where we are, in ms (default 10000). */
+  /**
+   * How often to tell the server where we are, in ms.
+   *
+   * @defaultValue 10000
+   */
   keepAliveIntervalMs?: number;
 }
 
@@ -131,7 +153,10 @@ export class LogicalReplication extends SafeEventEmitter {
     return this._slotName;
   }
 
-  /** The last position confirmed to the server. */
+  /**
+   * The last position confirmed to the server, in PostgreSQL's `X/X` LSN
+   * notation (e.g. `0/16B3748`).
+   */
   get confirmedLsn(): string {
     return formatLsn(this._confirmedLsn);
   }
@@ -220,6 +245,15 @@ export class LogicalReplication extends SafeEventEmitter {
     this._sendStatus(false);
   }
 
+  /**
+   * Yields each `Change` as it arrives. Calls `start()` first if the
+   * subscription has not been started, and `close()` when the loop ends
+   * for any reason.
+   *
+   * @throws DatabaseError When the server ends the stream with an error.
+   * @throws Error When the connection fails; the subscription is closed
+   * either way.
+   */
   async *[Symbol.asyncIterator](): AsyncIterableIterator<Change> {
     await this.start();
     try {

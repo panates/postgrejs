@@ -24,7 +24,7 @@
  * | `'...'` | the closing quote, `''` being an escaped one |
  * | `E'...'` | the same, and `\'` too |
  * | `"..."` | the closing quote of an identifier, `""` escaped |
- * | `$tag$...$tag$` | the matching tag - a function body |
+ * | `$tag$...$tag$` | the matching tag - a function body. A `$1` placeholder opens no quote |
  * | `-- ...` | end of line |
  * | `/* ... *\/` | the matching close, which PostgreSQL nests |
  *
@@ -43,6 +43,23 @@
  * `select 'a\'; select 2` is one malformed statement to the server and two to this. Both roads
  * end in an error, nothing is decoded wrongly, and that setting has
  * defaulted to `on` since PostgreSQL 9.1.
+ *
+ * `query()` and `execute()` do not call this themselves: a scan on every
+ * statement would be a cost every caller pays for a mistake few make. A
+ * caller that needs the answer asks for it:
+ *
+ * ```ts
+ * const result = isMultiStatement(text)
+ *   ? await connection.execute(text)
+ *   : await connection.query(text);
+ *
+ * isMultiStatement('select 1; select 2'); // true
+ * isMultiStatement('select $1;');         // false
+ * ```
+ *
+ * @param sql - The SQL text to scan.
+ * @returns True when `sql` holds more than one statement. A trailing `;`,
+ * or a run of them, does not count as a second one.
  */
 export function isMultiStatement(sql: string): boolean {
   const len = sql.length;

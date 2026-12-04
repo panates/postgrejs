@@ -26,13 +26,20 @@ function fillTimeArgs(m: RegExpMatchArray, args: DateArgs): void {
 }
 
 /**
- * Reads a `date` as the server wrote it.
+ * Reads a `date` as the server wrote it, such as `2024-01-31`.
+ *
+ * ```ts
+ * parseDate('2024-01-31', true); // 2024-01-31T00:00:00.000Z
+ * ```
  *
  * @param str - The value's text.
- * @param utc - Whether to build the Date in UTC rather than locally.
+ * @param utc - Whether to build the Date at midnight UTC rather than local
+ * midnight. Defaults to false.
  * @param dateStyle - The session's DateStyle, when it is not ISO - which
  * is what says whether `01/02/2024` is January or February.
- * @returns The date, or ±Infinity for the two that are not dates.
+ * @returns The date; `Infinity` or `-Infinity` for `infinity` and
+ * `-infinity`; an invalid Date (its getTime() is NaN) when `str` is not a
+ * date in a form this reads. It does not throw.
  */
 export function parseDate(
   str: string,
@@ -62,12 +69,18 @@ export function parseDate(
 }
 
 /**
- * Reads a `timestamp` (without time zone) as the server wrote it.
+ * Reads a `timestamp` (without time zone) as the server wrote it, such as
+ * `2024-01-31 10:20:30.123`.
  *
  * @param str - The value's text.
- * @param utc - Whether to build the Date in UTC rather than locally.
+ * @param utc - Whether to take the wall-clock time as UTC rather than
+ * local time. When false, a string the PostgreSQL format reader does not
+ * recognize is also tried with `new Date(str)`, unless `dateStyle` is
+ * given. Defaults to false.
  * @param dateStyle - The session's DateStyle, when it is not ISO.
- * @returns The timestamp, or ±Infinity.
+ * @returns The timestamp; `Infinity` or `-Infinity` for `infinity` and
+ * `-infinity`; an invalid Date (its getTime() is NaN) when `str` is not a
+ * timestamp in a form this reads. It does not throw.
  */
 export function parseDateTime(
   str: string,
@@ -112,13 +125,17 @@ export function parseDateTime(
 }
 
 /**
- * Reads a `timestamptz` as the server wrote it, offset included.
+ * Reads a `timestamptz` as the server wrote it, offset included, such as
+ * `2024-01-31 10:20:30.123+03`. An offset in the text is always applied,
+ * whatever `utc` says.
  *
  * @param str - The value's text.
  * @param utc - Whether to build the Date in UTC rather than locally, for
- * a value that carries no offset.
+ * a value that carries no offset. Defaults to false.
  * @param dateStyle - The session's DateStyle, when it is not ISO.
- * @returns The instant, or ±Infinity.
+ * @returns The instant; `Infinity` or `-Infinity` for `infinity` and
+ * `-infinity`; an invalid Date (its getTime() is NaN) when `str` is not a
+ * timestamp in a form this reads. It does not throw.
  */
 export function parseDateTimeTz(
   str: string,

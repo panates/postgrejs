@@ -30,7 +30,9 @@ export interface QueryTraceContext {
   paramCount: number;
   /** The connection that runs the statement. */
   connection: Connection;
+  /** The query's result, set once it resolves. */
   result?: QueryResult;
+  /** The error the operation failed with, set once it fails. */
   error?: unknown;
 }
 
@@ -68,7 +70,9 @@ export interface ExecuteTraceContext {
   connection: Connection;
   /** Set when a transaction method sent the script, to the command it is. */
   command?: TransactionCommand;
+  /** The script's result, set once it resolves. */
   result?: ScriptResult;
+  /** The error the operation failed with, set once it fails. */
   error?: unknown;
 }
 
@@ -78,9 +82,11 @@ export interface ExecuteTraceContext {
  * This is the wait that a query span alone would hide.
  */
 export interface PoolAcquireTraceContext {
+  /** The pool being waited on. */
   pool: Pool;
   /** The connection handed out. */
   result?: Connection;
+  /** The error the operation failed with, set once it fails. */
   error?: unknown;
 }
 
@@ -89,7 +95,10 @@ export interface PoolAcquireTraceContext {
  * the socket, TLS, authentication and the startup commands.
  */
 export interface ConnectTraceContext {
-  /** The configuration being connected with. It includes the password. */
+  /**
+   * The configuration being connected with. It includes the password, so
+   * do not log it as it is.
+   */
   config: ConnectionConfiguration;
   /** The pool opening the connection, when a pool is. */
   pool?: Pool;
@@ -102,6 +111,7 @@ export interface ConnectTraceContext {
   host?: string;
   /** The port of `host`. */
   port?: number;
+  /** The error the operation failed with, set once it fails. */
   error?: unknown;
 }
 
@@ -140,6 +150,7 @@ export interface CopyTraceContext {
    * so this is not an error.
    */
   aborted?: boolean;
+  /** The error the operation failed with, set once it fails. */
   error?: unknown;
 }
 
@@ -169,6 +180,7 @@ export interface PrepareTraceContext {
   table?: string;
   /** The prepared statement, once the server has accepted it. */
   result?: PreparedStatement;
+  /** The error the operation failed with, set once it fails. */
   error?: unknown;
 }
 
@@ -200,6 +212,7 @@ export interface StatementExecuteTraceContext {
   batchSize?: number;
   /** A `QueryResult` from `execute()`, a `BatchResult` from `executeBatch()`. */
   result?: QueryResult | BatchResult;
+  /** The error the operation failed with, set once it fails. */
   error?: unknown;
 }
 
@@ -223,6 +236,7 @@ export interface PipelineTraceContext {
   connection: Connection;
   /** One result per statement, by position. */
   result?: QueryResult[];
+  /** The error the operation failed with, set once it fails. */
   error?: unknown;
 }
 
@@ -249,6 +263,7 @@ export interface CursorFetchTraceContext {
   rowCount?: number;
   /** True when no rows came back, so the cursor closed itself. */
   done?: boolean;
+  /** The error the operation failed with, set once it fails. */
   error?: unknown;
 }
 
@@ -260,6 +275,24 @@ export interface CursorFetchTraceContext {
  * object, and an `AsyncLocalStorage` bound to `start` is active for the
  * whole operation. Nothing is published, and nothing is allocated for it,
  * while a channel has no subscribers.
+ *
+ * Each key names one channel, which can also be reached by its name with
+ * `diagnosticsChannel.tracingChannel(name)`:
+ *
+ * | key | channel name | context |
+ * | --- | --- | --- |
+ * | `query` | `postgrejs:query` | {@link QueryTraceContext} |
+ * | `execute` | `postgrejs:execute` | {@link ExecuteTraceContext} |
+ * | `poolAcquire` | `postgrejs:pool:acquire` | {@link PoolAcquireTraceContext} |
+ * | `connect` | `postgrejs:connect` | {@link ConnectTraceContext} |
+ * | `copy` | `postgrejs:copy` | {@link CopyTraceContext} |
+ * | `prepare` | `postgrejs:prepare` | {@link PrepareTraceContext} |
+ * | `statementExecute` | `postgrejs:statement:execute` | {@link StatementExecuteTraceContext} |
+ * | `pipeline` | `postgrejs:pipeline` | {@link PipelineTraceContext} |
+ * | `cursorFetch` | `postgrejs:cursor:fetch` | {@link CursorFetchTraceContext} |
+ *
+ * Every context also has `error?: unknown`, set once the operation fails.
+ * Added in 3.15.0.
  *
  * ```ts
  * import diagnosticsChannel from 'node:diagnostics_channel';
@@ -304,13 +337,18 @@ export const tracingChannels = {
   >('postgrejs:cursor:fetch'),
 };
 
-/** What a pool channel publishes. */
+/**
+ * What `postgrejs:pool:create`, `postgrejs:pool:close` and
+ * `postgrejs:pool:timeout` publish.
+ */
 export interface PoolEventMessage {
+  /** The pool the event happened on. */
   pool: Pool;
 }
 
 /** What `postgrejs:pool:checkout` and `postgrejs:pool:checkin` publish. */
 export interface PoolCheckoutMessage {
+  /** The pool the connection belongs to. */
   pool: Pool;
   /**
    * An opaque object standing for the pooled connection, the same one in
@@ -324,15 +362,22 @@ export interface PoolCheckoutMessage {
  * they do, for metrics on how full a pool is and how long its
  * connections are held:
  *
- * - `postgrejs:pool:create` when a pool is constructed, and
- *   `postgrejs:pool:close` once it has closed;
- * - `postgrejs:pool:checkout` when a pooled connection is handed out, by
- *   `acquire()` or to a pipelined `pool.query()`, and
- *   `postgrejs:pool:checkin` when it comes back;
- * - `postgrejs:pool:timeout` when a caller gave up waiting, after
- *   `acquireTimeoutMillis`.
+ * - `postgrejs:pool:create` (key `create`) when a pool is constructed,
+ *   and `postgrejs:pool:close` (key `close`) once it has closed;
+ * - `postgrejs:pool:checkout` (key `checkout`) when a pooled connection
+ *   is handed out, by `acquire()` or to a pipelined `pool.query()`, and
+ *   `postgrejs:pool:checkin` (key `checkin`) when it comes back;
+ * - `postgrejs:pool:timeout` (key `timeout`) when a caller gave up
+ *   waiting, after `acquireTimeoutMillis`.
  *
- * Nothing is published while a channel has no subscribers.
+ * `create`, `close` and `timeout` publish a {@link PoolEventMessage};
+ * `checkout` and `checkin` publish a {@link PoolCheckoutMessage}. Each
+ * channel can also be reached by its name with
+ * `diagnosticsChannel.channel(name)`, for example
+ * `diagnosticsChannel.channel('postgrejs:pool:checkout')`.
+ *
+ * Nothing is published while a channel has no subscribers. Added in
+ * 3.15.0.
  */
 export const poolChannels = {
   create: diagnosticsChannel.channel('postgrejs:pool:create'),

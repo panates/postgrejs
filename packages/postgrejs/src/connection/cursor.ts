@@ -61,6 +61,17 @@ export class Cursor extends SafeEventEmitter implements AsyncDisposable {
   /** What the columns of every row this cursor returns are. */
   readonly fields: FieldInfo[];
 
+  /**
+   * Not called by user code: `PreparedStatement.execute()` creates the
+   * cursor when `cursor: true` is passed, and it reaches the caller as
+   * `QueryResult.cursor`.
+   *
+   * @param statement - The statement whose portal this reads.
+   * @param portal - The server-side portal holding the rows.
+   * @param fields - The columns of each row.
+   * @param parsers - One decoder per column.
+   * @param queryOptions - The options of the query that opened it.
+   */
   constructor(
     statement: PreparedStatement,
     portal: Portal,
@@ -80,7 +91,8 @@ export class Cursor extends SafeEventEmitter implements AsyncDisposable {
   /**
    * The shape of the rows this cursor hands back - `'array'`,
    * `'object'`, or `'custom'` when a `RowDecoder` of the caller's own is
-   * producing them.
+   * producing them. Follows the `rowDecoder` and `objectRows` options of
+   * the query that opened the cursor.
    */
   get rowType(): 'array' | 'object' | 'custom' {
     return resolveRowType(this._queryOptions);

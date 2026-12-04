@@ -19,11 +19,15 @@ import type { OID } from '../types.js';
  */
 export class BindParam {
   /**
-   * @param oid - The type to declare for this parameter.
-   * @param value - The value itself.
+   * @param oid - The PostgreSQL type OID to declare for this parameter,
+   *   such as `DataTypeOIDs.int4`. `0` declares no type and leaves the
+   *   server to resolve one from where the parameter appears.
+   * @param value - The parameter value.
    */
   constructor(
+    /** The PostgreSQL type OID declared for the value; `0` for none. */
     public oid: OID,
+    /** The parameter value. */
     public value: any,
   ) {}
 }

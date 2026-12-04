@@ -12,7 +12,15 @@ export const DecimalAsStringOIDs: readonly OID[] = Object.freeze([
   DataTypeOIDs.money,
 ]);
 
-/** Whether this type's values are wanted as their exact decimal string. */
+/**
+ * Whether this type's values are wanted as their exact decimal string,
+ * according to the `decimalAsString` option.
+ *
+ * @param options - The data mapping options in effect, if any.
+ * @param oid - The type being decoded.
+ * @returns True when `decimalAsString` is `true`, or is an array that
+ * holds `oid`.
+ */
 export function wantsDecimalString(
   options: Maybe<DataMappingOptions>,
   oid: OID,
@@ -26,7 +34,8 @@ export function wantsDecimalString(
  * Refuses a `decimalAsString` that names a type it cannot apply to.
  *
  * @param v - The option as the caller wrote it.
- * @throws TypeError When it names an OID outside the decimal types.
+ * @throws TypeError When it is neither a boolean nor an array, or when it
+ * names an OID other than numeric (1700) or money (790).
  */
 export function validateDecimalAsString(v: Maybe<boolean | OID[]>): void {
   if (v === undefined || typeof v === 'boolean') return;

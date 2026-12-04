@@ -79,7 +79,10 @@ export type ResolvedColumnParser = (
 ) => any;
 /** Any of the decode functions, which all share the column parser's shape. */
 export type AnyParseFunction = ResolvedColumnParser;
-/** What `debugLogger` is called with - a namespace, then `util.format` arguments. */
+/**
+ * What `debugLogger` is called with - a namespace, then `util.format`
+ * arguments.
+ */
 export type DebugLogger = (
   namespace: string,
   format: any,

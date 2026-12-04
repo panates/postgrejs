@@ -10,6 +10,8 @@ import { isUnspecifiedParam } from './unspecified-param.js';
 
 /**
  * A statement built by the `sql` tag: its text with the values pulled out.
+ * `sql`, `sql.ident()`, `sql.values()` and `sql.set()` all return one, and
+ * one can be interpolated into another `sql` template as a fragment.
  *
  * The same object serves both protocols, which is the point of building it
  * rather than a string. query() takes `sql` and `params` and lets the server
@@ -23,9 +25,18 @@ import { isUnspecifiedParam } from './unspecified-param.js';
  * to guess (see below) instead of producing something that looks plausible.
  */
 export class QueryRequest {
+  /** The statement text, with `$1`, `$2`, ... where the values go. */
   readonly sql: string;
+  /** The values pulled out of the template, in placeholder order. */
   readonly params: any[];
 
+  /**
+   * Wraps text and values that already belong together. The `sql` tag and
+   * its helpers are the usual way to get one.
+   *
+   * @param text - The statement text, with `$n` placeholders.
+   * @param params - The value for each placeholder, `$1` first.
+   */
   constructor(text: string, params: any[]) {
     this.sql = text;
     this.params = params;
@@ -35,12 +46,30 @@ export class QueryRequest {
    * The statement with its values written in as literals, for the Simple
    * Query protocol.
    *
-   * Every value is encoded by its own data type and given an explicit cast:
-   * a parameter carries its OID in the Bind message, but a literal carries
-   * nothing, so without the cast the server would infer a type from context
-   * and the same statement could mean different things through query() and
-   * execute(). A value whose type has no text encoding throws rather than
-   * falling back to a generic conversion.
+   * A value is encoded by its own data type and given an explicit cast
+   * (`'5'::int4`, `'(1,2)'::point`): a parameter carries its OID in the Bind
+   * message, but a literal carries nothing, so without the cast the server
+   * would infer a type from context and the same statement could mean
+   * different things through query() and execute().
+   *
+   * The exception is the values that go out as parameters with no declared
+   * type: a `string`, a `Date`, an array of strings or `Date`s, and an array
+   * of numbers or `bigint`s. These are written as bare quoted literals with
+   * no cast, so the server resolves them from where they land, exactly as it
+   * does when they are bound. A `BindParam` with an OID is always cast to
+   * that type. `null` and `undefined` become `null`.
+   *
+   * ```ts
+   * sql`select ${'x'}, ${5}`.stringify(); // select 'x', '5'::int4
+   * ```
+   *
+   * @param options - How values are encoded as text (the same
+   * `DataMappingOptions` a query takes), plus `typeMap`, the types to
+   * encode with, which defaults to the global type map.
+   * @returns The statement text with every `$n` replaced by its literal.
+   * A placeholder with no value is left as it is.
+   * @throws TypeError When a value's data type has no text encoding. Use
+   * query(), which sends it as a parameter, instead.
    */
   stringify(options?: DataMappingOptions & { typeMap?: DataTypeMap }): string {
     const typeMap = options?.typeMap || GlobalTypeMap;
@@ -73,6 +102,11 @@ export class QueryRequest {
  *
  * Interpolated values are never written into the text, so this is not string
  * building with extra steps - there is no way for a value to be read as SQL.
+ *
+ * @param strings - The template's literal parts.
+ * @param values - The interpolated values. Each becomes a parameter, except
+ * a QueryRequest, which is spliced in as a fragment.
+ * @returns The statement and its parameters.
  */
 export function sql(
   strings: TemplateStringsArray,
@@ -111,6 +145,10 @@ export function sql(
  * ```ts
  * await connection.query(sql`select ${sql.ident(col)} from ${sql.ident(table)}`);
  * ```
+ *
+ * @param name - The table, column or schema name.
+ * @returns A fragment holding the quoted name and no parameters.
+ * @throws Error When `name` contains a NUL byte.
  */
 sql.ident = function ident(name: string): QueryRequest {
   return new QueryRequest(escapeIdentifier(name), []);
@@ -131,6 +169,13 @@ sql.ident = function ident(name: string): QueryRequest {
  * you did not intend to accept. The values are always parameters, so this
  * is not an SQL injection either way; it is the column list that needs
  * deciding by you rather than by the input.
+ *
+ * @param data - One row, or an array of rows.
+ * @param columns - The columns to write, in order. Defaults to the keys of
+ * the first row.
+ * @returns A fragment, `(cols) values (...),(...)`, with one parameter per
+ * cell.
+ * @throws TypeError When there are no rows, or no columns.
  */
 sql.values = function values(
   data: Record<string, any> | Record<string, any>[],
@@ -165,6 +210,12 @@ sql.values = function values(
  *
  * `columns` restricts what is written, for the same reason as in
  * sql.values().
+ *
+ * @param data - The new values, by column name.
+ * @param columns - The columns to write, in order. Defaults to the keys of
+ * `data`.
+ * @returns A fragment, `"col" = $1, ...`, with one parameter per column.
+ * @throws TypeError When there are no columns.
  */
 sql.set = function set(
   data: Record<string, any>,

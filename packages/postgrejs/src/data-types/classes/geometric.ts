@@ -19,11 +19,22 @@ function isNum(v: any): boolean {
   return typeof v === 'number';
 }
 
-/** A `point`: one position. */
+/**
+ * A `point`: one position.
+ *
+ * A plain object with exactly the keys `x` and `y`, both numbers, is
+ * also accepted as a `point` parameter.
+ */
 export class Point {
+  /** The x coordinate. */
   x: number;
+  /** The y coordinate. */
   y: number;
 
+  /**
+   * @param x - The x coordinate. Defaults to 0.
+   * @param y - The y coordinate. Defaults to 0.
+   */
   constructor(x: number = 0, y: number = 0) {
     this.x = x;
     this.y = y;
@@ -54,12 +65,29 @@ export class Point {
   }
 }
 
-/** A `circle`: a centre and a radius. */
+/**
+ * A `circle`: a centre and a radius.
+ *
+ * A plain object with exactly the keys `x`, `y` and `radius` (or `r`),
+ * all numbers, is also accepted as a `circle` parameter.
+ */
 export class Circle {
+  /** The x coordinate of the centre. */
   x: number;
+  /** The y coordinate of the centre. */
   y: number;
+  /**
+   * The radius. This is the real property, the one `Object.keys()` and
+   * `JSON.stringify()` report, and `pg`'s own spelling; `r` is a
+   * deprecated accessor onto it.
+   */
   radius: number;
 
+  /**
+   * @param x - The x coordinate of the centre. Defaults to 0.
+   * @param y - The y coordinate of the centre. Defaults to 0.
+   * @param radius - The radius. Defaults to 0.
+   */
   constructor(x: number = 0, y: number = 0, radius: number = 0) {
     this.x = x;
     this.y = y;
@@ -125,11 +153,21 @@ export class Circle {
  * them and an lseg parameter could not be expressed at all.
  */
 abstract class TwoPoints {
+  /** The x coordinate of the first corner (`Box`) or endpoint (`LineSegment`). */
   x1: number;
+  /** The y coordinate of the first corner or endpoint. */
   y1: number;
+  /** The x coordinate of the opposite corner, or of the other endpoint. */
   x2: number;
+  /** The y coordinate of the opposite corner, or of the other endpoint. */
   y2: number;
 
+  /**
+   * @param x1 - The x coordinate of the first corner or endpoint. Defaults to 0.
+   * @param y1 - The y coordinate of the first corner or endpoint. Defaults to 0.
+   * @param x2 - The x coordinate of the second corner or endpoint. Defaults to 0.
+   * @param y2 - The y coordinate of the second corner or endpoint. Defaults to 0.
+   */
   constructor(x1: number = 0, y1: number = 0, x2: number = 0, y2: number = 0) {
     this.x1 = x1;
     this.y1 = y1;
@@ -158,7 +196,17 @@ abstract class TwoPoints {
   }
 }
 
-/** A `box`: a rectangle given by two opposite corners. */
+/**
+ * A `box`: a rectangle given by two opposite corners.
+ *
+ * PostgreSQL normalizes the corners on the way in, upper-right first and
+ * lower-left second, so `box(point(0,0), point(1,1))` decodes as
+ * `x1: 1, y1: 1, x2: 0, y2: 0`. That reordering is the server's.
+ *
+ * A plain object with exactly the keys `x1`, `y1`, `x2` and `y2`, all
+ * numbers, is also accepted as a parameter, and always goes out as a
+ * `box`. An `lseg` parameter needs a `LineSegment`.
+ */
 export class Box extends TwoPoints {
   /** As PostgreSQL prints it, so it casts back through `::box`. */
   toString(): string {
@@ -166,7 +214,12 @@ export class Box extends TwoPoints {
   }
 }
 
-/** An `lseg`: the straight line between two points. */
+/**
+ * An `lseg`: the straight line between two points.
+ *
+ * Pass a `LineSegment` for an `lseg` parameter: a plain
+ * `{x1, y1, x2, y2}` object goes out as a `box`.
+ */
 export class LineSegment extends TwoPoints {
   /** As PostgreSQL prints it, so it casts back through `::lseg`. */
   toString(): string {
@@ -182,12 +235,23 @@ export class LineSegment extends TwoPoints {
  * that is what this carries. A pair of points would be a second, lossy
  * spelling of the same thing, since a line through them is not the
  * points.
+ *
+ * A plain object with exactly the keys `a`, `b` and `c`, all numbers, is
+ * also accepted as a `line` parameter.
  */
 export class Line {
+  /** The coefficient A. */
   a: number;
+  /** The coefficient B. */
   b: number;
+  /** The coefficient C. */
   c: number;
 
+  /**
+   * @param a - The coefficient A. Defaults to 0.
+   * @param b - The coefficient B. Defaults to 0.
+   * @param c - The coefficient C. Defaults to 0.
+   */
   constructor(a: number = 0, b: number = 0, c: number = 0) {
     this.a = a;
     this.b = b;
@@ -226,9 +290,13 @@ export class Line {
  * type a parameter is meant for.
  */
 abstract class PointList {
+  /** The points, in order. */
   points: Point[];
 
-  /** Plain `{x, y}` objects are accepted and kept as Points. */
+  /**
+   * @param points - The points, in order. Plain `{x, y}` objects are
+   *   accepted and converted to `Point`s. Defaults to an empty list.
+   */
   constructor(points: (Point | { x: number; y: number })[] = []) {
     this.points = points.map(p =>
       p instanceof Point ? p : new Point(p.x, p.y),
@@ -263,10 +331,20 @@ abstract class PointList {
  * without brackets, `path '1,2,3,4'`, comes back closed. The flag is
  * part of the value and not a formatting choice: the server stores it
  * and prints `[...]` for an open path against `(...)` for a closed one.
+ *
+ * A plain array of points is not accepted as a `path` parameter:
+ * `determine()` reads an array as an array parameter (`point[]`), so
+ * construct a `Path` explicitly.
  */
 export class Path extends PointList {
+  /** Whether the path is closed. An open path prints `[...]`, a closed one `(...)`. */
   isClosed: boolean;
 
+  /**
+   * @param points - The points, in order. Plain `{x, y}` objects are
+   *   accepted and converted to `Point`s. Defaults to an empty list.
+   * @param isClosed - Whether the path is closed. Defaults to true.
+   */
   constructor(
     points: (Point | { x: number; y: number })[] = [],
     isClosed: boolean = true,
@@ -282,7 +360,13 @@ export class Path extends PointList {
   }
 }
 
-/** A `polygon`: a closed series of points. */
+/**
+ * A `polygon`: a closed series of points.
+ *
+ * A plain array of points is not accepted as a `polygon` parameter:
+ * `determine()` reads an array as an array parameter (`point[]`), so
+ * construct a `Polygon` explicitly.
+ */
 export class Polygon extends PointList {
   /** As PostgreSQL prints it, so it casts back through `::polygon`. */
   toString(): string {

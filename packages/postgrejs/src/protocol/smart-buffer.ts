@@ -3,20 +3,23 @@ import * as os from 'os';
 
 /** How a `SmartBuffer` grows, how far, and when it gives the pages back. */
 export interface SmartBufferConfig {
-  /** Bytes added at a time when it has to grow. */
+  /**
+   * Bytes added at a time when it has to grow.
+   *
+   * @defaultValue 512
+   */
   pageSize?: number;
-  /** The most it may ever hold. */
+  /**
+   * The most it may ever hold, in bytes.
+   *
+   * @defaultValue half the machine's total memory, at most 2 GB (2 GB when
+   * the total cannot be read)
+   */
   maxLength?: number;
   /** Idle milliseconds before the grown capacity is released. */
   houseKeepMs?: number;
 }
 
-/**
- * Adds the PostgreSQL wire format's two string encodings on top of
- * flexy-buffer's `FlexyBuffer`: a NUL-terminated C string, and a
- * length-prefixed string where a `null`/`undefined` value is written as a
- * length of -1 with no bytes following.
- */
 /** The ceiling on `maxSizeFor`, and its answer when there is no machine to measure. */
 const HARD_MAX = 1024 * 1024 * 1024 * 2; // 2 GB
 
@@ -39,6 +42,12 @@ export function maxSizeFor(totalMemory: number): number {
     : HARD_MAX;
 }
 
+/**
+ * Adds the PostgreSQL wire format's two string encodings on top of
+ * flexy-buffer's `FlexyBuffer`: a NUL-terminated C string, and a
+ * length-prefixed string where a `null`/`undefined` value is written as a
+ * length of -1 with no bytes following.
+ */
 export class SmartBuffer extends FlexyBuffer {
   static DEFAULT_PAGE_SIZE = 512;
   static DEFAULT_MAX_SIZE = maxSizeFor(

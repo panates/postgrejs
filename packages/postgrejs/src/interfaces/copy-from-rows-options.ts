@@ -7,12 +7,18 @@ import type { DataMappingOptions } from './data-mapping-options.js';
  * to encode their values, and how to stop.
  */
 export interface CopyFromRowsOptions extends DataMappingOptions {
-  /** Type registry used to encode values; defaults to GlobalTypeMap. */
+  /**
+   * Type registry used to encode values.
+   *
+   * @defaultValue `GlobalTypeMap`
+   */
   typeMap?: DataTypeMap;
   /**
    * Destination columns, in the order the rows supply them. Omitted means
    * every column of the table, in table order - the same default
    * `COPY table FROM STDIN` has without a column list.
+   *
+   * @defaultValue every column of the table, in table order
    */
   columns?: string[];
   /**
@@ -27,9 +33,11 @@ export interface CopyFromRowsOptions extends DataMappingOptions {
    */
   columnTypes?: OID[];
   /**
-   * Bytes to accumulate before sending a CopyData message. Defaults to
-   * 128KB; anything from 64KB to 256KB measures much the same, while a
-   * message per row is roughly ten times slower.
+   * Bytes to accumulate before sending a CopyData message. Anything from
+   * 64KB to 256KB measures much the same, while a message per row is
+   * roughly ten times slower.
+   *
+   * @defaultValue 131072 (128KB)
    */
   chunkSize?: number;
   /**
@@ -46,6 +54,8 @@ export interface CopyFromRowsOptions extends DataMappingOptions {
    * None of them apply to NaN or Infinity in a float or numeric column -
    * PostgreSQL stores those as values distinct from NULL, so they encode
    * normally and are never "invalid".
+   *
+   * @defaultValue `'throw'`
    */
   onInvalidValue?: 'throw' | 'null' | 'skip';
 }
