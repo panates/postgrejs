@@ -365,13 +365,14 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
    * @param functionId - OID of the function to call
    * @param args - Each argument's own already-encoded wire bytes, or
    *   `null` for SQL NULL
-   * @param options - The format of the arguments and of the result.
+   * @param options - The format of the arguments and of the result, and a
+   *   signal to cancel the call with.
    * @returns The function's result, still in wire format.
    */
   callFunction(
     functionId: OID,
     args: Maybe<Nullable<Buffer>>[],
-    options?: FunctionCallOptions & { signal?: AbortSignal },
+    options?: FunctionCallOptions,
   ): Promise<FunctionCallResult> {
     return withAbortSignal(
       options?.signal,
