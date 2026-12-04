@@ -2,17 +2,35 @@ import type { BatchCommandResult } from '../interfaces/batch-result.js';
 import { Protocol } from './protocol.js';
 
 /**
- * An error the server reported, with every field it sent.
+ * An error reported by the server, with every field it sent.
  *
- * Built by the client from the server's `ErrorResponse`, never by you; it
- * is what `query()`, `execute()` and the other methods that run a
- * statement throw or reject with when the server refuses it.
+ * `query()`, `execute()` and the other methods that run a statement
+ * reject with a `DatabaseError` when the server refuses the statement.
+ * The client builds it; you do not construct one yourself. A connection
+ * that drops unexpectedly rejects with `ConnectionLostError` instead.
  *
- * `code` is the five-character SQLSTATE and is the thing to branch on -
- * `23505` for a unique violation, `40P01` for a deadlock - since the
- * message is localized and may be reworded between releases. Every other
- * field is optional, because the server sends only the ones that apply
- * to the error; an absent one is undefined.
+ * Things to know:
+ *
+ * - Branch on `code`, the five-character SQLSTATE: `23505` for a unique
+ *   violation, `40P01` for a deadlock. The message is localized and may
+ *   change between releases.
+ * - The server sends only the fields that apply, so any other field may
+ *   be undefined.
+ * - Match patterns against `serverMessage`, not `message`, which may have
+ *   the position and the offending line added.
+ *
+ * @example
+ * ```ts
+ * try {
+ *   await connection.query('insert into users(email) values ($1)', {
+ *     params: [email],
+ *   });
+ * } catch (e) {
+ *   if (e instanceof DatabaseError && e.code === '23505') {
+ *     console.log(`duplicate key: ${e.constraint}`);
+ *   } else throw e;
+ * }
+ * ```
  */
 export class DatabaseError extends Error {
   /**
@@ -88,6 +106,12 @@ export class DatabaseError extends Error {
   /** The text of the line `position` falls on. Computed like `lineNr`. */
   line?: string;
 
+  /**
+   * Creates the error from the server's `ErrorResponse` message. The
+   * client calls this; you do not.
+   *
+   * @param msg - The decoded `ErrorResponse` fields.
+   */
   constructor(msg: Protocol.ErrorResponseMessage) {
     super(msg.message);
     Object.assign(this, {

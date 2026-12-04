@@ -31,7 +31,7 @@ const HARD_MAX = 1024 * 1024 * 1024 * 2; // 2 GB
  * The most a buffer may ever hold, given how much memory the machine has.
  *
  * @param totalMemory - Bytes of memory, or 0 when that cannot be known.
- * @returns Half of it, capped - or the cap alone when it is unknown.
+ * @returns Half of it, at most 2 GB, or 2 GB when it is unknown.
  */
 /* `os.totalmem()` answers 0 where there is no machine to ask about:
    measured under Cloudflare's workerd, where `node:os` resolves and
@@ -47,10 +47,22 @@ export function maxSizeFor(totalMemory: number): number {
 }
 
 /**
- * Adds the PostgreSQL wire format's two string encodings on top of
- * flexy-buffer's `FlexyBuffer`: a NUL-terminated C string, and a
- * length-prefixed string where a `null`/`undefined` value is written as a
- * length of -1 with no bytes following.
+ * A growable write buffer for the PostgreSQL wire format.
+ *
+ * It is flexy-buffer's `FlexyBuffer` plus the two string encodings the
+ * protocol uses. You meet it as the `buf` argument of a custom
+ * `DataType`'s `encodeBinary()`: write the value's bytes into it. The
+ * client writes the length in front of them.
+ *
+ * @example
+ * ```ts
+ * const MyInt4Type: DataType = {
+ *   ...GlobalTypeMap.get(DataTypeOIDs.int4),
+ *   encodeBinary(buf: SmartBuffer, v: number) {
+ *     buf.writeInt32BE(v);
+ *   },
+ * };
+ * ```
  */
 export class SmartBuffer extends FlexyBuffer {
   static DEFAULT_PAGE_SIZE = 512;
@@ -58,6 +70,12 @@ export class SmartBuffer extends FlexyBuffer {
     typeof os.totalmem === 'function' ? os.totalmem() : 0,
   );
 
+  /**
+   * Creates an empty buffer.
+   *
+   * @param cfg - How it grows and when it gives memory back. Each field
+   *   falls back to its default when omitted.
+   */
   constructor(cfg?: SmartBufferConfig) {
     super({
       pageSize: cfg?.pageSize || SmartBuffer.DEFAULT_PAGE_SIZE,
@@ -66,11 +84,39 @@ export class SmartBuffer extends FlexyBuffer {
     });
   }
 
+  /**
+   * Writes a string followed by a NUL byte.
+   *
+   * @example
+   * ```ts
+   * buf.writeCString('abc'); // 4
+   * ```
+   *
+   * @param str - The text to write.
+   * @param encoding - The text encoding. Defaults to UTF-8.
+   * @returns The number of bytes written, the NUL included.
+   */
   writeCString(str: string, encoding?: BufferEncoding): number {
     const written = this.writeString(str, encoding);
     return written + this.writeUInt8(0);
   }
 
+  /**
+   * Writes a string prefixed with its byte length as a 32-bit integer.
+   *
+   * A `null` or `undefined` string is written as a length of -1 with no
+   * bytes after it, which is how the protocol marks a NULL.
+   *
+   * @example
+   * ```ts
+   * buf.writeLString('abc'); // 7
+   * buf.writeLString(undefined); // 4
+   * ```
+   *
+   * @param str - The text to write, or nothing for NULL.
+   * @param encoding - The text encoding. Defaults to UTF-8.
+   * @returns The number of bytes written, the length prefix included.
+   */
   writeLString(str?: string, encoding?: BufferEncoding): number {
     if (str == null) return this.writeInt32BE(-1);
     const len = Buffer.byteLength(str, encoding);

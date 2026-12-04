@@ -96,17 +96,27 @@ import type { OID } from './types.js';
 import { arrayLeaf } from './util/array-leaf.js';
 
 /**
- * Which `DataType` answers for which OID.
+ * A registry of `DataType`s by OID: it decides how each column is decoded
+ * and how each parameter is encoded.
  *
- * `GlobalTypeMap` is the one every connection uses unless it was given
- * its own, and it already holds every type this client knows. A caller
- * registers into it to add a type - a PostGIS geometry, a composite of
- * their own - or copies it and registers into the copy to change one
- * type for one connection without touching anyone else's.
+ * Every connection uses `GlobalTypeMap` unless it is given its own. Use a
+ * map of your own to add a type this client does not know (a PostGIS
+ * geometry, a composite type) or to change how one type is read for some
+ * connections only.
  *
+ * Things to know:
+ *
+ * - `new DataTypeMap(GlobalTypeMap)` copies the global map. Registering
+ *   on the copy does not change the original.
+ * - `new DataTypeMap()` is empty: values of every type then come back as
+ *   raw `Buffer`s.
+ * - Pass the map as the `typeMap` option of a connection, or of a single
+ *   query.
+ *
+ * @example
  * ```ts
  * const typeMap = new DataTypeMap(GlobalTypeMap);
- * typeMap.register(MyGeometryType);
+ * typeMap.register([MyGeometryType, MyGeometryArrayType]);
  * const connection = new Connection({ ...config, typeMap });
  * ```
  */
@@ -117,9 +127,16 @@ export class DataTypeMap {
   private _items: DataType[] = [];
 
   /**
-   * Creates an empty map, or a copy of another one, so a connection can
-   * start from GlobalTypeMap and override a type or two without touching
-   * the global one.
+   * Creates an empty map, or a copy of another one.
+   *
+   * Copy `GlobalTypeMap` to override a type or two without touching the
+   * global map.
+   *
+   * @example
+   * ```ts
+   * const typeMap = new DataTypeMap(GlobalTypeMap);
+   * typeMap.get(DataTypeOIDs.int4).name; // 'int4'
+   * ```
    *
    * @param other - An existing map to copy the registered types from.
    *   Registering on the copy later does not change `other`.
@@ -143,21 +160,46 @@ export class DataTypeMap {
   }
 
   /**
-   * The type registered for an OID.
+   * Returns the type registered for an OID.
+   *
+   * @example
+   * ```ts
+   * GlobalTypeMap.get(DataTypeOIDs.text).name; // 'text'
+   * GlobalTypeMap.get(123456789); // undefined
+   * ```
    *
    * @param oid - The type to look up.
-   * @returns Its `DataType`, or `undefined` when nothing is registered -
-   * in which case values of that type come back as raw `Buffer`s.
+   * @returns Its `DataType`, or `undefined` when nothing is registered.
+   *   Values of an unregistered type come back as raw `Buffer`s.
    */
   get(oid: OID): DataType {
     return this._itemsByOID[oid];
   }
 
   /**
-   * Registers a type, or replaces the one already holding its OID.
+   * Registers a type, or replaces the one already registered for its OID.
    *
-   * The array counterpart is its own registration: register both to have
-   * both read and written.
+   * Things to know:
+   *
+   * - The array type is a separate entry. Register both to read and
+   *   write both.
+   * - `determine()` asks the most recently registered types first.
+   * - Registering on `GlobalTypeMap` changes every connection in the
+   *   process that has no map of its own.
+   *
+   * @example
+   * ```ts
+   * const { rows } = await connection.query(
+   *   "select oid from pg_type where typname = 'citext'",
+   * );
+   * const typeMap = new DataTypeMap(GlobalTypeMap);
+   * typeMap.register({
+   *   ...GlobalTypeMap.get(DataTypeOIDs.text),
+   *   name: 'citext',
+   *   oid: rows?.[0][0],
+   *   inferrable: false,
+   * });
+   * ```
    *
    * @param dataTypes - The type, or several at once.
    */
@@ -203,29 +245,40 @@ export class DataTypeMap {
   }
 
   /**
-   * Guesses the PostgreSQL type OID for a JavaScript value, by asking each
-   * registered type's `isType()` in turn, most recently registered first,
-   * until one claims it.
+   * Guesses the PostgreSQL type OID for a JavaScript value.
    *
-   * A value that carries its own OID, such as a `Range` decoded from a
-   * query, answers that OID without the search. An array is typed from
-   * its first element that is not null or undefined, looking inside nested
-   * arrays, and is matched only against array types. Types registered
-   * with `inferrable: false` are never picked.
+   * It asks each registered type's `isType()` in turn, most recently
+   * registered first, until one claims the value. To fix the type of a
+   * single parameter instead, wrap it in `new BindParam(oid, value)`.
    *
-   * Query parameters do not go through this when they are a string, a
-   * `Date`, or an array of numbers, bigints, strings or `Date`s: those
-   * are sent with no declared type, for the server to resolve from where
-   * they appear. A number with a fractional part is declared `numeric`
-   * rather than the `float8` this answers. Called directly, it still answers for them -
-   * `GlobalTypeMap.determine([1, 2])` is `DataTypeOIDs._int4`.
+   * Things to know:
+   *
+   * - A value that carries its own OID, such as a `Range` decoded from a
+   *   query, answers that OID.
+   * - An array is typed from its first element that is not null or
+   *   undefined, looking inside nested arrays, and matches only array
+   *   types.
+   * - Types registered with `inferrable: false` are never picked.
+   * - Query parameters skip this when they are a string, a `Date`, or an
+   *   array of numbers, bigints, strings or `Date`s. Those go out with no
+   *   declared type, and the server resolves it.
+   * - A query parameter that is a number with a fractional part goes out
+   *   as `numeric`, not the `float8` this method answers.
+   *
+   * @example
+   * ```ts
+   * GlobalTypeMap.determine(42); // DataTypeOIDs.int4
+   * GlobalTypeMap.determine(1.5); // DataTypeOIDs.float8
+   * GlobalTypeMap.determine([null, true]); // DataTypeOIDs._bool
+   * GlobalTypeMap.determine(null); // DataTypeOIDs.unknown
+   * ```
    *
    * @param value - The value to find a type for.
    * @returns The type's OID, or `DataTypeOIDs.unknown` when `value` is
    *   null or undefined or no registered type claims it.
-   * @throws TypeError - When `value` is an instance of a class that cannot
-   *   be typed by shape, such as a `Range` built without an OID, and the
-   *   value carries no OID.
+   * @throws TypeError - When `value` is an instance of a class whose type
+   *   cannot be told from its shape and carries no OID, such as a `Range`
+   *   built without one.
    */
   determine(value: any): OID {
     if (value == null) return DataTypeOIDs.unknown;
@@ -271,13 +324,19 @@ export class DataTypeMap {
 }
 
 /**
- * The map every connection reads unless it was given one of its own -
- * already holding every type this client knows.
+ * The type map every connection uses unless it is given its own. It holds
+ * every type this client knows.
  *
- * Registering here changes what every connection in the process does,
- * which is what makes it the place for a type the whole application
- * shares, and the wrong place for one connection's exception.
+ * Register a type here when the whole application shares it. For a type
+ * that only some connections should use, copy this map with
+ * `new DataTypeMap(GlobalTypeMap)` and register on the copy.
+ *
+ * @example
+ * ```ts
+ * GlobalTypeMap.register([MyGeometryType, MyGeometryArrayType]);
+ * ```
  */
+/* Registering here changes what every connection in the process does. */
 export const GlobalTypeMap = new DataTypeMap();
 
 GlobalTypeMap.register([OidType, ArrayOidType]);

@@ -89,29 +89,48 @@ export interface LogicalReplicationOptions extends ConnectionConfiguration {
 }
 
 /**
- * Streams row-level changes out of PostgreSQL as they are committed.
+ * Streams row changes (insert, update, delete, truncate) out of PostgreSQL
+ * as they are committed.
  *
- * It owns its own connection rather than borrowing one: a connection that
- * has run START_REPLICATION is in a streaming mode it never leaves, so none
- * of Connection's own API would work on it afterwards.
+ * Use it to react to changes in the database, such as keeping a search
+ * index or a cache in sync. It reads a publication through PostgreSQL's
+ * logical replication. For simple signals sent from your own SQL,
+ * `LISTEN`/`NOTIFY` through `Connection.listen()` is lighter.
  *
+ * Things to know:
+ *
+ * - It opens its own connection. You do not pass it one.
+ * - The publication must already exist on the server.
+ * - The loop body controls the pace: nothing more is read while it runs,
+ *   so a slow consumer slows the stream instead of filling memory.
+ * - Each change is confirmed to the server when the next one is pulled.
+ *   If the consumer crashes, that change comes again on the next run
+ *   instead of being lost. You do not have to confirm anything yourself.
+ * - Leaving the loop, by `break`, by throwing, or by `close()`, ends the
+ *   subscription.
+ *
+ * @example
  * ```ts
- * const sub = new LogicalReplication({ ...config, publication: 'my_pub' });
+ * import { LogicalReplication } from 'postgrejs';
+ *
+ * const sub = new LogicalReplication({
+ *   host: 'localhost',
+ *   database: 'mydb',
+ *   publication: 'my_pub',
+ *   tables: ['public.users'],
+ * });
  * for await (const change of sub) {
  *   if (change.command === 'insert') await index.add(change.row);
+ *   if (change.command === 'delete') await index.remove(change.oldRow);
  * }
  * ```
- *
- * The loop is the backpressure: nothing is read from the socket while the
- * body is running, so a slow consumer slows the stream instead of filling
- * memory. Leaving the loop - by `break`, by throwing, or by closing the
- * subscription - ends it cleanly.
- *
- * Each change is confirmed to the server when the *next* one is pulled, not
- * when it is handed over. A consumer that crashes half way through therefore
- * sees that change again on the next run rather than losing it, and no
- * caller has to remember to acknowledge anything.
  */
+/* It owns its own connection rather than borrowing one: a connection that
+   has run START_REPLICATION is in a streaming mode it never leaves, so none
+   of Connection's own API would work on it afterwards.
+
+   Backpressure: nothing is read from the socket while the loop body is
+   running. */
 export class LogicalReplication extends SafeEventEmitter {
   /** What this subscription was built with. */
   readonly options: LogicalReplicationOptions;
@@ -131,6 +150,9 @@ export class LogicalReplication extends SafeEventEmitter {
   protected _streamDone?: Promise<any>;
 
   /**
+   * Creates the subscription. Nothing connects until `start()` or the
+   * first iteration.
+   *
    * @param options - The publication to follow, the slot to follow it in,
    * and how to reach the server.
    * @throws TypeError When no publication is named.
@@ -159,8 +181,20 @@ export class LogicalReplication extends SafeEventEmitter {
   }
 
   /**
-   * Opens the connection, creates the slot if needed and starts streaming.
-   * Iterating calls this on its own, so it is only needed to start early.
+   * Opens the connection, creates the slot if needed, and starts
+   * streaming.
+   *
+   * You rarely need it: a `for await` loop over the subscription calls it
+   * on its own. Call it to start streaming before the loop begins, or to
+   * learn early that the connection or slot fails. Calling it again does
+   * nothing.
+   *
+   * @example
+   * ```ts
+   * const sub = new LogicalReplication({ ...config, publication: 'my_pub' });
+   * await sub.start(); // fails here if the slot cannot be created
+   * for await (const change of sub) handle(change);
+   * ```
    */
   async start(): Promise<void> {
     if (this._intlCon) return;
@@ -203,9 +237,11 @@ export class LogicalReplication extends SafeEventEmitter {
   }
 
   /**
-   * Ends the subscription and closes its connection. A temporary slot that
-   * `start()` created is dropped; a permanent slot is kept, so a later
-   * subscription can resume from where this one confirmed.
+   * Ends the subscription and closes its connection.
+   *
+   * A temporary slot that `start()` created is dropped. A permanent slot
+   * is kept, so a later subscription can resume from where this one
+   * confirmed. A `for await` loop calls this when it ends.
    */
   async close(): Promise<void> {
     const wasStreaming = !this._finished;
@@ -241,8 +277,19 @@ export class LogicalReplication extends SafeEventEmitter {
   }
 
   /**
-   * Confirms everything up to the last change handed out. Called for you
-   * when the next change is pulled; use it directly only to confirm sooner.
+   * Confirms to the server every change up to the last one handed out.
+   *
+   * You rarely need it: each change is confirmed when the next one is
+   * pulled. Call it to confirm the current change sooner, such as before
+   * a long pause in the loop.
+   *
+   * @example
+   * ```ts
+   * for await (const change of sub) {
+   *   await save(change);
+   *   await sub.ack(); // confirmed now, not when the next change arrives
+   * }
+   * ```
    */
   async ack(): Promise<void> {
     this._confirmedLsn = this._pendingLsn;
@@ -250,9 +297,10 @@ export class LogicalReplication extends SafeEventEmitter {
   }
 
   /**
-   * Yields each `Change` as it arrives. Calls `start()` first if the
-   * subscription has not been started, and `close()` when the loop ends
-   * for any reason.
+   * Yields each `Change` as it arrives.
+   *
+   * Calls `start()` first if the subscription has not been started, and
+   * `close()` when the loop ends for any reason.
    *
    * @throws DatabaseError When the server ends the stream with an error.
    * @throws Error When the connection fails; the subscription is closed

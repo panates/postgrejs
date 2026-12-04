@@ -40,7 +40,18 @@ const DATE_MINUS_INFINITY = -0x80000000;
 const MICROS_PER_DAY = 86400000000n;
 const MAX_SAFE_MICROS = BigInt(Number.MAX_SAFE_INTEGER);
 
-/** The five types a caller may ask for by OID. */
+/**
+ * The OIDs that can be decoded as `Temporal` values: `date`, `time`,
+ * `timestamp`, `timestamptz` and `interval`.
+ *
+ * These are the only OIDs the `temporalTypes` option and
+ * `temporalTypeMap()` accept in their array form.
+ *
+ * @example
+ * ```ts
+ * TemporalCapableOIDs.includes(DataTypeOIDs.timetz); // false
+ * ```
+ */
 export const TemporalCapableOIDs: readonly OID[] = Object.freeze([
   DataTypeOIDs.date,
   DataTypeOIDs.time,
@@ -553,7 +564,36 @@ const FAMILIES: Record<number, FamilySpec> = {
   },
 };
 
-/** Every registration one selected OID stands for. */
+/**
+ * Returns the `Temporal` decoders for one date/time type, ready to
+ * register on a `DataTypeMap`.
+ *
+ * Most callers want the `temporalTypes` option, or `temporalTypeMap()`,
+ * which call this for them.
+ *
+ * Things to know:
+ *
+ * - The list holds the type and its array type.
+ * - For `date`, `timestamp` and `timestamptz` it also holds the range
+ *   type, the multirange type and their array types.
+ * - `oid` must be one of `TemporalCapableOIDs`.
+ *
+ * @example
+ * ```ts
+ * const typeMap = new DataTypeMap(GlobalTypeMap);
+ * typeMap.register(temporalTypesFor(DataTypeOIDs.date, Temporal));
+ * ```
+ *
+ * @param oid - The type to build decoders for.
+ * @param T - The `Temporal` namespace to build the values with.
+ * @returns The `DataType` entries for the type and its related types.
+ */
+/* The array and range types do not follow their element through the type
+   map: an array type is a copy of the scalar's own decoders, and a range
+   type holds the element type it was built with. So each has to be
+   registered too, or a `timestamptz` column would answer with a
+   ZonedDateTime while `timestamptz[]` and `tstzrange` in the same row
+   still answered with Dates. */
 export function temporalTypesFor(oid: OID, T: TemporalApi): DataType[] {
   const spec = FAMILIES[oid];
   const scalar = spec.build(T);
@@ -614,15 +654,48 @@ function normalizeSelection(selection: boolean | OID[]): OID[] {
 const _derived = new WeakMap<DataTypeMap, Map<string, DataTypeMap>>();
 
 /**
- * A type map that decodes the selected date/time types into `Temporal`
- * values, built on top of `base` - which keeps whatever else the caller
- * registered there.
+ * Returns a type map that decodes the selected date/time types as
+ * `Temporal` values instead of `Date` and `Interval`.
  *
- * The same selection on the same base always gives back the same map.
- * That is not only to save the copy: a prepared statement is reused only
- * while the map it was parsed with is the same object, so handing out a
- * fresh map per statement would quietly empty the statement cache.
+ * The `temporalTypes` option calls this for you, so most code never
+ * needs it. Use it to build a `typeMap` yourself, for example on top of
+ * a map with your own types in it.
+ *
+ * Things to know:
+ *
+ * - `date` becomes `PlainDate`, `time` `PlainTime`, `timestamp`
+ *   `PlainDateTime`, `timestamptz` `ZonedDateTime` and `interval`
+ *   `Duration`. Their arrays and ranges follow.
+ * - It needs `globalThis.Temporal`, such as from `temporal-polyfill`,
+ *   loaded before the call. Without it the call throws.
+ * - The other types in `base` are kept, and `base` itself is not changed.
+ * - The same selection on the same `base` always returns the same map.
+ * - With `false` or an empty array it returns `base` itself.
+ *
+ * @example
+ * ```ts
+ * import 'temporal-polyfill/global';
+ *
+ * const typeMap = temporalTypeMap([DataTypeOIDs.timestamptz]);
+ * const { rows } = await connection.query('select now() as t', {
+ *   typeMap,
+ *   objectRows: true,
+ * });
+ * rows?.[0].t; // a Temporal.ZonedDateTime
+ * ```
+ *
+ * @param selection - `true` for all five types in `TemporalCapableOIDs`,
+ *   or an array of the OIDs to decode as `Temporal`.
+ * @param base - The map to build on. Defaults to `GlobalTypeMap`.
+ * @returns The derived type map.
+ * @throws TypeError When `selection` is neither a boolean nor an array,
+ *   or names an OID outside `TemporalCapableOIDs`.
+ * @throws Error When `Temporal` is not available in the runtime.
  */
+/* The same selection on the same base always gives back the same map.
+   That is not only to save the copy: a prepared statement is reused only
+   while the map it was parsed with is the same object, so handing out a
+   fresh map per statement would quietly empty the statement cache. */
 export function temporalTypeMap(
   selection: boolean | OID[] = true,
   base: DataTypeMap = GlobalTypeMap,

@@ -21,33 +21,41 @@ import type { Portal, PortalExecuteResult } from './portal.js';
 import type { PreparedStatement } from './prepared-statement.js';
 
 /**
- * A result read a batch at a time instead of all at once.
+ * Reads a query result a batch of rows at a time, instead of all at once.
  *
- * Returned by `Connection.query()`/`PreparedStatement.execute()` when
- * `cursor: true` is passed, and backed by a server-side portal: rows are
- * fetched `fetchCount` at a time (100 by default) as they are asked for,
- * so a result larger than memory can be read through without ever
- * holding it.
+ * Use a cursor for a result too large to hold in memory. Pass
+ * `cursor: true` to `query()` or `PreparedStatement.execute()`, and read
+ * the rows from `result.cursor`. For results that fit in memory, a plain
+ * `query()` is simpler.
  *
- * The cursor closes itself when the rows run out, and `for await`
- * closes it however the loop ends. Anything else - breaking out of a
- * manual `next()` loop, an error in the middle - wants `close()`, or
- * `await using`, which calls it.
+ * Things to know:
  *
+ * - Rows are fetched `fetchCount` at a time (100 by default), only when
+ *   they are asked for.
+ * - The cursor closes itself when the rows run out. A `for await` loop
+ *   closes it however the loop ends.
+ * - Otherwise, such as when you leave a `next()` loop early, call
+ *   `close()` or declare the cursor with `await using`.
+ * - Do not run other statements on the same connection while the cursor
+ *   is open, unless it was opened inside an explicit transaction. They
+ *   end the cursor.
+ * - It emits `fetch` with each batch and `close` once. See
+ *   `CursorEvents`.
+ *
+ * @example
  * ```ts
  * const result = await connection.query('select * from big_table', {
  *   cursor: true,
  *   fetchCount: 500,
  * });
  * for await (const row of result.cursor!) {
- *   // one row at a time; 500 arrive per round trip
+ *   handle(row); // one row at a time, 500 per round trip
  * }
  * ```
- *
- * Emits `fetch` with each batch as it arrives, and `close` once; see
- * `CursorEvents`.
  */
-/* The portal lives inside the implicit transaction the statement opened,
+/* Backed by a server-side portal.
+
+   The portal lives inside the implicit transaction the statement opened,
    so any other statement on the same connection ends it - see
    _fetchRows() for what that looks like when it happens, and why the
    error says more than the server's own does. */
@@ -94,10 +102,10 @@ export class Cursor
   }
 
   /**
-   * The shape of the rows this cursor hands back - `'array'`,
-   * `'object'`, or `'custom'` when a `RowDecoder` of the caller's own is
-   * producing them. Follows the `rowDecoder` and `objectRows` options of
-   * the query that opened the cursor.
+   * The shape of the rows this cursor returns: `'array'`, `'object'`, or
+   * `'custom'` when a `RowDecoder` of the caller's own produces them.
+   * Follows the `rowDecoder` and `objectRows` options of the query that
+   * opened the cursor.
    */
   get rowType(): 'array' | 'object' | 'custom' {
     return resolveRowType(this._queryOptions);
@@ -112,10 +120,28 @@ export class Cursor
   }
 
   /**
-   * The next row, or `undefined` once there are none left.
+   * Returns the next row, or `undefined` once there are none left.
    *
-   * Fetches a batch from the server when the current one is used up, and
-   * closes the cursor when the server answers with nothing.
+   * Use it to read rows one by one by hand. A `for await` loop over the
+   * cursor does the same and closes the cursor for you.
+   *
+   * Things to know:
+   *
+   * - It fetches the next batch from the server when the current one is
+   *   used up.
+   * - It closes the cursor when the rows run out.
+   *
+   * @example
+   * ```ts
+   * const { cursor } = await connection.query('select id from jobs', {
+   *   cursor: true,
+   * });
+   * let row;
+   * while ((row = await cursor!.next()) !== undefined) {
+   *   if (!(await handle(row))) break;
+   * }
+   * await cursor!.close(); // needed after break
+   * ```
    *
    * @returns The next row, or `undefined` at the end.
    */
@@ -128,11 +154,28 @@ export class Cursor
   }
 
   /**
-   * Up to `nRows` rows, fetching as many batches as it takes.
+   * Returns up to `nRows` rows, fetching as many batches as it takes.
    *
-   * Shorter than asked for only at the end of the result, and empty once
-   * the cursor is closed - which is how the end is told apart from a
-   * batch boundary.
+   * Use it to process rows in chunks of your own size, such as for bulk
+   * inserts elsewhere.
+   *
+   * Things to know:
+   *
+   * - It returns fewer rows than asked only at the end of the result.
+   * - It returns an empty array once the cursor is closed. That is how to
+   *   tell the end of the result.
+   *
+   * @example
+   * ```ts
+   * const { cursor } = await connection.query('select * from events', {
+   *   cursor: true,
+   * });
+   * let rows = await cursor!.fetch(1000);
+   * while (rows.length) {
+   *   await archive(rows);
+   *   rows = await cursor!.fetch(1000);
+   * }
+   * ```
    *
    * @param nRows - How many rows to read at most.
    * @returns The rows read, in order.
@@ -150,10 +193,10 @@ export class Cursor
   }
 
   /**
-   * Closes the cursor and releases the portal behind it.
+   * Closes the cursor and frees what it holds on the server.
    *
-   * Idempotent, and called automatically when the rows run out or a
-   * `for await` loop ends. Emits `close`.
+   * Called for you when the rows run out or a `for await` loop ends.
+   * Calling it again does nothing. Emits `close`.
    */
   async close(): Promise<void> {
     if (this._closed) return;
@@ -269,8 +312,8 @@ export class Cursor
 
   /**
    * Iterates the remaining rows, a batch at a time, and closes the cursor
-   * when the loop ends - whether it ran out of rows, broke early, or the
-   * body threw.
+   * when the loop ends: when the rows run out, on `break`, or when the
+   * loop body throws.
    *
    * @returns An iterator over the rows left to read.
    */

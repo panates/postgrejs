@@ -5,13 +5,39 @@ import { parseObjectRow, parseRow } from './parse-row.js';
 
 /**
  * Base class for a custom row decoder, which turns each row's raw data
- * into the shape you want. Pass an instance as the `rowDecoder` option;
- * the strings `'array'` and `'object'` select the built-in
- * `ArrayRowDecoder` and `ObjectRowDecoder`.
+ * into the shape you want.
  *
- * The `data` buffer passed to `decode()` is never reused, so a decoder
- * may keep it to decode columns lazily. Keeping it holds up to 64KB of
- * the socket's read buffer in memory.
+ * Extend it when neither arrays nor plain objects suit you, for example
+ * to build class instances or decode columns lazily. Pass an instance as
+ * the `rowDecoder` option. For the built-in shapes, pass `'array'` or
+ * `'object'` instead.
+ *
+ * Things to know:
+ *
+ * - Implement `decode()`. `decodeAt()` is an optional faster form.
+ * - The `data` buffer passed to `decode()` is never reused, so a decoder
+ *   may keep it to decode columns later.
+ * - Keeping it holds up to 64KB of the socket's read buffer in memory.
+ * - Results from a custom decoder report `rowType` as `'custom'`, unless
+ *   the subclass overrides `rowType`.
+ *
+ * @example
+ * ```ts
+ * const objects = new ObjectRowDecoder();
+ *
+ * class MapRowDecoder extends RowDecoder {
+ *   decode(parsers, data, columnCount, options, fields) {
+ *     const row = objects.decode(parsers, data, columnCount, options, fields);
+ *     return new Map(Object.entries(row));
+ *   }
+ * }
+ *
+ * const result = await connection.query('select id, name from users', {
+ *   rowDecoder: new MapRowDecoder(),
+ * });
+ * result.rows?.[0].get('name');
+ * result.rowType; // 'custom'
+ * ```
  */
 /* data is a zero-copy view into the socket's read buffer, and
    columnCount/parsers are exactly what parseRow/parseObjectRow take.
@@ -30,7 +56,7 @@ export abstract class RowDecoder {
   readonly rowType: 'array' | 'object' | 'custom' = 'custom';
 
   /**
-   * Decodes one row.
+   * Decodes one row. Every subclass implements this.
    *
    * @param parsers - One decode function per column, in column order.
    * @param data - The row's values, as a zero-copy view of their own (see
@@ -77,10 +103,10 @@ export abstract class RowDecoder {
 }
 
 /**
- * A row's bytes as a `Buffer` of their own.
+ * Returns a row's bytes as a `Buffer` of their own.
  *
- * For the paths that set a row aside and read it later, and for a
- * caller's decoder that only implements `decode()`.
+ * The driver uses it for rows it sets aside and reads later, and for a
+ * decoder that only implements `decode()`.
  *
  * @param msg - The row as it arrived.
  * @returns A view of just its values.
@@ -96,8 +122,16 @@ export function dataRowBytes(msg: {
 /**
  * Reads each row into an array of values, in column order.
  *
- * The default: used when neither `rowDecoder` nor `objectRows` is set,
- * and by `rowDecoder: 'array'`.
+ * This is the default. It is used when neither `rowDecoder` nor
+ * `objectRows` is set, and by `rowDecoder: 'array'`.
+ *
+ * @example
+ * ```ts
+ * const result = await connection.query('select 1, 2', {
+ *   rowDecoder: 'array',
+ * });
+ * result.rows?.[0]; // [1, 2]
+ * ```
  */
 export class ArrayRowDecoder extends RowDecoder {
   override readonly rowType: RowDecoder['rowType'] = 'array';
@@ -127,6 +161,14 @@ export class ArrayRowDecoder extends RowDecoder {
  * Reads each row into an object keyed by column name.
  *
  * Used by `rowDecoder: 'object'` and by the deprecated `objectRows: true`.
+ *
+ * @example
+ * ```ts
+ * const result = await connection.query('select 1 as a, 2 as b', {
+ *   rowDecoder: 'object',
+ * });
+ * result.rows?.[0]; // { a: 1, b: 2 }
+ * ```
  */
 export class ObjectRowDecoder extends RowDecoder {
   override readonly rowType: RowDecoder['rowType'] = 'object';
@@ -172,12 +214,23 @@ interface RowDecoderOptions {
 }
 
 /**
- * Collapses the `rowDecoder`/`objectRows` query options into one RowDecoder
- * instance - the single place this union gets resolved, so every call site
- * (queryOnce/executeReused/the simple-query path/Cursor) applies the same
- * precedence: an explicit `rowDecoder` wins over the deprecated `objectRows`
- * boolean.
+ * Returns the `RowDecoder` that the `rowDecoder` and `objectRows` options
+ * select.
+ *
+ * An explicit `rowDecoder` wins over the deprecated `objectRows`. With
+ * neither set, it returns the shared array decoder.
+ *
+ * @example
+ * ```ts
+ * resolveRowDecoder({ rowDecoder: 'object' }) === DEFAULT_OBJECT_ROW_DECODER; // true
+ * ```
+ *
+ * @param options - The query options that carry the two settings.
+ * @returns The decoder to use.
  */
+/* The single place this union gets resolved, so every call site
+   (queryOnce/executeReused/the simple-query path/Cursor) applies the same
+   precedence. */
 export function resolveRowDecoder(options: RowDecoderOptions): RowDecoder {
   const { rowDecoder } = options;
   if (rowDecoder instanceof RowDecoder) return rowDecoder;
@@ -189,15 +242,19 @@ export function resolveRowDecoder(options: RowDecoderOptions): RowDecoder {
 }
 
 /**
- * The `rowType` string surfaced on `QueryResult`/`Cursor.rowType`.
+ * Returns the `rowType` that `QueryResult` and `Cursor` report for the
+ * given options: the selected decoder's own `rowType`.
  *
- * Asked of the decoder rather than worked out from its class: an
- * `instanceof` test answers `'array'` for anything derived from
- * `ArrayRowDecoder`, including a subclass that overrode `decode()` to
- * return something else entirely - which is the only reason to subclass
- * it. The built-ins declare their own shape, so the answers are
- * unchanged, and a subclass that changes the shape can now say so.
+ * @param options - The query options that carry `rowDecoder` and
+ *   `objectRows`.
+ * @returns `'array'`, `'object'` or `'custom'`.
  */
+/* Asked of the decoder rather than worked out from its class: an
+   `instanceof` test answers 'array' for anything derived from
+   ArrayRowDecoder, including a subclass that overrode decode() to return
+   something else entirely - which is the only reason to subclass it. The
+   built-ins declare their own shape, so the answers are unchanged, and a
+   subclass that changes the shape can now say so. */
 export function resolveRowType(
   options: RowDecoderOptions,
 ): 'array' | 'object' | 'custom' {

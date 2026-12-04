@@ -17,13 +17,14 @@ export const DEFAULT_COPY_CHUNK_SIZE = 128 * 1024;
 /** One row to copy: values in column order, or keyed by column name. */
 export type CopyRow = any[] | Record<string, any>;
 /**
- * Where `copyFromRows()` takes its rows from - an array, an iterable, an
- * async one, or a stream.
+ * Where `copyFromRows()` takes its rows from: an array, an iterable, an
+ * async iterable, or a `Readable` stream.
  *
- * The source is pulled from, not pushed to, so a `Readable` or generator
- * far larger than memory streams through: backpressure is the loop
- * pausing while a full chunk is sent, not a queue growing.
+ * Rows are read only as fast as they are sent, so a `Readable` or
+ * generator far larger than memory streams through.
  */
+/* The source is pulled from, not pushed to: backpressure is the loop
+   pausing while a full chunk is sent, not a queue growing. */
 export type CopyRowSource =
   Iterable<CopyRow> | AsyncIterable<CopyRow> | Readable;
 

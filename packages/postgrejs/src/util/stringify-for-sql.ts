@@ -7,18 +7,19 @@ import { escapeLiteral } from './escape-literal.js';
 import { formatDateParam } from './format-datetime.js';
 
 /**
- * Renders an array as an `ARRAY[...]` constructor that an SQL statement
- * can carry, for code that writes values into the statement text rather
- * than sending them as parameters.
+ * Renders an array as an `ARRAY[...]` constructor to write into SQL text.
  *
- * Each element is written by stringifyValueForSQL(), so a nested array
- * becomes a nested `ARRAY[...]`. The constructor itself gets no cast:
- * `stringifyArrayForSQL([1, 'a'])` gives `ARRAY[1,'a']`.
+ * Things to know:
+ *
+ * - Each element is written by `stringifyValueForSQL()`, so a nested
+ *   array becomes a nested `ARRAY[...]`.
+ * - The constructor itself gets no cast: `stringifyArrayForSQL([1, 'a'])`
+ *   gives `ARRAY[1,'a']`.
  *
  * @param v - The array, nested to any depth.
  * @param options - Passed to each element's text encoder.
  * @param encode - Applied to each non-null, non-boolean element before it
- * is written, as described for stringifyValueForSQL().
+ *   is written, as described for `stringifyValueForSQL()`.
  * @returns The `ARRAY[...]` expression.
  * @throws TypeError When an element is a `Range` built without a type OID.
  * @deprecated Nothing in the driver uses it any more, and it will be
@@ -77,14 +78,14 @@ function stringifyObjectForSQL(
 }
 
 /**
- * Renders one value as the literal an SQL statement can carry.
+ * Renders one value as a literal to write into SQL text.
  *
  * What each kind of value becomes:
  *
  * - `null` and `undefined`: `null`.
  * - A boolean: `true` or `false`.
- * - An array: `ARRAY[...]`, through stringifyArrayForSQL(), whatever its
- *   elements are.
+ * - An array: `ARRAY[...]`, through `stringifyArrayForSQL()`, whatever
+ *   its elements are.
  * - A number or `bigint`: its own text, unquoted (`5`).
  * - A UUID string: a quoted literal cast to uuid (`'...'::uuid`).
  * - A `Date`: a quoted literal with its own offset and no cast, so it means
@@ -98,16 +99,15 @@ function stringifyObjectForSQL(
  *   claimed by json or jsonb, becomes its `JSON.stringify()` text cast to
  *   json.
  *
- * Quoted literals are escaped with escapeLiteral().
+ * Quoted literals are escaped with `escapeLiteral()`.
  *
  * @param v - The value.
  * @param options - Passed to the type's own text encoder.
  * @param encode - Applied to every value that is not null, boolean or an
- * array before any of the checks above, numbers and strings included; what
- * it returns is then written by the same rules.
+ *   array, before any of the checks above. What it returns is then written
+ *   by the same rules.
  * @returns The literal.
- * @throws TypeError When `v` is a `Range` built without a type OID, rather
- * than writing it as JSON.
+ * @throws TypeError When `v` is a `Range` built without a type OID.
  * @throws Error When a quoted value contains a NUL byte.
  * @deprecated Nothing in the driver uses it any more, and it will be
  * removed in the next major version. Send values as parameters, or write a

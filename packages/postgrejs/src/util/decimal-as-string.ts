@@ -3,18 +3,29 @@ import type { DataMappingOptions } from '../interfaces/data-mapping-options.js';
 import type { Maybe, OID } from '../types.js';
 
 /**
- * The types that can decode to an exact decimal string: the two that
- * carry a decimal the wire format states exactly, rather than a double's
- * nearest approximation of one.
+ * The types the `decimalAsString` option can apply to: `numeric` and
+ * `money`.
  */
+/* These are the two whose wire format states a decimal exactly, rather
+   than a double's nearest approximation of one. */
 export const DecimalAsStringOIDs: readonly OID[] = Object.freeze([
   DataTypeOIDs.numeric,
   DataTypeOIDs.money,
 ]);
 
 /**
- * Whether this type's values are wanted as their exact decimal string,
- * according to the `decimalAsString` option.
+ * Returns whether values of type `oid` should decode to their exact decimal
+ * string, according to the `decimalAsString` option.
+ *
+ * The data types call this while decoding. You need it only in a custom
+ * data type that honors the same option.
+ *
+ * @example
+ * ```ts
+ * const options = { decimalAsString: [DataTypeOIDs.numeric] };
+ * wantsDecimalString(options, DataTypeOIDs.numeric); // true
+ * wantsDecimalString(options, DataTypeOIDs.money); // false
+ * ```
  *
  * @param options - The data mapping options in effect, if any.
  * @param oid - The type being decoded.
@@ -31,11 +42,21 @@ export function wantsDecimalString(
 }
 
 /**
- * Refuses a `decimalAsString` that names a type it cannot apply to.
+ * Checks a `decimalAsString` value and throws if it names a type the
+ * option cannot apply to.
+ *
+ * The driver calls this for each statement that sets the option. Call it
+ * yourself to check a value from configuration early.
+ *
+ * @example
+ * ```ts
+ * validateDecimalAsString([DataTypeOIDs.numeric]); // passes
+ * validateDecimalAsString([DataTypeOIDs.int4]); // throws TypeError
+ * ```
  *
  * @param v - The option as the caller wrote it.
  * @throws TypeError When it is neither a boolean nor an array, or when it
- * names an OID other than numeric (1700) or money (790).
+ *   names an OID other than numeric (1700) or money (790).
  */
 export function validateDecimalAsString(v: Maybe<boolean | OID[]>): void {
   if (v === undefined || typeof v === 'boolean') return;

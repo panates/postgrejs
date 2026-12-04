@@ -28,55 +28,61 @@ function pad2(v: number): string {
 }
 
 /**
- * PostgreSQL's `interval`, as the three independent quantities it actually
- * is: a number of months, a number of days, and a time.
+ * A PostgreSQL `interval`: a number of months, a number of days and a
+ * time, kept apart.
  *
- * They are kept apart rather than reduced to one total because they are
- * not convertible - a month is 28 to 31 days and a day is 23 to 25 hours
- * across a DST boundary, so only the server, holding a calendar and a time
- * zone, can add one to a timestamp. Anything here that answered "how many
- * milliseconds is this" would have to invent those lengths.
+ * Columns of type `interval` decode to an `Interval`, and an `Interval`
+ * passed as a parameter goes out as one. To get `Temporal.Duration`
+ * values instead, set the `temporalTypes` option.
  *
- * It carries the fields that have a value and no others, which is what
- * the wire format carries too - three quantities, and a zero among them
- * is not a field:
+ * Things to know:
  *
+ * - Only the fields that have a value are set. The others are
+ *   `undefined`, so write `(iv.hours ?? 0) + 1`.
+ * - Months, days and time are not converted into each other: only the
+ *   server, with a calendar and a time zone, can add a month to a date.
+ * - `milliseconds` holds the sub-second part and can be fractional:
+ *   `interval '0.000001 seconds'` is `milliseconds: 0.001`.
+ * - A negative interval puts the sign on each field that has a value:
+ *   `interval '-1 day -2 hours'` is `{ days: -1, hours: -2 }`.
+ * - The field names and shape match `pg` (`postgres-interval`), so code
+ *   ported from it reads the same values.
+ * - `totalMonths`, `totalMicroseconds`, `toString()` and `toISOString()`
+ *   read an absent field as zero.
+ *
+ * @example
  * ```ts
  * const iv = new Interval({ days: 1, hours: 2 });
- * Object.keys(iv);     // ['days', 'hours']
- * iv.minutes;          // undefined
- * String(iv);          // '1 day 02:00:00'
- * iv.toISOString();    // 'P0Y0M1DT2H0M0S'
+ * Object.keys(iv); // ['days', 'hours']
+ * iv.minutes; // undefined
+ * String(iv); // '1 day 02:00:00'
+ * iv.toISOString(); // 'P0Y0M1DT2H0M0S'
  * ```
  *
- * The field names and the shape are `pg`'s (`postgres-interval`), so code
- * ported from it reads the same values from the same places and a
- * `JSON.stringify` of a row says the same thing. The difference is that
- * this has a `toString()` - `pg`'s object gives `[object Object]` in a log
- * line - and a `toPostgres()`, so the value can be sent back.
- *
- * The fields are optional, so `iv.hours + 1` does not compile without
- * saying what an absent one means (`(iv.hours ?? 0) + 1`). That is the
- * point: which fields a value has depends on the value, not on the type,
- * and the older shape - every field present and 0 - hid that behind
- * numbers nobody wrote.
- *
- * `milliseconds` carries the sub-second part and can be fractional, since
- * PostgreSQL stores microseconds: `interval '0.000001 seconds'` is
- * `milliseconds: 0.001`. Also `pg`'s behaviour, kept for the same reason.
- *
- * A negative interval carries the sign on each field that has one, the way
- * the server prints it: `interval '-1 day -2 hours'` is
- * `{ days: -1, hours: -2 }`.
- *
- * Everything derived from the fields - `totalMonths`,
- * `totalMicroseconds`, `toString()` and `toISOString()` - reads an absent
- * field as zero.
- *
- * `toPostgres()` is `pg`'s convention for "write yourself back", so a
- * value read here can be passed to any encoder that follows it - this
- * client's own parameter path never needed it, since it knows the class.
+ * @example
+ * ```ts
+ * const { rows } = await connection.query(
+ *   "select interval '1 year 2 mons 3 days' as iv",
+ *   { objectRows: true },
+ * );
+ * String(rows?.[0].iv); // '1 year 2 mons 3 days'
+ * ```
  */
+/* Months, days and time are three quantities because they are not
+   convertible: a month is 28 to 31 days and a day is 23 to 25 hours
+   across a DST boundary. Anything here that answered "how many
+   milliseconds is this" would have to invent those lengths. The wire
+   format carries the same three, and a zero among them is not a field.
+
+   Unlike `pg`'s object, this one has a `toString()` (`pg`'s gives
+   `[object Object]` in a log line) and a `toPostgres()`, so the value can
+   be sent back. The fractional `milliseconds` is also `pg`'s behaviour,
+   kept for the same reason as the field names.
+
+   The fields are optional so that `iv.hours + 1` does not compile without
+   saying what an absent one means. Which fields a value has depends on
+   the value, not on the type, and the older shape (every field present
+   and 0) hid that behind numbers nobody wrote. */
 export class Interval implements IntervalFields {
   // `declare`, so that the class body emits nothing: a declared field is
   // defined as `undefined` on every instance under ES2022 class fields,
@@ -97,8 +103,16 @@ export class Interval implements IntervalFields {
   declare milliseconds?: number;
 
   /**
-   * Keeps the fields that have a value. A field that is absent or zero is
-   * left undefined rather than set to 0.
+   * Creates an interval from the fields you give.
+   *
+   * A field that is absent or zero is left undefined, not set to 0.
+   *
+   * @example
+   * ```ts
+   * const iv = new Interval({ hours: 1, minutes: 0, seconds: 30 });
+   * Object.keys(iv); // ['hours', 'seconds']
+   * String(iv); // '01:00:30'
+   * ```
    *
    * @param fields - The fields to set. Every one is optional; omit the
    *   argument for a zero interval.
@@ -119,8 +133,14 @@ export class Interval implements IntervalFields {
   }
 
   /**
-   * Builds one from the three quantities the wire format carries: a signed
-   * microsecond count for the time, and day and month counts of their own.
+   * Creates an interval from a microsecond count, a day count and a month
+   * count, the three quantities the wire format carries.
+   *
+   * @example
+   * ```ts
+   * const iv = Interval.fromParts(9000000000n, 0, 13);
+   * String(iv); // '1 year 1 mon 02:30:00'
+   * ```
    *
    * @param microseconds - The time part, as a signed count of microseconds.
    *   It is split into hours, minutes, seconds and milliseconds.
@@ -182,9 +202,11 @@ export class Interval implements IntervalFields {
   }
 
   /**
-   * The interval as PostgreSQL itself prints it under the default
-   * `IntervalStyle`, so it round-trips through an `::interval` cast and
-   * reads the way the same value does in psql.
+   * Returns the interval as PostgreSQL prints it under the default
+   * `IntervalStyle`, such as `1 day 02:00:00`.
+   *
+   * The text casts back through `::interval` and reads the way the same
+   * value does in psql. A zero interval prints `00:00:00`.
    */
   toString(): string {
     const out: string[] = [];
@@ -224,13 +246,21 @@ export class Interval implements IntervalFields {
   }
 
   /**
-   * The interval as an ISO 8601 duration.
+   * Returns the interval as an ISO 8601 duration.
    *
-   * Every component is printed, zero or not: `{ days: 1, hours: 2 }` is
-   * `P0Y0M1DT2H0M0S`. The time components are normalized from
-   * `totalMicroseconds`, so `{ minutes: 90 }` prints as `P0Y0M0DT1H30M0S`. A
-   * negative time signs only the time components that have a value, so
-   * `interval '-1 day -2 hours'` is `P0Y0M-1DT-2H0M0S`.
+   * Things to know:
+   *
+   * - Every component is printed, zero or not.
+   * - The time components are normalized from `totalMicroseconds`, so 90
+   *   minutes print as 1 hour 30 minutes.
+   * - A negative time signs only the time components that have a value.
+   *
+   * @example
+   * ```ts
+   * new Interval({ days: 1, hours: 2 }).toISOString(); // 'P0Y0M1DT2H0M0S'
+   * new Interval({ minutes: 90 }).toISOString(); // 'P0Y0M0DT1H30M0S'
+   * new Interval({ days: -1, hours: -2 }).toISOString(); // 'P0Y0M-1DT-2H0M0S'
+   * ```
    */
   toISOString(): string {
     const us = this.totalMicroseconds;
@@ -269,10 +299,14 @@ export class Interval implements IntervalFields {
   }
 
   /**
-   * The literal PostgreSQL reads back, for an encoder that asks the value
-   * how to write itself - `pg`'s convention, and the reason a value this
-   * client decoded can be handed straight to one.
+   * Returns the same text as `toString()`.
+   *
+   * Encoders that follow `pg`'s convention call this to turn the value
+   * into a literal, so an `Interval` this client decoded can be handed
+   * straight to one.
    */
+  /* This client's own parameter path never needed it, since it knows the
+     class. */
   toPostgres(): string {
     return this.toString();
   }

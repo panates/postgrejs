@@ -4,10 +4,15 @@ import { BindParam } from './bind-param.js';
 import type { Connection } from './connection.js';
 
 /**
- * Open modes, as PostgreSQL's own INV_READ / INV_WRITE constants. Passed
- * as `mode` to `Connection.createLargeObject()` and
- * `Connection.openLargeObject()`.
+ * The modes a large object can be opened in. Pass one as `mode` to
+ * `Connection.createLargeObject()` or `Connection.openLargeObject()`.
+ *
+ * @example
+ * ```ts
+ * const lo = await connection.openLargeObject(oid, LargeObjectMode.readWrite);
+ * ```
  */
+/* The values are PostgreSQL's own INV_READ / INV_WRITE constants. */
 export const LargeObjectMode = {
   /** Open for reading only. */
   read: 0x00040000,
@@ -34,35 +39,46 @@ export interface LargeObjectStreamOptions {
 }
 
 /**
- * A PostgreSQL large object: binary data stored outside the row it belongs
- * to and reached through a file-like interface, so it can be seeked into
- * and read a piece at a time rather than loaded whole the way a `bytea`
- * column must be. Up to 4TB, against roughly 1GB for `bytea`.
+ * An open PostgreSQL large object: binary data stored outside any row,
+ * read and written like a file.
  *
+ * Use a large object for binary data too big to load at once, such as
+ * video or backups. You can seek into it and read or write a piece at a
+ * time, and it holds up to 4TB. For smaller data that is always read
+ * whole, a `bytea` column (up to about 1GB) is simpler.
+ *
+ * Get one from `Connection.createLargeObject()` or
+ * `Connection.openLargeObject()`. Do not construct it directly.
+ *
+ * Things to know:
+ *
+ * - It works only inside a transaction. If the connection is not in one,
+ *   opening the object starts one, and `close()` commits it.
+ * - A transaction you started yourself is never committed by `close()`.
+ *   It stays yours to finish.
+ * - Nothing links the object to a row: deleting the row leaves the data
+ *   behind. Call `Connection.unlinkLargeObject()` when it is no longer
+ *   needed. PostgreSQL's `vacuumlo` tool finds the ones that were missed.
+ * - Store `oid` somewhere. It is the only way back to the object.
+ * - After `close()`, `read()`, `write()`, `seek()`, `tell()`, `size()`
+ *   and `truncate()` throw, and a stream from `readable()` or
+ *   `writable()` fails with the same error.
+ *
+ * @example
  * ```ts
+ * import fs from 'node:fs';
+ * import { pipeline } from 'node:stream/promises';
+ *
  * const lo = await connection.createLargeObject();
  * await pipeline(fs.createReadStream('video.mp4'), lo.writable());
  * await lo.close();
- * // keep lo.oid somewhere - a large object belongs to no row
+ * await connection.query('insert into videos (data_oid) values ($1)', {
+ *   params: [lo.oid],
+ * });
  * ```
- *
- * Obtained from `Connection.createLargeObject()` or
- * `Connection.openLargeObject()`, never constructed directly.
- *
- * The descriptor a large object is opened with only lives as long as the
- * transaction that opened it, so one is started if the connection is not
- * already in one, and close() commits that one - but never a transaction
- * the caller started, which stays theirs to finish.
- *
- * Nothing links the object to a row that names it: deleting the row
- * leaves the data behind, so `Connection.unlinkLargeObject()` has to be
- * called once it is no longer wanted. PostgreSQL ships `vacuumlo` for
- * finding the ones that were missed.
- *
- * After `close()`, `read()`, `write()`, `seek()`, `tell()`, `size()` and
- * `truncate()` throw, and a stream from `readable()` or `writable()`
- * fails with the same error.
  */
+/* The descriptor the object is opened with only lives as long as the
+   transaction that opened it, which is why one is started when needed. */
 export class LargeObject {
   /**
    * What this object is called, and the only way back to it: a large
@@ -76,8 +92,8 @@ export class LargeObject {
   protected _closed = false;
 
   /**
-   * Built by `Connection.createLargeObject()`/`openLargeObject()`, which
-   * are what open the descriptor this wraps.
+   * Not called by user code. `Connection.createLargeObject()` and
+   * `Connection.openLargeObject()` open the object and create this.
    *
    * @param connection - The connection the descriptor lives on.
    * @param oid - The large object's own identifier.
@@ -98,8 +114,19 @@ export class LargeObject {
   }
 
   /**
-   * Reads at most `length` bytes from the current position and moves it
-   * past them.
+   * Reads at most `length` bytes from the current position, and moves the
+   * position past them.
+   *
+   * Use it for random access, together with `seek()`. To read the rest of
+   * the object as a stream, use `readable()`.
+   *
+   * @example
+   * ```ts
+   * const lo = await connection.openLargeObject(oid);
+   * await lo.seek(1024);
+   * const header = await lo.read(64);
+   * await lo.close();
+   * ```
    *
    * @param length - Maximum number of bytes to read.
    * @returns The bytes read. Fewer than `length` does not mean the end
@@ -121,7 +148,18 @@ export class LargeObject {
   }
 
   /**
-   * Writes at the current position and moves it past what was written.
+   * Writes bytes at the current position, and moves the position past
+   * them.
+   *
+   * To write a stream of data, use `writable()`.
+   *
+   * @example
+   * ```ts
+   * const lo = await connection.openLargeObject(oid, LargeObjectMode.write);
+   * await lo.seek(0, 2); // go to the end
+   * await lo.write(Buffer.from('appended'));
+   * await lo.close();
+   * ```
    *
    * @param data - The bytes to write.
    * @returns How many bytes went in.
@@ -141,7 +179,13 @@ export class LargeObject {
   /**
    * Moves the read/write position.
    *
-   * @param offset - Bytes to seek by (or to, from the start).
+   * @example
+   * ```ts
+   * await lo.seek(100); // 100 bytes from the start
+   * await lo.seek(-10, 2); // 10 bytes before the end
+   * ```
+   *
+   * @param offset - How many bytes to move, counted from `whence`.
    * @param whence - What `offset` counts from: 0 the start, 1 the current
    * position, 2 the end. Defaults to 0.
    * @returns The new position, in bytes from the start.
@@ -177,8 +221,9 @@ export class LargeObject {
   }
 
   /**
-   * Total size in bytes; leaves the position where it found it.
+   * Returns the total size in bytes. The position stays where it was.
    *
+   * @returns The size, in bytes.
    * @throws Error When the object has been closed.
    */
   async size(): Promise<bigint> {
@@ -205,12 +250,28 @@ export class LargeObject {
   }
 
   /**
-   * Reads from the current position to the end as a stream.
+   * Returns a stream that reads from the current position to the end.
    *
-   * @param options - `chunkSize`: bytes per `loread`.
-   * @returns A Node.js `Readable` of `Buffer` chunks, ending at a
-   * zero-length read.
+   * Use it to copy the object somewhere else, such as a file or an HTTP
+   * response, without holding it all in memory. Each chunk is one query to
+   * the server, so a larger `chunkSize` means fewer queries and more
+   * memory.
+   *
+   * @example
+   * ```ts
+   * import fs from 'node:fs';
+   * import { pipeline } from 'node:stream/promises';
+   *
+   * const lo = await connection.openLargeObject(oid);
+   * await pipeline(lo.readable(), fs.createWriteStream('video.mp4'));
+   * await lo.close();
+   * ```
+   *
+   * @param options - `chunkSize`: bytes per read.
+   * @returns A Node.js `Readable` of `Buffer` chunks.
    */
+  /* Each chunk is one loread call; the stream ends at a zero-length
+     read. */
   readable(options?: LargeObjectStreamOptions): Readable {
     const chunkSize = options?.chunkSize || 65536;
     const self = this;
@@ -228,12 +289,26 @@ export class LargeObject {
   }
 
   /**
-   * Writes from the current position onwards as a stream.
+   * Returns a stream that writes from the current position onwards.
+   *
+   * Use it to fill the object from a file or another stream without
+   * holding the data in memory. Each chunk written is sent as one query,
+   * at the size it arrived.
+   *
+   * @example
+   * ```ts
+   * import fs from 'node:fs';
+   * import { pipeline } from 'node:stream/promises';
+   *
+   * const lo = await connection.createLargeObject();
+   * await pipeline(fs.createReadStream('backup.tar'), lo.writable());
+   * await lo.close();
+   * ```
    *
    * @param options - `chunkSize`: the stream's `highWaterMark`.
-   * @returns A Node.js `Writable` that takes `Buffer` chunks, one
-   * `lowrite` per chunk.
+   * @returns A Node.js `Writable` that takes `Buffer` chunks.
    */
+  /* One lowrite per chunk; chunks are neither split nor merged. */
   writable(options?: LargeObjectStreamOptions): Writable {
     const self = this;
     return new Writable({
@@ -248,8 +323,8 @@ export class LargeObject {
   }
 
   /**
-   * Closes the descriptor, and commits the transaction if this object
-   * started it. Safe to call twice.
+   * Closes the object, and commits the transaction if opening the object
+   * started it. Calling it again does nothing.
    */
   async close(): Promise<void> {
     if (this._closed) return;

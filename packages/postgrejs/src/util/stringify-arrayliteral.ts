@@ -19,25 +19,33 @@ import { unspecifiedText } from './unspecified-value.js';
 const BARE_NUMBER = /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/;
 
 /**
- * Renders an array as the array literal the server parses -
- * `{1,2,{3,4}}`. This is the text an array value is sent as when it goes
- * over the wire as text rather than binary.
+ * Renders an array as the array literal the server parses, such as
+ * `{1,2,{3,4}}`.
  *
- * A `null` or `undefined` element is written as `NULL`. A number or
- * `bigint` whose text is plain digits is written bare; every other element
- * is double-quoted, with any backslash or double quote inside it escaped by
- * a backslash. Nested arrays become nested braces, and a ragged array is
- * padded with `NULL` to the size of its largest dimension.
+ * The driver calls this when it sends an array as text. Use it yourself
+ * when you need the literal itself. To put a value into SQL text, use the
+ * `sql` tag instead.
  *
+ * Things to know:
+ *
+ * - A `null` or `undefined` element is written as `NULL`.
+ * - A number or `bigint` whose text is plain digits is written bare.
+ * - Every other element is double-quoted. A backslash or double quote
+ *   inside it is escaped with a backslash.
+ * - Nested arrays become nested braces. A ragged array is padded with
+ *   `NULL` to the size of its largest dimension.
+ *
+ * @example
  * ```ts
  * stringifyArrayLiteral([1, 2, null]); // {1,2,NULL}
- * stringifyArrayLiteral(['a"b']);      // {"a\"b"}
+ * stringifyArrayLiteral(['a"b']); // {"a\"b"}
+ * stringifyArrayLiteral([[1, 2], [3]]); // {{1,2},{3,NULL}}
  * ```
  *
  * @param value - The array, nested to any depth.
  * @param options - Passed to the element encoder.
  * @param encode - The element type's own text encoder, when the type is
- * known; without one each element is taken as it stringifies.
+ *   known. Without one, each element is taken as it stringifies.
  * @returns The literal.
  */
 export function stringifyArrayLiteral(
@@ -146,23 +154,32 @@ const DIGITS = new Uint8Array(24);
 const WRITE_BYTES_FROM = 16;
 
 /**
- * Writes an array as a length-prefixed literal, straight into `io`,
+ * Writes an array as a length-prefixed array literal straight into `io`,
  * without building the literal as a string first.
  *
- * The text is the one `stringifyArrayLiteral()` returns, so what reaches
- * the server is the same either way. Only an array of numbers with no
- * element encoder takes this path - the untyped-parameter case, and the
- * only one where a numeric array becomes a literal at all, since a
- * declared one keeps the binary encoding. Anything else, and anything
- * under `WRITE_BYTES_FROM` elements, is handed to the string path.
+ * The driver uses this to send an untyped array parameter. You rarely
+ * need it yourself: `stringifyArrayLiteral()` returns the same text as a
+ * string.
  *
- * @param io - The buffer to write into - the connection's own.
+ * Things to know:
+ *
+ * - The bytes written are the text `stringifyArrayLiteral()` returns,
+ *   after a 4-byte length.
+ * - The fast path needs no `encode`, at least 16 elements, and a 32-bit
+ *   integer as the first element. Anything else is written through
+ *   `stringifyArrayLiteral()`.
+ *
+ * @param io - The buffer to write into: the connection's own.
  * @param value - The array to write.
  * @param options - Passed to the element encoder, when there is one.
  * @param encode - The element type's own text encoder, if the type was
- * declared.
+ *   declared.
  */
-/* The string was never wanted: writeLString() encoded it to UTF-8 and
+/* Only the untyped-parameter case gets here with a numeric array, since a
+   declared one keeps the binary encoding. The 16-element floor is
+   WRITE_BYTES_FROM.
+
+   The string was never wanted: writeLString() encoded it to UTF-8 and
    threw it away. For a 100 000-element int4[] it is 1.1MB, built out of
    ~200 000 rope nodes, flattened once and encoded once - counted with
    --trace-gc over 100 calls, that step collects 10.1 MB a call.

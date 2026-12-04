@@ -33,30 +33,30 @@ let statementCounter = 0;
 let portalCounter = 0;
 
 /**
- * A statement parsed once by the server and executed as many times as
- * the caller likes.
+ * A statement the server parses once and runs as many times as you like.
  *
- * Obtained from `Connection.prepare()` or `Pool.prepare()`. Each
- * `execute()` then costs a Bind and an Execute instead of a full Parse,
- * and the server plans it once - which is what makes it worth naming a
- * statement that runs in a loop. `executeBatch()` goes further and sends
- * every parameter set before waiting for any of them.
+ * Use it for a statement that runs many times, such as inside a loop: the
+ * server parses and plans it once instead of on every run. Get one from
+ * `Connection.prepare()` or `Pool.prepare()`. To run it with many
+ * parameter sets in one round trip, use `executeBatch()`.
  *
+ * Things to know:
+ *
+ * - It must be closed. It holds a name on the server until `close()`, and
+ *   one from a `Pool` also holds a pooled connection.
+ * - `await using` closes it at the end of the scope.
+ * - Its events and their arguments are listed in `PreparedStatementEvents`.
+ *
+ * @example
  * ```ts
- * const statement = await connection.prepare(
+ * await using statement = await connection.prepare(
  *   'update customers set city = $1 where id = $2',
  * );
  * await statement.execute({ params: ['Berlin', 1] });
  * await statement.execute({ params: ['Paris', 2] });
- * await statement.close();
  * ```
- *
- * A statement holds a server-side name until `close()`, and one taken
- * from a `Pool` holds that pool's connection with it, so it must be
- * closed - `await using` does it at the end of the scope.
- *
- * Its events and their arguments are listed in `PreparedStatementEvents`.
  */
+/* Each execute() costs a Bind and an Execute instead of a full Parse. */
 export class PreparedStatement
   extends SafeEventEmitter<PreparedStatementEvents>
   implements AsyncDisposable
@@ -72,7 +72,9 @@ export class PreparedStatement
   private _closed = false;
 
   /**
-   * Builds the handle; `prepare()` is what sends anything.
+   * Not called by user code. `Connection.prepare()` or `Pool.prepare()`
+   * creates the statement. The constructor only builds the object and
+   * sends nothing to the server.
    *
    * @param connection - The connection this statement lives on.
    * @param sql - The statement text.
@@ -88,10 +90,9 @@ export class PreparedStatement
   }
 
   /**
-   * Parses the statement on the server and describes it, in one round
-   * trip, so the first `execute()` already knows what its columns are.
+   * Prepares a statement on the server and returns it.
    *
-   * `Connection.prepare()` is the way to call this.
+   * Call `Connection.prepare()` instead, which calls this.
    *
    * @param connection - The connection to prepare on.
    * @param sql - The statement text.
@@ -99,6 +100,8 @@ export class PreparedStatement
    * @returns The prepared statement.
    * @throws DatabaseError When the server refuses to parse it.
    */
+  /* Parses and describes the statement in one round trip, so the first
+     execute() already knows what its columns are. */
   static async prepare(
     connection: Connection,
     sql: string,
@@ -138,7 +141,7 @@ export class PreparedStatement
   }
 
   /**
-   * The parameter types the caller declared at `prepare()`, if any -
+   * The parameter types the caller declared at `prepare()`, if any.
    * `resolvedParamTypes` is what the server made of them.
    */
   get paramTypes(): Maybe<Maybe<OID>[]> {
@@ -165,18 +168,27 @@ export class PreparedStatement
   /**
    * Runs the statement once, with one set of parameters.
    *
-   * Takes the same options `Connection.query()` does, minus the SQL -
-   * parameters, row shape, type mapping, `cursor`, a signal.
+   * It takes the same options as `Connection.query()`: `params`, row
+   * shape, type mapping, `cursor`, `signal` and the rest. To run many
+   * parameter sets at once, use `executeBatch()`.
    *
-   * A `BindParam` in `params` is unwrapped to its value. It cannot change
-   * the parameter's type, which the statement fixed when it was prepared:
-   * naming the type the parameter already has (declared in `paramTypes`,
-   * or else `resolvedParamTypes`) is accepted, naming any other is an
-   * error. The same rule holds for every set of `executeBatch()`.
+   * Things to know:
    *
-   * With `cursor: true` the result carries a `Cursor`, and the statement
-   * stays open on the server until that cursor is closed too (see
-   * `close()`).
+   * - A `BindParam` in `params` cannot change the parameter's type, which
+   *   was fixed at `prepare()`. One naming the same type is accepted;
+   *   one naming another type is an error.
+   * - With `cursor: true`, the result carries a `Cursor`. The statement
+   *   then stays open on the server until that cursor is closed too.
+   *
+   * @example
+   * ```ts
+   * const statement = await connection.prepare(
+   *   'select id, name from users where team_id = $1',
+   * );
+   * const result = await statement.execute({ params: [3] });
+   * result.rows; // [[1, 'Ada'], [4, 'Linus']]
+   * await statement.close();
+   * ```
    *
    * @param options - Parameters and how to read the result.
    * @returns The rows, the command tag, and what the columns were.
@@ -185,7 +197,11 @@ export class PreparedStatement
    * one this statement has for that parameter.
    */
   /* Not async itself, so that the untraced path hands back the promise
-     unchanged. */
+     unchanged.
+
+     A BindParam is unwrapped to its value. The type it is checked against
+     is the one declared in paramTypes, or else resolvedParamTypes. The
+     same rule holds for every set of executeBatch(). */
   execute(options: QueryOptions = {}): Promise<QueryResult> {
     if (isTraced(tracingChannels.statementExecute)) {
       const context: StatementExecuteTraceContext = {
@@ -223,9 +239,28 @@ export class PreparedStatement
   }
 
   /**
-   * Runs this statement once per parameter set, sending every Bind/Execute
-   * before waiting for any of them and closing the lot with a single Sync.
+   * Runs this statement once per parameter set, all in one round trip.
    *
+   * Use it to run the same statement with many sets of parameters, such as
+   * bulk updates. It is much faster than a loop of `execute()` calls. For a
+   * bulk INSERT, `connection.copyFrom()` is faster still. To run several
+   * different statements in one round trip, use `Connection.pipeline()`.
+   *
+   * Things to know:
+   *
+   * - The whole batch runs in one transaction, unless one is already open.
+   *   It commits or rolls back as a whole.
+   * - If a set fails, the sets after it do not run. The error's
+   *   `failedIndex` says which set failed, and its `batchResults` holds
+   *   the results of the sets that completed.
+   * - Results come back in the order of the sets.
+   * - Rows a set returns are decoded into its `rows`, as `execute()` would
+   *   decode them.
+   * - `fetchCount` and `cursor` do not apply: every set runs to the end.
+   * - An empty array returns an empty result without contacting the
+   *   server.
+   *
+   * @example
    * ```ts
    * const st = await connection.prepare('update users set name = $1 where id = $2');
    * const batch = await st.executeBatch([
@@ -234,51 +269,45 @@ export class PreparedStatement
    *   ['Bob', 3],
    * ]);
    * batch.results.map(r => r.rowsAffected); // [1, 1, 0]
-   * batch.totalRowsAffected;                // 2
+   * batch.totalRowsAffected; // 2
    * ```
    *
-   * Three things follow from the single Sync, and they are the reasons to
-   * reach for this over a loop or a Promise.all() of execute() calls:
-   *
-   * - **Speed.** Per-set Sync makes the server close an implicit
-   *   transaction and answer ReadyForQuery every time. Collapsing that to
-   *   one turned 1000 updates from 194ms (pipelined execute() calls) into
-   *   21ms locally, with socket reads dropping from 972 to 3.
-   * - **One transaction.** Unless an explicit transaction is already open,
-   *   the whole batch commits or rolls back together. This differs from N
-   *   separate execute() calls, where each commits on its own.
-   * - **A failing set stops the rest.** PostgreSQL discards everything
-   *   between an error and the Sync, so sets after a rejected one never
-   *   run. The error carries `failedIndex` (which set was rejected) and
-   *   `batchResults` (the ones that had completed) so the caller can see
-   *   how far it got.
-   *
-   * Every set runs the same statement, so results map to sets by position.
-   * Sets that return rows get them decoded into `rows` exactly as
-   * `execute()` would, `rowDecoder` included; `fetchCount` does not apply,
-   * since a portal suspended mid-batch would break that mapping - each set
-   * runs to completion and buffers its rows.
-   *
-   * For a bulk INSERT specifically, `connection.copyFrom()` is faster
-   * still, and a single `UPDATE ... FROM (VALUES ...)` beats this for bulk
-   * updates of one shape - at the cost of PostgreSQL's 65535-parameter
-   * ceiling. This is the general answer when neither fits.
-   *
-   * @param paramSets - One array of bind parameters per execution.
-   * @param options - Applied to every set - the same options `execute()`
-   *   takes, minus `fetchCount` and `cursor`, which a batch cannot honour.
+   * @param paramSets - One array of bind parameters per run.
+   * @param options - Applied to every set: the same options `execute()`
+   *   takes, minus `fetchCount` and `cursor`.
    * @returns One result per set, in order, and the sum of their affected
    * rows.
-   * @throws DatabaseError When the server rejects a set; `failedIndex`
-   * and `batchResults` on it say which set and what completed before it.
+   * @throws DatabaseError When the server rejects a set. Its `failedIndex`
+   * and `batchResults` say which set failed and what completed before it.
    * @throws `TypeError` When `paramSets` is not an array, or a `BindParam`
    * names a type other than the one this statement has for that
    * parameter.
-   * @throws Error When `options.cursor` is set: a batch runs every set to
-   * completion under one Sync, so no portal is left to fetch from.
+   * @throws Error When `options.cursor` is set.
    */
   /* Not async itself, for the reason given on execute(). The checks run
-     inside the traced call, so a rejected argument shows up on the span. */
+     inside the traced call, so a rejected argument shows up on the span.
+
+     Every Bind/Execute is sent before any reply is waited for, and a
+     single Sync closes the lot. Three things follow from that Sync:
+
+     - Speed. A Sync per set makes the server close an implicit
+       transaction and answer ReadyForQuery every time. Collapsing that to
+       one turned 1000 updates from 194ms (pipelined execute() calls) into
+       21ms locally, with socket reads dropping from 972 to 3.
+     - One transaction, unlike N separate execute() calls, where each
+       commits on its own.
+     - A failing set stops the rest: PostgreSQL discards everything
+       between an error and the Sync.
+
+     Every set runs the same statement, so results map to sets by
+     position. fetchCount does not apply because a portal suspended
+     mid-batch would break that mapping; each set runs to completion and
+     buffers its rows. cursor is refused for the same reason: no portal is
+     left to fetch from.
+
+     For bulk updates of one shape, a single UPDATE ... FROM (VALUES ...)
+     beats this, at the cost of PostgreSQL's 65535-parameter ceiling. This
+     is the general answer when neither that nor copyFrom() fits. */
   executeBatch(
     paramSets: any[][],
     options: QueryOptions = {},
@@ -497,15 +526,19 @@ export class PreparedStatement
   }
 
   /**
-   * Closes the statement on the server and releases what it was holding
-   * - the connection too, when it came from a pool.
+   * Closes the statement on the server. A statement from a pool also gives
+   * its connection back.
    *
-   * Each `Cursor` obtained from `execute({ cursor: true })` holds a
-   * reference to the statement alongside the caller's own, so the
-   * server-side statement (and a pooled connection) is released only
-   * once every such cursor has been closed as well. `close` is emitted
-   * then. Calling this after the statement has closed does nothing.
+   * Things to know:
+   *
+   * - A `Cursor` from `execute({ cursor: true })` keeps the statement
+   *   open. The statement really closes only once every such cursor is
+   *   closed as well, and `close` is emitted then.
+   * - Calling it again after the statement has closed does nothing.
    */
+  /* Each cursor holds a reference to the statement alongside the
+     caller's own; the server-side statement goes when the last one is
+     dropped. */
   async close(): Promise<void> {
     if (this._closed) return;
     --this._refCount;
@@ -516,8 +549,10 @@ export class PreparedStatement
 
   /**
    * Asks the server to cancel whatever this statement's connection is
-   * currently running. See Connection.cancel(); prefer the per-call `signal`
-   * option, which reports the abort to the caller that asked for it.
+   * running right now.
+   *
+   * Prefer the per-call `signal` option, which reports the abort to the
+   * caller that asked for it. See `Connection.cancel()`.
    */
   async cancel(): Promise<void> {
     return getIntlConnection(this.connection).cancel();

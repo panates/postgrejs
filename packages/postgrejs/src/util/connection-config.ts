@@ -36,8 +36,14 @@ const FOREIGN_KEYS: Record<string, string> = {
 };
 
 /**
- * Whether a host is the address of a WebSocket relay rather than a
+ * Returns whether a host is the address of a WebSocket relay rather than a
  * server: a `ws://` or `wss://` URL.
+ *
+ * @example
+ * ```ts
+ * isWebSocketHost('wss://gateway.example.com'); // true
+ * isWebSocketHost('db.example.com'); // false
+ * ```
  *
  * @param host - A host as configured.
  * @returns True for a WebSocket address.
@@ -66,34 +72,46 @@ function checkForeignKeys(config: object): void {
  * Resolves what a caller passed into the configuration a connection is
  * opened with.
  *
+ * `Connection` and `Pool` call this for you. Call it yourself to see which
+ * host, database and user a configuration resolves to. To read a URL
+ * without the environment and defaults, use `parseConnectionString()`.
+ *
  * Sources are merged in this order, each overriding the one before:
  *
- * 1. the environment variables (`PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`,
- *    `PGDATABASE` and the rest);
- * 2. `config`, parsed with parseConnectionString() first when it is a
- *    string;
- * 3. `config.connectionString`, when an object carries one, parsed the same
- *    way (`pg`'s name for it), so it wins over the fields beside it;
- * 4. `host` itself, re-parsed as a connection string when it is set, so a
- *    `host` holding a full URL or a comma-separated list of hosts is
- *    expanded. A `requireSSL` set explicitly survives this step.
+ * 1. The environment variables (`PGHOST`, `PGPORT`, `PGUSER`,
+ *    `PGPASSWORD`, `PGDATABASE` and the rest).
+ * 2. `config`. A string is parsed with `parseConnectionString()` first.
+ * 3. `config.connectionString`, parsed the same way. It wins over the
+ *    fields beside it, as in `pg`.
+ * 4. `host`, parsed again as a connection string. A `host` that holds a
+ *    full URL or a comma-separated list is expanded. A `requireSSL` you
+ *    set explicitly survives this step.
  *
- * A comma-separated `host` is turned into a `hosts` array. When `hosts` is
- * set, each entry without a port takes the shared `port`, and `host` and
- * `port` are set to the first entry's.
+ * Things to know:
  *
- * Whatever is still unset at the end gets PostgreSQL's defaults: `user` and
- * `database` become `'postgres'`, and `host` becomes `'127.0.0.1'`.
+ * - A comma-separated `host` becomes a `hosts` array.
+ * - When `hosts` is set, each entry without a port takes the shared
+ *   `port`. `host` and `port` are set to the first entry's.
+ * - Anything still unset gets PostgreSQL's defaults: `user` and `database`
+ *   become `'postgres'`, `host` becomes `'127.0.0.1'`.
+ *
+ * @example
+ * ```ts
+ * const cfg = getConnectionConfig('postgres://app@db.example.com:5433/shop');
+ * cfg.host; // 'db.example.com'
+ * cfg.port; // 5433
+ * cfg.database; // 'shop'
+ * ```
  *
  * @param config - An object, a connection string, or nothing at all.
  * @returns The configuration, with the environment and the defaults
- * filling what was left out.
- * @throws TypeError When `config` uses another client's name for an option
- * (`url`, `dbname`, `username`, `connect_timeout` and a few more), which is
- * reported with the name this client uses.
+ *   filling what was left out.
+ * @throws TypeError When `config` uses another client's name for an
+ *   option (`url`, `dbname`, `username`, `connect_timeout` and a few
+ *   more). The message names the option this client uses.
  * @throws Error When a connection string carries an unsupported
- * `channel_binding`, `sslnegotiation` or `target_session_attrs` value; see
- * parseConnectionString().
+ *   `channel_binding`, `sslnegotiation` or `target_session_attrs` value;
+ *   see `parseConnectionString()`.
  */
 export function getConnectionConfig(
   config?: ConnectionConfiguration | string,
@@ -192,21 +210,24 @@ const DATABASE_PATH_SCHEMES = ['pg:', 'postgres:', 'postgresql:'];
 /**
  * Reads a connection URL into a configuration.
  *
+ * Use it to read a URL on its own. Defaults and environment variables are
+ * not applied: `getConnectionConfig()` does that.
+ *
  * Accepted forms:
  *
- * - `postgres://`, `postgresql://` or `pg://` URLs, whose path is the
- *   database name;
- * - `socket://` or `unix://` URLs, and a bare path such as
+ * - `postgres://`, `postgresql://` or `pg://` URLs. The path is the
+ *   database name.
+ * - `socket://` or `unix://` URLs, or a bare path such as
  *   `/var/run/postgresql`, for a Unix domain socket. The database name
- *   comes from the `db` query parameter;
- * - a `ws://` or `wss://` address, or a comma-separated list holding one,
- *   returned unparsed as `{ host: str }`;
- * - anything without a `://`, which is read as if `postgres://` came
- *   before it (`localhost:5432/mydb`).
+ *   comes from the `db` query parameter.
+ * - A `ws://` or `wss://` address, or a comma-separated list holding one.
+ *   It is returned unparsed as `{ host: str }`.
+ * - Anything without `://`, read as if `postgres://` came before it
+ *   (`localhost:5432/mydb`).
  *
- * The URL's host, port, user name and password are read. A comma-separated
- * host list in the authority (`postgres://a:5432,b:5433/db`) becomes
- * `hosts`, with the URL's first host as `host`.
+ * The URL's host, port, user name and password are read. A
+ * comma-separated host list (`postgres://a:5432,b:5433/db`) becomes
+ * `hosts`, with the first host as `host`.
  *
  * Query parameters read:
  *
@@ -221,14 +242,20 @@ const DATABASE_PATH_SCHEMES = ['pg:', 'postgres:', 'postgresql:'];
  * | `sslnegotiation` | `sslNegotiation`: `postgres` or `direct` |
  * | `target_session_attrs` | `targetSessionAttrs`: `read-write`, `read-only`, `primary`, `standby` or `prefer-standby` |
  *
- * The libpq keyword form (`host=a port=5432`) is not supported: it is not
+ * The libpq keyword form (`host=a port=5432`) is not supported. It is not
  * a URL, so it is either rejected or misread as a host name.
  *
+ * @example
+ * ```ts
+ * parseConnectionString('postgres://app@localhost:5432/shop?sslmode=require');
+ * // { host: 'localhost', port: 5432, database: 'shop', user: 'app',
+ * //   requireSSL: true }
+ * ```
+ *
  * @param str - The connection string.
- * @returns The fields the string set. Defaults are not filled in here;
- * getConnectionConfig() does that.
+ * @returns The fields the string set.
  * @throws Error When `channel_binding`, `sslnegotiation` or
- * `target_session_attrs` carries a value not in the table above.
+ *   `target_session_attrs` carries a value not in the table above.
  * @throws TypeError When the string is not a valid URL.
  */
 export function parseConnectionString(str: string): ConnectionConfiguration {
