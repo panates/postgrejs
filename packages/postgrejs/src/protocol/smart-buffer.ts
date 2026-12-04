@@ -16,7 +16,11 @@ export interface SmartBufferConfig {
    * the total cannot be read)
    */
   maxLength?: number;
-  /** Idle milliseconds before the grown capacity is released. */
+  /**
+   * Idle milliseconds before the grown capacity is released.
+   *
+   * @defaultValue 5000
+   */
   houseKeepMs?: number;
 }
 

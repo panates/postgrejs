@@ -25,9 +25,11 @@ export class DatabaseError extends Error {
   failedIndex?: number;
   /**
    * The sets that had already completed when the batch failed, in
-   * submission order - only set by PreparedStatement.executeBatch(). They
-   * did run, but the batch shares one implicit transaction, so unless an
-   * explicit transaction was already open they are rolled back with it.
+   * submission order - only set by PreparedStatement.executeBatch().
+   * Connection.pipeline() sets `failedIndex` but not this: the results of
+   * the statements before the failed one are not kept. The sets did run,
+   * but the batch shares one implicit transaction, so unless an explicit
+   * transaction was already open they are rolled back with it.
    */
   batchResults?: BatchCommandResult[];
   /**

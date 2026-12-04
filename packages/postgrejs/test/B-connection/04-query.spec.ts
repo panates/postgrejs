@@ -552,6 +552,8 @@ describe('query() (Extended Query)', () => {
       }
       expect(error?.code).toStrictEqual('23505');
       expect(error?.failedIndex).toStrictEqual(1);
+      // Only executeBatch() keeps the completed prefix.
+      expect(error?.batchResults).toBeUndefined();
       const q = await connection.query('select 1 as v');
       expect(q.rows?.[0]).toStrictEqual([1]);
     });
