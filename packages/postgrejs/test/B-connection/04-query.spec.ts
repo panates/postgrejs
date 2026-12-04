@@ -8,6 +8,7 @@ import {
   Cursor,
   DataFormat,
   DataTypeMap,
+  DataTypeOIDs,
   GlobalTypeMap,
   LineSegment,
   Point,
@@ -506,6 +507,25 @@ describe('query() (Extended Query)', () => {
         sql`select ${9}::int4 as v`,
       ]);
       expect(r.map(x => x.rows?.[0])).toStrictEqual([[1], [7], [9]]);
+    });
+
+    it("should declare each statement's own paramTypes", async () => {
+      const r = await connection.pipeline([
+        {
+          sql: 'select $1 as v, pg_typeof($1)::text as t',
+          params: ['5'],
+          paramTypes: [DataTypeOIDs.int4],
+        },
+        {
+          sql: 'select $1 as v, pg_typeof($1)::text as t',
+          params: ['5'],
+          paramTypes: [DataTypeOIDs.text],
+        },
+      ]);
+      expect(r.map(x => x.rows?.[0])).toStrictEqual([
+        [5, 'integer'],
+        ['5', 'text'],
+      ]);
     });
 
     it('should apply options to every statement', async () => {

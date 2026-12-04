@@ -520,7 +520,9 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
    * the server.
    *
    * @param requests - Statements to run, as `sql` tag output, plain SQL
-   *   strings, or `{ sql, params }` objects.
+   *   strings, or `{ sql, params, paramTypes }` objects. `paramTypes`
+   *   declares that statement's parameter OIDs, as `query()`'s option of the
+   *   same name does.
    * @param options - Applied to every statement, apart from `fetchCount`
    *   and `cursor`, which a pipeline cannot honor.
    * @returns One `QueryResult` per statement, in the order they were given.
@@ -543,7 +545,13 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
       );
     if (!requests.length) return [];
     const normalized = requests.map(r =>
-      typeof r === 'string' ? { sql: r } : { sql: r.sql, params: r.params },
+      typeof r === 'string'
+        ? { sql: r }
+        : {
+            sql: r.sql,
+            params: r.params,
+            paramTypes: (r as PipelineRequest).paramTypes,
+          },
     );
     /* c8 ignore start */
     if (this.listenerCount('debug')) {
@@ -1256,7 +1264,7 @@ export class Connection extends SafeEventEmitter implements AsyncDisposable {
 
   /** pipeline() after its arguments are checked, without the tracing. */
   protected async _runPipeline(
-    normalized: { sql: string; params?: any[] }[],
+    normalized: { sql: string; params?: any[]; paramTypes?: Maybe<OID>[] }[],
     options: QueryOptions,
   ): Promise<QueryResult[]> {
     return await this._captureErrorStack(
