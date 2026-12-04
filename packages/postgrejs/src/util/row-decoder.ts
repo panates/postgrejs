@@ -110,6 +110,8 @@ export abstract class RowDecoder {
  *
  * @param msg - The row as it arrived.
  * @returns A view of just its values.
+ *
+ * @internal
  */
 export function dataRowBytes(msg: {
   buffer: Buffer;
@@ -227,6 +229,8 @@ interface RowDecoderOptions {
  *
  * @param options - The query options that carry the two settings.
  * @returns The decoder to use.
+ *
+ * @internal
  */
 /* The single place this union gets resolved, so every call site
    (queryOnce/executeReused/the simple-query path/Cursor) applies the same
@@ -248,6 +252,8 @@ export function resolveRowDecoder(options: RowDecoderOptions): RowDecoder {
  * @param options - The query options that carry `rowDecoder` and
  *   `objectRows`.
  * @returns `'array'`, `'object'` or `'custom'`.
+ *
+ * @internal
  */
 /* Asked of the decoder rather than worked out from its class: an
    `instanceof` test answers 'array' for anything derived from

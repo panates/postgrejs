@@ -174,6 +174,8 @@ const WRITE_BYTES_FROM = 16;
  * @param options - Passed to the element encoder, when there is one.
  * @param encode - The element type's own text encoder, if the type was
  *   declared.
+ *
+ * @internal
  */
 /* Only the untyped-parameter case gets here with a numeric array, since a
    declared one keeps the binary encoding. The 16-element floor is

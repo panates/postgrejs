@@ -32,6 +32,8 @@ const HARD_MAX = 1024 * 1024 * 1024 * 2; // 2 GB
  *
  * @param totalMemory - Bytes of memory, or 0 when that cannot be known.
  * @returns Half of it, at most 2 GB, or 2 GB when it is unknown.
+ *
+ * @internal
  */
 /* `os.totalmem()` answers 0 where there is no machine to ask about:
    measured under Cloudflare's workerd, where `node:os` resolves and

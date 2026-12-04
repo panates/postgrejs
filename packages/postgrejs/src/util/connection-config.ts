@@ -47,6 +47,8 @@ const FOREIGN_KEYS: Record<string, string> = {
  *
  * @param host - A host as configured.
  * @returns True for a WebSocket address.
+ *
+ * @internal
  */
 /* The libpq convention a host starting with `/` follows, carried one step
    further: the host alone says how to reach the server, so a list of
