@@ -35,6 +35,8 @@ export * from './protocol/smart-buffer.js';
 export * from './tracing.js';
 export * from './types.js';
 export * from './util/connection-config.js';
+export type { CopyRow, CopyRowSource } from './util/copy-from-rows.js';
+export type { PgDateStyle } from './util/date-style.js';
 export * from './util/decimal-as-string.js';
 export * from './util/escape-identifier.js';
 export * from './util/escape-literal.js';

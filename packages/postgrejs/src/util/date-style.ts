@@ -8,7 +8,7 @@
  * server reports `DateStyle` in its startup parameters and again on
  * every `SET`, so the convention is known rather than guessed.
  *
- * Measured against PostgreSQL 18.4, one value in every combination:
+ * How each style prints the same timestamp and date:
  *
  * ```
  * ISO,      any    2024-11-25 01:02:03.456        2024-03-05
@@ -19,12 +19,14 @@
  * German,   any    25.11.2024 01:02:03.456 UTC    05.03.2024
  * ```
  *
- * Two things in that table are not what the setting's name suggests:
- * German ignores the field order entirely, and `YMD` prints as `MDY`
- * for every style. Both are read off the measurement rather than off
- * the documentation.
+ * German ignores the field order entirely, and `YMD` prints as `MDY` for
+ * every style.
  */
+/* The table was measured against PostgreSQL 18.4, one value in every
+   combination. Both oddities under it were read off that measurement
+   rather than off the documentation. */
 export interface PgDateStyle {
+  /** The output style the `DateStyle` setting names. */
   style: 'SQL' | 'Postgres' | 'German';
   /** Whether the numeric day comes before the month. */
   dayFirst: boolean;
