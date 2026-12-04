@@ -34,10 +34,10 @@
     "prepare": "husky || true"
   },
   "devDependencies": {
-    "@panates/eslint-config": "^2.5.0",
-    "@panates/eslint-config-ts": "^2.5.0",
-    "@panates/rman-preset": "^2.2.3",
-    "@panates/tsconfig": "^2.1.9",
+    "@panates/eslint-config": "^2.5.2",
+    "@panates/eslint-config-ts": "^2.5.2",
+    "@panates/rman-preset": "^2.2.4",
+    "@panates/tsconfig": "^2.1.10",
     "@swc-node/register": "^1.12.1",
     "@swc/core": "^1.16.22",
     "@swc/helpers": "^0.5.24",
@@ -48,7 +48,7 @@
     "globals": "^17.15.0",
     "husky": "^9.1.7",
     "mocha": "^12.0.3",
-    "rman": "^2.47.4",
+    "rman": "^2.47.5",
     "typescript": "^6.0.3"
   },
   "engines": {
