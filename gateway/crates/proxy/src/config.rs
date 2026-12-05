@@ -5,9 +5,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use postgrejs_gateway_core::log::{Format, Level};
 use postgrejs_gateway_core::{Origins, Upstreams, tls};
+use postgrejs_gateway_protocol::keys::Keys;
 use serde::{Deserialize, Serialize};
 
 /// Relays the PostgreSQL wire protocol from WebSocket clients to PostgreSQL servers.
@@ -19,6 +20,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Parser, Debug, Clone, Default)]
 #[command(name = "postgrejs-gateway", version)]
 pub struct Args {
+    #[command(subcommand)]
+    pub command: Option<Command>,
+
     /// A TOML configuration file. Only the file named here is read; the proxy searches nowhere.
     #[arg(long, value_name = "FILE", env = "PGGATEWAY_CONFIG")]
     pub config: Option<PathBuf>,
@@ -103,6 +107,37 @@ pub struct Args {
     /// The least severe events written: error, warn, info or debug. Default: info.
     #[arg(long, value_name = "LEVEL", value_parser = level, env = "PGGATEWAY_LOG_LEVEL")]
     pub log_level: Option<Level>,
+
+    /// Address to accept agents' tunnels on, such as 0.0.0.0:9443. Without it no agent can
+    /// connect. It needs --registration-keys-file.
+    #[arg(long, value_name = "ADDRESS", env = "PGGATEWAY_AGENTS_LISTEN")]
+    pub agents_listen: Option<String>,
+
+    /// The file of registration keys agents may connect with: one line per key, its SHA-256 in
+    /// hex and the databases it may register (`*` for all). `postgrejs-gateway agent-key` makes
+    /// a key and its line.
+    #[arg(long, value_name = "FILE", env = "PGGATEWAY_REGISTRATION_KEYS_FILE")]
+    pub registration_keys_file: Option<PathBuf>,
+
+    /// PEM file with the certificate chain for the agents' listener.
+    #[arg(long, value_name = "FILE", env = "PGGATEWAY_AGENTS_TLS_CERT")]
+    pub agents_tls_cert: Option<PathBuf>,
+
+    /// PEM file with the private key for the agents' listener.
+    #[arg(long, value_name = "FILE", env = "PGGATEWAY_AGENTS_TLS_KEY")]
+    pub agents_tls_key: Option<PathBuf>,
+}
+
+/// What the proxy can do besides relaying.
+#[derive(Subcommand, Debug, Clone)]
+pub enum Command {
+    /// Prints a new registration key for an agent, then the line that admits it, for the
+    /// registration key file. The key goes to the agent; the proxy needs only the line.
+    AgentKey {
+        /// The databases the key may register, or `*` for all.
+        #[arg(required = true, value_name = "DATABASE")]
+        databases: Vec<String>,
+    },
 }
 
 /// The settings in effect, after precedence and defaults.
@@ -120,6 +155,15 @@ pub struct Settings {
     pub monitor_interval: Duration,
     pub log_format: Format,
     pub log_level: Level,
+    pub agents: Option<AgentsSettings>,
+}
+
+/// The agents' listener.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentsSettings {
+    pub listen: String,
+    pub registration_keys_file: PathBuf,
+    pub tls: Option<TlsFiles>,
 }
 
 /// The certificate and key files for `wss://`.
@@ -187,6 +231,14 @@ impl Settings {
                 format: self.log_format.as_str(),
                 level: self.log_level.as_str(),
             },
+            agents: self.agents.as_ref().map(|a| PrintedAgents {
+                listen: a.listen.clone(),
+                registration_keys_file: a.registration_keys_file.display().to_string(),
+                tls: a.tls.as_ref().map(|t| PrintedTls {
+                    cert: t.cert.display().to_string(),
+                    key: t.key.display().to_string(),
+                }),
+            }),
         };
         toml::to_string(&printed).expect("plain strings and tables serialize")
     }
@@ -222,6 +274,10 @@ impl Settings {
         }
         if self.log_format != old.log_format {
             changed.push("log.format");
+        }
+        let agents_listen = |s: &Settings| s.agents.as_ref().map(|a| (a.listen.clone(), a.tls.is_some()));
+        if agents_listen(self) != agents_listen(old) {
+            changed.push("agents.listen");
         }
         changed
     }
@@ -360,8 +416,64 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
             ),
         }
     }
-    if upstreams.is_empty() {
-        errors.push("no upstream: pass --upstream, or add an [[upstream]] to the configuration file".to_string());
+    let file_agents = file.agents.as_ref();
+    let agents_listen = args
+        .agents_listen
+        .clone()
+        .or(file_agents.and_then(|a| a.listen.clone()));
+    let keys_file = args
+        .registration_keys_file
+        .clone()
+        .or(file_agents.and_then(|a| a.registration_keys_file.clone()));
+    let agents_tls = {
+        let file_tls = file_agents.and_then(|a| a.tls.as_ref());
+        let cert = args.agents_tls_cert.clone().or(file_tls.map(|t| t.cert.clone()));
+        let key = args.agents_tls_key.clone().or(file_tls.map(|t| t.key.clone()));
+        match (cert, key) {
+            (Some(cert), Some(key)) => {
+                if let Err(e) = tls::server_config(&cert, &key) {
+                    errors.push(format!("agents' TLS: {e}"));
+                }
+                Some(TlsFiles { cert, key })
+            }
+            (None, None) => None,
+            _ => {
+                errors.push("the agents' TLS certificate needs its key, and the key its certificate".to_string());
+                None
+            }
+        }
+    };
+    let agents = match (agents_listen, keys_file) {
+        (Some(listen), Some(registration_keys_file)) => {
+            if let Err(e) = read_keys(&registration_keys_file) {
+                errors.extend(e);
+            }
+            Some(AgentsSettings {
+                listen,
+                registration_keys_file,
+                tls: agents_tls,
+            })
+        }
+        (None, None) => {
+            if agents_tls.is_some() {
+                errors.push("the agents' TLS certificate is set, but there is no agents' listener".to_string());
+            }
+            None
+        }
+        (Some(_), None) => {
+            errors.push("the agents' listener needs a registration key file".to_string());
+            None
+        }
+        (None, Some(_)) => {
+            errors.push("a registration key file is set, but there is no agents' listener".to_string());
+            None
+        }
+    };
+    if upstreams.is_empty() && agents.is_none() {
+        errors.push(
+            "no upstream: pass --upstream, add an [[upstream]] to the configuration file, or let agents connect"
+                .to_string(),
+        );
     }
 
     let state_url = match &args.state_url {
@@ -398,11 +510,22 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
         monitor_interval,
         log_format: log_format.unwrap_or(Format::Text),
         log_level: log_level.unwrap_or(Level::Info),
+        agents,
     };
     if let Err(e) = settings.routes() {
         errors.push(e);
     }
     if errors.is_empty() { Ok(settings) } else { Err(errors) }
+}
+
+/// Reads a registration key file.
+///
+/// # Errors
+///
+/// When it cannot be read, or a line is wrong, each error naming the file.
+pub fn read_keys(path: &Path) -> Result<Keys, Vec<String>> {
+    let text = std::fs::read_to_string(path).map_err(|e| vec![format!("cannot read {}: {e}", path.display())])?;
+    Keys::parse(&text).map_err(|errors| errors.into_iter().map(|e| format!("{}: {e}", path.display())).collect())
 }
 
 /// Reads a duration such as `90s`, `10m` or `12h`.
@@ -508,7 +631,6 @@ fn read_file(path: &Path, errors: &mut Vec<String>) -> Result<File, Vec<String>>
         None => errors.push(format!("{}: version = 1 is missing", path.display())),
     }
     for (section, set, when) in [
-        ("agents", file.agents.is_some(), "phase 4, the agent"),
         ("limits", file.limits.is_some(), "a later version"),
         ("metrics", file.metrics.is_some(), "a later version"),
     ] {
@@ -560,7 +682,7 @@ struct File {
     monitor: MonitorSection,
     #[serde(default)]
     log: LogSection,
-    agents: Option<toml::Value>,
+    agents: Option<AgentsSection>,
     limits: Option<toml::Value>,
     metrics: Option<toml::Value>,
 }
@@ -611,6 +733,14 @@ struct MonitorSection {
     interval: Option<String>,
 }
 
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct AgentsSection {
+    listen: Option<String>,
+    registration_keys_file: Option<PathBuf>,
+    tls: Option<TlsSection>,
+}
+
 #[derive(Deserialize, Default, Debug)]
 #[serde(deny_unknown_fields)]
 struct LogSection {
@@ -628,6 +758,16 @@ struct Printed {
     state: Option<PrintedState>,
     monitor: PrintedMonitor,
     log: PrintedLog,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agents: Option<PrintedAgents>,
+}
+
+#[derive(Serialize)]
+struct PrintedAgents {
+    listen: String,
+    registration_keys_file: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tls: Option<PrintedTls>,
 }
 
 #[derive(Serialize)]
@@ -924,14 +1064,12 @@ listen = "127.0.0.1:9090"
         let none = load(&with_file(file("none.toml", "[[upstream]]\naddress = \"a:1\"\n"))).unwrap_err();
         assert!(none[0].contains("version = 1 is missing"), "{none:?}");
 
-        let agents = load(&with_file(file(
-            "agents.toml",
-            "version = 1\n[agents]\nlisten = \"x\"\n",
-        )))
-        .unwrap_err();
+        let limits = load(&with_file(file("limits.toml", "version = 1\n[limits]\nx = 1\n"))).unwrap_err();
         assert!(
-            agents.iter().any(|e| e.contains("[agents] is reserved for phase 4")),
-            "{agents:?}"
+            limits
+                .iter()
+                .any(|e| e.contains("[limits] is reserved for a later version")),
+            "{limits:?}"
         );
     }
 
@@ -1017,6 +1155,74 @@ listen = "127.0.0.1:9090"
                 "state",
                 "log.format"
             ]
+        );
+    }
+
+    #[test]
+    fn reads_the_agents_listener() {
+        let key = postgrejs_gateway_protocol::keys::generate();
+        let keys = file("keys", &postgrejs_gateway_protocol::keys::file_line(&key, &["shop"]));
+        let path = file(
+            "agents.toml",
+            &format!(
+                "version = 1\n[agents]\nlisten = \"0.0.0.0:9443\"\nregistration_keys_file = \"{}\"\n",
+                keys.display()
+            ),
+        );
+        // No upstream is needed when agents may connect.
+        let s = load(&with_file(path.clone())).unwrap();
+        let agents = s.agents.clone().unwrap();
+        assert_eq!(agents.listen, "0.0.0.0:9443");
+        assert_eq!(agents.registration_keys_file, keys);
+        assert!(agents.tls.is_none() && s.upstreams.is_empty());
+        let printed = s.to_toml();
+        assert!(printed.contains("[agents]\nlisten = \"0.0.0.0:9443\""), "{printed}");
+        assert_eq!(load(&with_file(file("agents-printed.toml", &printed))).unwrap(), s);
+
+        let args = Args {
+            agents_listen: Some("127.0.0.1:0".into()),
+            ..with_file(path)
+        };
+        let moved = load(&args).unwrap();
+        assert_eq!(moved.needs_restart(&s), ["agents.listen"]);
+        assert_eq!(read_keys(&keys).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn checks_the_agents_listener() {
+        let errors = |args: Args| load(&args).unwrap_err().join("\n");
+        let keys = file("bad-keys", "not-a-hash shop\n");
+        assert!(
+            errors(Args {
+                agents_listen: Some("127.0.0.1:0".into()),
+                ..Args::default()
+            })
+            .contains("needs a registration key file")
+        );
+        assert!(
+            errors(Args {
+                registration_keys_file: Some(keys.clone()),
+                upstream: Some("db:1".into()),
+                ..Args::default()
+            })
+            .contains("there is no agents' listener")
+        );
+        let bad = errors(Args {
+            agents_listen: Some("127.0.0.1:0".into()),
+            registration_keys_file: Some(keys.clone()),
+            ..Args::default()
+        });
+        assert!(
+            bad.contains(&format!("{}: line 1: not-a-hash", keys.display())),
+            "{bad}"
+        );
+        assert!(
+            errors(Args {
+                agents_tls_cert: Some("c".into()),
+                upstream: Some("db:1".into()),
+                ..Args::default()
+            })
+            .contains("needs its key")
         );
     }
 }

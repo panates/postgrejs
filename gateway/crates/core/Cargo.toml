@@ -12,14 +12,17 @@ publish.workspace = true
 base64.workspace = true
 bytes.workspace = true
 fastwebsockets.workspace = true
+futures-util.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+postgrejs-gateway-protocol.workspace = true
 ring.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tokio-postgres.workspace = true
 tokio-rustls.workspace = true
+tokio-yamux.workspace = true
 
 [dev-dependencies]
 rcgen.workspace = true

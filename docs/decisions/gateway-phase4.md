@@ -37,8 +37,8 @@ rules and its own certificate, and a browser can never reach it.
 
 **Multiplexing: yamux inside the WebSocket.** Every browser connection becomes a stream inside the
 agent's tunnel. Streams need flow control: without it one browser that reads slowly fills the
-tunnel's buffers and stalls every other session on it. yamux (the `yamux` crate, from libp2p) has
-per-stream windows, is a fixed and documented format, and is what the agent and the proxy both
+tunnel's buffers and stalls every other session on it. yamux (the `tokio-yamux` crate; see "Built
+so far" for why not libp2p's `yamux`) has per-stream windows, is a fixed and documented format, and is what the agent and the proxy both
 need without writing it again. The alternatives:
 
 - Framing of our own (stream id, type, length) is a page of code until flow control, which is
@@ -237,6 +237,32 @@ field, so a later version can add messages without breaking older agents. A key 
 followed by 32 random bytes in base64url, so one pasted into a log or a repository can be found by
 its prefix. The `*` in a key's line stands alone, never next to named databases, because a line
 with both would be read two ways.
+
+Step 2 is the proxy's side of the tunnel: `crates/core/src/agents.rs` and `tunnel.rs`, and the
+`[agents]` section, the `--agents-*` flags and `postgrejs-gateway agent-key` in the binary. What it
+settled:
+
+- **The yamux crate** is `tokio-yamux`, not libp2p's `yamux`. It runs on tokio's own I/O traits,
+  its `Control` opens a stream from any task without a lock around the session, and it has no
+  `unsafe`. libp2p's crate is built on `futures` I/O and would need an adapter on every stream.
+  yamux's own keepalive is off; the `ping` on the control stream is the one heartbeat.
+- **"Stream 0"** above means the first stream the agent opens. yamux keeps id 0 for the session
+  itself and numbers the client's streams from 1, so the proxy takes whichever stream arrives first
+  as the control stream, and every stream after it is one it opened for a login.
+- **The handshake's answers:** a request that is not a WebSocket upgrade gets 426, one without the
+  `postgrejs.tunnel` subprotocol 400, and one whose key is not in the file 401, all before yamux
+  starts. A key that is in the file but does not admit a database in the `hello` is refused inside
+  the tunnel, with the database named, since only the `hello` says which databases the agent has.
+- **A refusal is delivered before the tunnel closes.** The proxy sends `refused`, closes the
+  control stream and gives yamux a second to flush it; aborting at once lost the message.
+- **Reloading the key file** on `SIGHUP` closes, with a `refused`, every agent whose key is gone or
+  no longer admits all its databases. A file with errors leaves the keys as they were.
+- **A proxy needs no `[[upstream]]`** when it has an agents' listener. A login for a database no
+  agent serves then gets `3D000`, like one no upstream takes.
+- **`agent-key`** prints the key and then its file line on standard output, and what each one is
+  for on standard error, so a script can read the two lines without the explanations. The key goes
+  to the agent, the line to the proxy's file; the key never belongs in that file, which would
+  refuse it as a line that is not a hash.
 
 ## Decided
 

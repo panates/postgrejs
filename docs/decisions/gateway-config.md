@@ -81,22 +81,26 @@ Durations are strings with `s`, `m` or `h`, as the flags take them.
 
 ### How it maps to the flags
 
-| File                      | Flag                 | Variable                     |
-| ------------------------- | -------------------- | ---------------------------- |
-| `listen.address`          | `--listen`           | `PGGATEWAY_LISTEN`           |
-| `listen.allow_origins`    | `--allow-origin`     | `PGGATEWAY_ALLOW_ORIGIN`     |
-| `listen.tls.cert`         | `--tls-cert`         | `PGGATEWAY_TLS_CERT`         |
-| `listen.tls.key`          | `--tls-key`          | `PGGATEWAY_TLS_KEY`          |
-| `upstream`                | `--upstream`         | `PGGATEWAY_UPSTREAM`         |
-| `sessions.token_lifetime` | `--token-lifetime`   | `PGGATEWAY_TOKEN_LIFETIME`   |
-| `sessions.token_renewal`  | `--token-renewal`    | `PGGATEWAY_TOKEN_RENEWAL`    |
-| `sessions.idle`           | `--session-idle`     | `PGGATEWAY_SESSION_IDLE`     |
-| `sessions.lifetime`       | `--session-lifetime` | `PGGATEWAY_SESSION_LIFETIME` |
-| `state.url` or `url_file` | `--state-url`        | `PGGATEWAY_STATE_URL`        |
-| `upstream.monitor_url`    | `--monitor-url`      | `PGGATEWAY_MONITOR_URL`      |
-| `monitor.interval`        | `--monitor-interval` | `PGGATEWAY_MONITOR_INTERVAL` |
-| `log.format`              | `--log-format`       | `PGGATEWAY_LOG_FORMAT`       |
-| `log.level`               | `--log-level`        | `PGGATEWAY_LOG_LEVEL`        |
+| File                            | Flag                       | Variable                           |
+| ------------------------------- | -------------------------- | ---------------------------------- |
+| `listen.address`                | `--listen`                 | `PGGATEWAY_LISTEN`                 |
+| `listen.allow_origins`          | `--allow-origin`           | `PGGATEWAY_ALLOW_ORIGIN`           |
+| `listen.tls.cert`               | `--tls-cert`               | `PGGATEWAY_TLS_CERT`               |
+| `listen.tls.key`                | `--tls-key`                | `PGGATEWAY_TLS_KEY`                |
+| `upstream`                      | `--upstream`               | `PGGATEWAY_UPSTREAM`               |
+| `sessions.token_lifetime`       | `--token-lifetime`         | `PGGATEWAY_TOKEN_LIFETIME`         |
+| `sessions.token_renewal`        | `--token-renewal`          | `PGGATEWAY_TOKEN_RENEWAL`          |
+| `sessions.idle`                 | `--session-idle`           | `PGGATEWAY_SESSION_IDLE`           |
+| `sessions.lifetime`             | `--session-lifetime`       | `PGGATEWAY_SESSION_LIFETIME`       |
+| `state.url` or `url_file`       | `--state-url`              | `PGGATEWAY_STATE_URL`              |
+| `upstream.monitor_url`          | `--monitor-url`            | `PGGATEWAY_MONITOR_URL`            |
+| `monitor.interval`              | `--monitor-interval`       | `PGGATEWAY_MONITOR_INTERVAL`       |
+| `log.format`                    | `--log-format`             | `PGGATEWAY_LOG_FORMAT`             |
+| `log.level`                     | `--log-level`              | `PGGATEWAY_LOG_LEVEL`              |
+| `agents.listen`                 | `--agents-listen`          | `PGGATEWAY_AGENTS_LISTEN`          |
+| `agents.registration_keys_file` | `--registration-keys-file` | `PGGATEWAY_REGISTRATION_KEYS_FILE` |
+| `agents.tls.cert`               | `--agents-tls-cert`        | `PGGATEWAY_AGENTS_TLS_CERT`        |
+| `agents.tls.key`                | `--agents-tls-key`         | `PGGATEWAY_AGENTS_TLS_KEY`         |
 
 The flags and variables keep their names; nothing that runs today has to change. A flag fills
 only the upstream without a `database`: `--upstream 10.0.0.5:5432` and `--monitor-url` mean what
@@ -149,7 +153,8 @@ is skipped.
 ## Reloading
 
 On `SIGHUP` the proxy reads the file again and applies what can change without dropping
-connections: the TLS certificate and key, `allow_origins`, `monitor.interval` and the log level. A
+connections: the TLS certificate and key, `allow_origins`, `monitor.interval`, the log level, the
+registration key file and the agents' certificate. A
 renewed certificate then needs no restart, which matters with certificates that live 90 days. A
 change to anything else (`listen.address`, `upstream`, `state`, `sessions`) is reported in the log
 as needing a restart and is not applied. A file that no longer parses leaves the running
@@ -159,9 +164,9 @@ configuration as it was. Windows has no `SIGHUP`; there a reload is a restart.
 
 Reserved names, so that their keys are not taken by something else in the meantime. Until each is
 implemented, the proxy refuses the section with a message that says which phase brings it.
+`[agents]`, reserved here at first, came with phase 4:
 
 ```toml
-# Phase 4: agents dial in instead of the proxy dialling PostgreSQL.
 [agents]
 listen = "0.0.0.0:9443"
 registration_keys_file = "/run/secrets/gateway-agent-keys"
@@ -169,7 +174,11 @@ registration_keys_file = "/run/secrets/gateway-agent-keys"
 [agents.tls]
 cert = "/etc/postgrejs-gateway/tunnel-cert.pem"
 key = "/etc/postgrejs-gateway/tunnel-key.pem"
+```
 
+The ones still reserved:
+
+```toml
 # Still open in gateway.md: limits at the proxy.
 [limits]
 connections_per_role = 20

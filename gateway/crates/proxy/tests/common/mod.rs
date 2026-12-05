@@ -17,7 +17,7 @@ use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncBufReadExt, BufReader, Lines};
 use tokio::net::TcpStream;
-use tokio::process::{Child, ChildStderr, Command};
+use tokio::process::{Child, ChildStderr, ChildStdout, Command};
 use tokio::time::timeout;
 
 pub const WAIT: Duration = Duration::from_secs(10);
@@ -34,10 +34,12 @@ where
     }
 }
 
-/// A running proxy, its address and its standard error.
+/// A running proxy, its address, and its standard output after the line that gave the address,
+/// and its standard error.
 pub struct Proxy {
     pub child: Child,
     pub addr: String,
+    pub stdout: Lines<BufReader<ChildStdout>>,
     pub stderr: Lines<BufReader<ChildStderr>>,
 }
 
@@ -71,7 +73,12 @@ impl Proxy {
         let line = timeout(WAIT, stdout.next_line()).await.unwrap().unwrap().unwrap();
         let addr = line.strip_prefix("listening on ws://").unwrap().to_string();
         let stderr = BufReader::new(child.stderr.take().unwrap()).lines();
-        Proxy { child, addr, stderr }
+        Proxy {
+            child,
+            addr,
+            stdout,
+            stderr,
+        }
     }
 
     pub async fn connect(&self) -> WebSocket<TokioIo<Upgraded>> {

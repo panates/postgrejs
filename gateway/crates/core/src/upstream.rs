@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use crate::agents::Target;
 use crate::wire::BackendKey;
 
 /// The PostgreSQL servers a relay connects to, each taking the logins for one database, and at
@@ -114,7 +115,7 @@ impl Scope {
 /// which names no database, reaches the server that can act on it.
 #[derive(Debug, Default)]
 pub struct BackendKeys {
-    map: Mutex<HashMap<BackendKey, String>>,
+    map: Mutex<HashMap<BackendKey, Target>>,
 }
 
 impl BackendKeys {
@@ -122,13 +123,13 @@ impl BackendKeys {
         Arc::new(Self::default())
     }
 
-    /// Records that `key` belongs to a backend on the server at `address`, until the returned
+    /// Records that `key` belongs to a backend on the server `target` reaches, until the returned
     /// guard is dropped.
-    pub fn register(self: &Arc<Self>, key: BackendKey, address: &str) -> Registered {
+    pub fn register(self: &Arc<Self>, key: BackendKey, target: &Target) -> Registered {
         self.map
             .lock()
             .expect("not poisoned")
-            .insert(key.clone(), address.to_string());
+            .insert(key.clone(), target.clone());
         Registered {
             keys: self.clone(),
             key,
@@ -136,7 +137,7 @@ impl BackendKeys {
     }
 
     /// The server holding the backend `key`, if a connection on this relay has it.
-    pub fn find(&self, key: &BackendKey) -> Option<String> {
+    pub fn find(&self, key: &BackendKey) -> Option<Target> {
         self.map.lock().expect("not poisoned").get(key).cloned()
     }
 }
@@ -194,16 +195,17 @@ mod tests {
             pid: 7,
             key: vec![1, 2, 3, 4],
         };
-        let registered = keys.register(key.clone(), "a:1");
-        assert_eq!(keys.find(&key).as_deref(), Some("a:1"));
+        let found = |k: &BackendKey| keys.find(k).map(|t| t.to_string());
+        let registered = keys.register(key.clone(), &Target::Address("a:1".into()));
+        assert_eq!(found(&key).as_deref(), Some("a:1"));
         assert_eq!(
-            keys.find(&BackendKey {
+            found(&BackendKey {
                 pid: 7,
                 key: vec![0; 4]
             }),
             None
         );
         drop(registered);
-        assert_eq!(keys.find(&key), None);
+        assert_eq!(found(&key), None);
     }
 }

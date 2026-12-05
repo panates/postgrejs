@@ -18,12 +18,15 @@ publish = false
 
 [workspace.dependencies]
 postgrejs-gateway-core = { path = "crates/core" }
+postgrejs-gateway-protocol = { path = "crates/protocol" }
 base64 = "0.23.1"
 bytes = "1.12.2"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 # `unstable-split` for `WebSocket::split`: the relay reads the client and writes PostgreSQL's
 # bytes back at the same time. Deno's own WebSocket runs on the same split halves.
 fastwebsockets = { version = "0.10", features = ["upgrade", "unstable-split"] }
+# `StreamExt` over the tunnel's yamux session, which yields the streams the agent opens.
+futures-util = { version = "0.3.34", default-features = false }
 http-body-util = "0.1.5"
 hyper = { version = "1.13.0", features = ["http1", "server", "client"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
@@ -38,6 +41,9 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # The state database's client. The relay itself never speaks to PostgreSQL through it.
 tokio-postgres = "0.7.19"
+# yamux for the agent tunnel's streams: tokio-native, with a cloneable handle to open streams from
+# any task. libp2p's `yamux` speaks the same format but is futures-based and driven from one place.
+tokio-yamux = "0.3.21"
 toml = "1.2.3"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
 

@@ -91,7 +91,13 @@ impl Keys {
 
     /// The databases `key` may register, or `None` when it is not in the file.
     pub fn find(&self, key: &str) -> Option<&Grant> {
-        self.grants.get(&hash(key))
+        self.find_hash(&hash(key))
+    }
+
+    /// [`Self::find`] by the key's [`hash`], which is what a proxy keeps of a connected agent's
+    /// key, to check it again when the file is reloaded.
+    pub fn find_hash(&self, hash: &[u8; 32]) -> Option<&Grant> {
+        self.grants.get(hash)
     }
 
     /// How many keys the file holds.
@@ -119,7 +125,8 @@ pub fn file_line(key: &str, databases: &[&str]) -> String {
     format!("{hex}  {}", databases.join(" "))
 }
 
-fn hash(key: &str) -> [u8; 32] {
+/// The SHA-256 of a key, as the file holds it.
+pub fn hash(key: &str) -> [u8; 32] {
     digest(&SHA256, key.as_bytes())
         .as_ref()
         .try_into()
@@ -158,6 +165,7 @@ mod tests {
         assert!(keys.find(&all).unwrap().admits("hr"));
         assert_eq!(keys.find(&generate()), None);
         assert_eq!(keys.find(&shop[..shop.len() - 1]), None);
+        assert_eq!(keys.find_hash(&hash(&shop)), Some(grant));
     }
 
     #[test]

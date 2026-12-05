@@ -16,7 +16,9 @@ use hyper::Request;
 use hyper::header::{CONNECTION, HOST, ORIGIN, UPGRADE};
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
+use postgrejs_gateway_core::agents::Agents;
 use postgrejs_gateway_core::{Config, Origins, TOKEN_PARAMETER, Upstreams, serve};
+use postgrejs_gateway_protocol::keys::Keys;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsConnector;
@@ -44,6 +46,7 @@ where
 pub fn config(upstream: String) -> Config {
     Config {
         upstreams: Upstreams::single(upstream),
+        agents: Agents::new(Keys::default()),
         origins: Origins::any(),
         tls: None,
         sessions: Default::default(),
@@ -147,6 +150,27 @@ where
         .header("Sec-WebSocket-Version", "13");
     if let Some(origin) = origin {
         req = req.header(ORIGIN, origin);
+    }
+    let (ws, _) = handshake::client(&SpawnExecutor, req.body(Empty::<Bytes>::new()).unwrap(), stream).await?;
+    Ok(ws)
+}
+
+/// The WebSocket handshake to `addr` with these extra headers.
+pub async fn handshake_with(
+    addr: SocketAddr,
+    headers: &[(&str, &str)],
+) -> Result<Client, fastwebsockets::WebSocketError> {
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let mut req = Request::builder()
+        .method("GET")
+        .uri(format!("http://{addr}/"))
+        .header(HOST, addr.to_string())
+        .header(UPGRADE, "websocket")
+        .header(CONNECTION, "upgrade")
+        .header("Sec-WebSocket-Key", handshake::generate_key())
+        .header("Sec-WebSocket-Version", "13");
+    for (name, value) in headers {
+        req = req.header(*name, *value);
     }
     let (ws, _) = handshake::client(&SpawnExecutor, req.body(Empty::<Bytes>::new()).unwrap(), stream).await?;
     Ok(ws)

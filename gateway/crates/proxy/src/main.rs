@@ -1,25 +1,33 @@
 //! `postgrejs-gateway`: accepts WebSocket connections from postgrejs in a browser and relays each
-//! one to PostgreSQL. This is classic mode: the proxy connects to the databases itself, picking the
-//! server by the database each login names. Each login opens a session, kept in this proxy's
-//! memory or in the state database every proxy shares; the agent comes later
-//! (docs/decisions/gateway.md, "Phases"). The settings are read by [`config`].
+//! one to PostgreSQL, picking the server by the database each login names. A database is reached
+//! through an agent that registered it over its tunnel when there is one, and otherwise directly,
+//! through its `[[upstream]]` (docs/decisions/gateway-phase4.md). Each login opens a session, kept
+//! in this proxy's memory or in the state database every proxy shares. The settings are read by
+//! [`config`].
 
 mod config;
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::Parser;
-use config::{Args, Settings};
+use config::{Args, Command, Settings};
+use postgrejs_gateway_core::agents::Agents;
 use postgrejs_gateway_core::log::{self, Level};
 use postgrejs_gateway_core::session::Sessions;
 use postgrejs_gateway_core::state::StateDb;
+use postgrejs_gateway_core::tunnel::{TunnelSettings, serve_agents};
 use postgrejs_gateway_core::{Config, Live, Origins, event, monitor, serve_live, session, tls};
+use postgrejs_gateway_protocol::keys::{self, Keys};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = Args::parse();
+    if let Some(Command::AgentKey { databases }) = &args.command {
+        return agent_key(databases);
+    }
     let settings = match config::load(&args) {
         Ok(settings) => settings,
         Err(errors) => {
@@ -71,7 +79,17 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
     let scheme = if tls.is_some() { "wss" } else { "ws" };
     println!("listening on {scheme}://{addr}");
 
+    let agents = Agents::new(match &settings.agents {
+        Some(a) => config::read_keys(&a.registration_keys_file).map_err(|errors| errors.join("; "))?,
+        None => Keys::default(),
+    });
+    let agents_live = match &settings.agents {
+        Some(a) => Some(listen_for_agents(a, &agents).await?),
+        None => None,
+    };
+
     let config = Config {
+        agents: agents.clone(),
         upstreams: upstreams.clone(),
         origins,
         tls,
@@ -110,7 +128,16 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
         }
     }
     let live = Live::new(&config);
-    let reloads = reload_on_hangup(args.clone(), settings, live.clone(), interval);
+    let reloads = reload_on_hangup(
+        args.clone(),
+        settings,
+        Running {
+            live: live.clone(),
+            agents,
+            agents_live,
+            interval,
+        },
+    );
     tokio::select! {
         result = serve_live(listener, config, sessions, live) => result?,
         () = shutdown_signal() => {}
@@ -120,16 +147,11 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
 }
 
 /// Reads the configuration again on every `SIGHUP` and applies what can change while the proxy
-/// runs: the origins, the TLS certificate (read from its files again even when their names are the
-/// same), the monitor interval and the log level. Everything else is reported as needing a
-/// restart. A configuration with errors leaves the running one as it was.
+/// runs: the origins, the TLS certificates of the relay and of the agents' listener (read from
+/// their files again even when their names are the same), the registration keys, the monitor
+/// interval and the log level. Everything else is reported as needing a restart. A configuration with errors leaves the running one as it was.
 #[cfg(unix)]
-fn reload_on_hangup(
-    args: Args,
-    mut current: Settings,
-    live: Live,
-    interval: watch::Sender<std::time::Duration>,
-) -> Option<tokio::task::JoinHandle<()>> {
+fn reload_on_hangup(args: Args, mut current: Settings, running: Running) -> Option<tokio::task::JoinHandle<()>> {
     use tokio::signal::unix::{SignalKind, signal};
     let mut hangups = match signal(SignalKind::hangup()) {
         Ok(hangups) => hangups,
@@ -155,24 +177,25 @@ fn reload_on_hangup(
                     continue;
                 }
             };
-            apply(&mut current, &next, &live, &interval);
+            apply(&mut current, &next, &running);
         }
     }))
 }
 
 #[cfg(not(unix))]
-fn reload_on_hangup(
-    _: Args,
-    _: Settings,
-    _: Live,
-    _: watch::Sender<std::time::Duration>,
-) -> Option<tokio::task::JoinHandle<()>> {
+fn reload_on_hangup(_: Args, _: Settings, _: Running) -> Option<tokio::task::JoinHandle<()>> {
     None
 }
 
 /// Applies to the running proxy what can change in `next`, and records it in `current`.
 #[cfg(unix)]
-fn apply(current: &mut Settings, next: &Settings, live: &Live, interval: &watch::Sender<std::time::Duration>) {
+fn apply(current: &mut Settings, next: &Settings, running: &Running) {
+    let Running {
+        live,
+        agents,
+        agents_live,
+        interval,
+    } = running;
     for name in next.needs_restart(current) {
         event!(
             Warn, "restart_needed", { setting: name },
@@ -192,6 +215,31 @@ fn apply(current: &mut Settings, next: &Settings, live: &Live, interval: &watch:
             Err(e) => event!(Error, "reload_failed", { error: e.to_string() }, "reload: TLS: {e}"),
         }
     }
+    if let (Some(next_agents), Some(current_agents)) = (&next.agents, &mut current.agents) {
+        // Read again even when the file name is the same: the file is what changes.
+        match config::read_keys(&next_agents.registration_keys_file) {
+            Ok(keys) => {
+                let count = keys.len();
+                let closed = agents.set_keys(keys);
+                current_agents.registration_keys_file = next_agents.registration_keys_file.clone();
+                event!(
+                    Info, "keys_reloaded", { keys: count, closed: closed },
+                    "reload: {count} registration keys; closed {closed} agents' tunnels"
+                );
+            }
+            Err(errors) => {
+                for e in &errors {
+                    event!(Error, "reload_failed", { error: e }, "reload: {e}");
+                }
+            }
+        }
+        if let (Some(files), Some(_), Some(live)) = (&next_agents.tls, &current_agents.tls, agents_live) {
+            match tls::server_config(&files.cert, &files.key).and_then(|c| live.set_tls(c)) {
+                Ok(()) => current_agents.tls = next_agents.tls.clone(),
+                Err(e) => event!(Error, "reload_failed", { error: e.to_string() }, "reload: agents' TLS: {e}"),
+            }
+        }
+    }
     if next.monitor_interval != current.monitor_interval {
         let _ = interval.send(next.monitor_interval);
         current.monitor_interval = next.monitor_interval;
@@ -205,6 +253,73 @@ fn apply(current: &mut Settings, next: &Settings, live: &Live, interval: &watch:
         Info, "reloaded", { log_level: level.as_str() },
         "reloaded the configuration"
     );
+}
+
+/// What a reload can change in the running proxy.
+struct Running {
+    /// The relay's origins and certificate.
+    live: Live,
+    /// The agents, and the keys they are checked against.
+    agents: Arc<Agents>,
+    /// The agents' listener's certificate, when there is that listener.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    agents_live: Option<Live>,
+    /// The monitors' interval.
+    interval: watch::Sender<std::time::Duration>,
+}
+
+/// Binds the agents' listener and serves it in the background. Returns its certificate, for a
+/// reload to replace.
+async fn listen_for_agents(
+    settings: &config::AgentsSettings,
+    agents: &Arc<Agents>,
+) -> Result<Live, postgrejs_gateway_core::Error> {
+    let tls = match &settings.tls {
+        Some(files) => Some(tls::server_config(&files.cert, &files.key)?),
+        None => None,
+    };
+    let listener = TcpListener::bind(&settings.listen)
+        .await
+        .map_err(|e| format!("cannot listen for agents on {}: {e}", settings.listen))?;
+    let addr = listener
+        .local_addr()
+        .map_err(|e| format!("cannot read the agents' listening address: {e}"))?;
+    if tls.is_none() && !addr.ip().is_loopback() {
+        event!(
+            Warn, "no_tls", { address: addr.to_string() },
+            "warning: listening for agents on {addr} without TLS; registration keys and data cross the network in clear text. Pass --agents-tls-cert and --agents-tls-key."
+        );
+    }
+    let scheme = if tls.is_some() { "wss" } else { "ws" };
+    println!("agents listening on {scheme}://{addr}");
+    let live = Live::with(Origins::any(), tls);
+    let serving = live.clone();
+    let agents = agents.clone();
+    tokio::spawn(async move {
+        if let Err(e) = serve_agents(listener, serving, agents, TunnelSettings::default()).await {
+            event!(Error, "agents_listener_failed", { error: e.to_string() }, "agents' listener: {e}");
+        }
+    });
+    Ok(live)
+}
+
+/// Prints a new registration key and the line of the registration key file that admits it to
+/// `databases`.
+fn agent_key(databases: &[String]) -> ExitCode {
+    let names: Vec<&str> = databases.iter().map(String::as_str).collect();
+    let key = keys::generate();
+    let line = keys::file_line(&key, &names);
+    if let Err(errors) = Keys::parse(&line) {
+        for e in errors {
+            eprintln!("{}", e.trim_start_matches("line 1: "));
+        }
+        return ExitCode::FAILURE;
+    }
+    eprintln!("The key, for the agent (PGAGENT_REGISTRATION_KEY); keep it secret:");
+    println!("{key}");
+    eprintln!("The line for the proxy's registration key file:");
+    println!("{line}");
+    ExitCode::SUCCESS
 }
 
 /// What this proxy calls itself in the state database's key table: the host and the process.

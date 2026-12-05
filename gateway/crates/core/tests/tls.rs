@@ -9,9 +9,13 @@ use common::{
     status_line,
 };
 use fastwebsockets::OpCode;
+use postgrejs_gateway_core::agents::Agents;
 use postgrejs_gateway_core::session::Sessions;
-use postgrejs_gateway_core::{Config, Live, serve_live, tls};
-use tokio::io::AsyncWriteExt;
+use postgrejs_gateway_core::tunnel::{TunnelSettings, serve_agents};
+use postgrejs_gateway_core::{Config, Live, Origins, serve_live, tls};
+use postgrejs_gateway_protocol::TUNNEL_SUBPROTOCOL;
+use postgrejs_gateway_protocol::keys::{Keys, generate};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
@@ -86,6 +90,55 @@ async fn serves_a_certificate_it_is_given_while_it_runs() {
     live.set_tls(new.server.clone()).unwrap();
     assert!(handshake(new.client.clone()).await);
     assert!(!handshake(old.client.clone()).await);
+}
+
+/// The agents' listener behind TLS: it answers a tunnel handshake only inside TLS, and serves a
+/// certificate it is given while it runs.
+#[tokio::test]
+async fn serves_the_agents_listener_over_tls() {
+    let old = self_signed();
+    let new = self_signed();
+    let live = Live::with(Origins::any(), Some(old.server.clone()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(serve_agents(
+        listener,
+        live.clone(),
+        Agents::new(Keys::default()),
+        TunnelSettings::default(),
+    ));
+
+    let handshake = |client| async move {
+        let stream = TcpStream::connect(addr).await.unwrap();
+        let name = ServerName::try_from("127.0.0.1").unwrap();
+        let mut tls = TlsConnector::from(client).connect(name, stream).await.ok()?;
+        let request = format!(
+            "GET / HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: upgrade\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Protocol: {TUNNEL_SUBPROTOCOL}\r\nAuthorization: Bearer {}\r\n\r\n",
+            generate()
+        );
+        tls.write_all(request.as_bytes()).await.unwrap();
+        let mut line = String::new();
+        timeout(WAIT, BufReader::new(tls).read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap();
+        Some(line.trim_end().to_string())
+    };
+    assert_eq!(
+        handshake(old.client.clone()).await.unwrap(),
+        "HTTP/1.1 401 Unauthorized"
+    );
+    let plain = status_line(addr, &format!("GET / HTTP/1.1\r\nHost: {addr}")).await;
+    assert!(!plain.starts_with("HTTP/1.1"), "{plain}");
+
+    live.set_tls(new.server.clone()).unwrap();
+    assert_eq!(handshake(old.client.clone()).await, None);
+    assert_eq!(
+        handshake(new.client.clone()).await.unwrap(),
+        "HTTP/1.1 401 Unauthorized"
+    );
 }
 
 #[test]

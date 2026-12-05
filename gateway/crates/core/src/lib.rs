@@ -22,6 +22,7 @@
 //! A login goes to the server [`Upstreams`] names for its database. A cancel request goes to the
 //! server whose backend it names, or to every server when the relay does not know the backend.
 
+pub mod agents;
 pub mod log;
 pub mod monitor;
 mod origin;
@@ -29,6 +30,7 @@ pub mod session;
 pub mod state;
 pub mod tls;
 pub mod token;
+pub mod tunnel;
 pub mod upstream;
 pub mod wire;
 
@@ -40,6 +42,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
+use agents::{Agents, ConnRead, ConnWrite, Target};
 use bytes::Bytes;
 use fastwebsockets::{Frame, OpCode, Payload, WebSocket, WebSocketError, WebSocketRead, WebSocketWrite, upgrade};
 use http_body_util::Empty;
@@ -51,8 +54,7 @@ use hyper::{Request, Response, StatusCode, header};
 use hyper_util::rt::TokioIo;
 use session::{Membership, Sessions};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 use tokio_rustls::TlsAcceptor;
@@ -68,6 +70,9 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub struct Config {
     /// The PostgreSQL servers connections are relayed to, by database.
     pub upstreams: Upstreams,
+    /// The agents with a tunnel to this proxy (see [`tunnel`]). A login for a database an agent
+    /// serves goes through it before any of `upstreams`.
+    pub agents: Arc<Agents>,
     /// The browser origins that may connect.
     pub origins: Origins,
     /// Serves `wss://` with this configuration when set, plain `ws://` when not.
@@ -102,7 +107,7 @@ pub const CLOSE_SESSION_ENDED: u16 = 4003;
 const CLOSE_GRACE: Duration = Duration::from_secs(5);
 
 /// How long a client has to finish the TLS handshake.
-const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The size of the buffer each connection reads PostgreSQL's bytes into. A read sends at most
 /// this many bytes of PostgreSQL's in one frame.
@@ -189,10 +194,16 @@ struct LiveSettings {
 impl Live {
     /// The origins and certificate of `config`, as the relay starts with them.
     pub fn new(config: &Config) -> Self {
+        Self::with(config.origins.clone(), config.tls.clone())
+    }
+
+    /// These origins and this certificate. The agents' listener, which no browser reaches, uses
+    /// only the certificate.
+    pub fn with(origins: Origins, tls: Option<Arc<ServerConfig>>) -> Self {
         Self {
             inner: Arc::new(RwLock::new(LiveSettings {
-                origins: config.origins.clone(),
-                tls: config.tls.clone().map(TlsAcceptor::from),
+                origins,
+                tls: tls.map(TlsAcceptor::from),
             })),
         }
     }
@@ -310,6 +321,7 @@ async fn handle(
             Ok(ws) => {
                 let route = Route {
                     upstreams: &shared.config.upstreams,
+                    agents: &shared.config.agents,
                     keys: &shared.keys,
                 };
                 relay(ws, route, id, shared.sessions.clone(), token).await
@@ -356,7 +368,18 @@ struct Pending {
 #[derive(Debug, Clone, Copy)]
 pub struct Route<'a> {
     pub upstreams: &'a Upstreams,
+    pub agents: &'a Arc<Agents>,
     pub keys: &'a Arc<BackendKeys>,
+}
+
+impl Route<'_> {
+    /// Where a login for `database` goes: an agent that serves it, else the upstream that takes it.
+    fn target(&self, database: &str) -> Option<Target> {
+        if let Some(link) = self.agents.pick(database) {
+            return Some(Target::Agent(link));
+        }
+        self.upstreams.route(database).map(|a| Target::Address(a.to_string()))
+    }
 }
 
 /// Relays one WebSocket, connection number `id`, to a new TCP connection to the server `route`
@@ -404,7 +427,7 @@ where
     };
     let (pending, upstream) = match first {
         FirstMessage::Startup(startup) => {
-            let Some(upstream) = route.upstreams.route(&startup.database) else {
+            let Some(upstream) = route.target(&startup.database) else {
                 let database = &startup.database;
                 event!(
                     Warn, "unknown_database", { connection: id, role: startup.user, database: database },
@@ -456,23 +479,22 @@ where
                 }
                 Some(Ok(claims)) => Some(claims.sid),
             };
-            (Some(Pending { startup, joining }), upstream.to_string())
+            (Some(Pending { startup, joining }), upstream)
         }
         FirstMessage::Cancel(key) => {
             event!(Info, "cancel_request", { connection: id }, "connection {id} is a cancel request");
             match route.keys.find(&key) {
                 Some(upstream) => (None, upstream),
-                None => return broadcast_cancel(ws, route.upstreams, &received).await,
+                None => return broadcast_cancel(ws, route, &received).await,
             }
         }
         FirstMessage::EncryptionRequest => unreachable!("read_first_message declines these"),
     };
-    let upstream = upstream.as_str();
     // Frames the client sends while this connects wait in the WebSocket's socket and are read
     // afterwards, so a cancel request - one frame followed at once by a close - still reaches
     // PostgreSQL. The Node test relay lost it in three runs of five by dropping queued bytes.
-    let tcp = match TcpStream::connect(upstream).await {
-        Ok(tcp) => tcp,
+    let (tcp_read, mut tcp_write) = match upstream.connect().await {
+        Ok(halves) => halves,
         Err(e) => {
             let _ = ws
                 .write_frame(Frame::close(CLOSE_INTERNAL_ERROR, b"upstream unreachable"))
@@ -480,8 +502,6 @@ where
             return Err(format!("cannot connect to {upstream}: {e}").into());
         }
     };
-    tcp.set_nodelay(true)?;
-    let (tcp_read, mut tcp_write) = tcp.into_split();
     tcp_write.write_all(&received).await?;
     let (ws_read, ws_write) = ws.split(tokio::io::split);
     let writer = Arc::new(Mutex::new(Writer {
@@ -509,7 +529,7 @@ where
         renew_at: None,
         renew_due: false,
         keys: route.keys.clone(),
-        upstream: upstream.to_string(),
+        upstream,
         registered: None,
     }
     .run(tcp_read)
@@ -534,21 +554,26 @@ where
 /// once each has hung up. A server ignores a key that is not its own, so only the one holding the
 /// backend acts on it. This happens when the connection being cancelled runs on another proxy
 /// behind the same address.
-async fn broadcast_cancel<S>(mut ws: WebSocket<S>, upstreams: &Upstreams, request: &[u8]) -> Result<(), Error>
+async fn broadcast_cancel<S>(mut ws: WebSocket<S>, route: Route<'_>, request: &[u8]) -> Result<(), Error>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
+    let targets = route
+        .upstreams
+        .addresses()
+        .into_iter()
+        .map(|a| Target::Address(a.to_string()))
+        .chain(route.agents.links().into_iter().map(Target::Agent));
     let mut sends = tokio::task::JoinSet::new();
-    for address in upstreams.addresses() {
-        let address = address.to_string();
+    for target in targets {
         let request = request.to_vec();
         sends.spawn(async move {
-            let mut tcp = TcpStream::connect(&address).await?;
-            tcp.write_all(&request).await?;
-            tcp.shutdown().await?;
+            let (mut read, mut write) = target.connect().await?;
+            write.write_all(&request).await?;
+            write.shutdown().await?;
             // The server answers a cancel request by closing the connection.
             let mut rest = Vec::new();
-            let _ = tokio::time::timeout(CLOSE_GRACE, tcp.read_to_end(&mut rest)).await;
+            let _ = tokio::time::timeout(CLOSE_GRACE, read.read_to_end(&mut rest)).await;
             Ok::<(), std::io::Error>(())
         });
     }
@@ -611,14 +636,14 @@ where
 
 /// The writing half of a connection's WebSocket, shared by both directions: PostgreSQL's bytes go
 /// out through it, and so do the pongs and the close reply the reading side owes the client.
-struct Writer<W> {
+pub(crate) struct Writer<W> {
     ws: WebSocketWrite<W>,
     /// Set once a close frame has gone out; nothing is sent after it.
     closed: bool,
 }
 
 impl<W: AsyncWrite + Unpin> Writer<W> {
-    async fn send(&mut self, frame: Frame<'_>) -> Result<(), WebSocketError> {
+    pub(crate) async fn send(&mut self, frame: Frame<'_>) -> Result<(), WebSocketError> {
         if self.closed {
             return Ok(());
         }
@@ -635,7 +660,7 @@ impl<W: AsyncWrite + Unpin> Writer<W> {
 async fn client_to_upstream<R, W>(
     mut ws: WebSocketRead<R>,
     writer: Arc<Mutex<Writer<W>>>,
-    mut tcp: OwnedWriteHalf,
+    mut tcp: ConnWrite,
     sessions: Arc<Sessions>,
     joined: Arc<OnceLock<String>>,
 ) -> Result<(), Error>
@@ -701,7 +726,7 @@ struct Outbound<W> {
     /// Where cancel requests learn which server holds this connection's backend.
     keys: Arc<BackendKeys>,
     /// The server this connection is relayed to.
-    upstream: String,
+    upstream: Target,
     /// This connection's backend in `keys`, once the server has sent `BackendKeyData`.
     registered: Option<Registered>,
 }
@@ -719,7 +744,7 @@ impl<W: AsyncWrite + Unpin> Outbound<W> {
     /// After a `StartupMessage` it also finds where each of the server's messages ends, logs the
     /// login once the server has settled it, and puts the session's token before the first
     /// `ReadyForQuery` and again whenever it is due.
-    async fn run(mut self, mut tcp: OwnedReadHalf) -> Result<(), Error> {
+    async fn run(mut self, mut tcp: ConnRead) -> Result<(), Error> {
         let mut buf = vec![0u8; READ_BUFFER];
         // A cancel request gets no answer, so there is nothing to split.
         let mut splitter = self.pending.is_some().then(|| Splitter::capturing(b'K'));
