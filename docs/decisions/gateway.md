@@ -316,6 +316,18 @@ unread. The login counts as successful at the first `ReadyForQuery`, not at `Aut
 PostgreSQL sends `AuthenticationOk` before it checks that the database exists and that the role
 may log in, and the Rust tests against a real server showed a missing database failing after it.
 
+The second step adds sessions, in the proxy's memory. A login opens one, and the token reaches the
+client as the `ParameterStatus` the phase 3 design describes, before the first `ReadyForQuery`; a
+renewal waits for the end of whatever message the server is in the middle of. A connection that
+presents a token in its subprotocol list joins that session. Two cases the design left open were
+settled in the code. A token that fails any check (signature, expiry, a session that has ended)
+closes the connection with 4003 before PostgreSQL sees it, the same code as a revoked session,
+because either way the session the client thought it had is gone. A token for another role or
+database closes it with 1008, a policy violation, since that is a client mistake or an attack
+rather than the end of a session. The tokens are signed with `ring`, already in the tree under
+rustls, and the log lines now say "connection" for a WebSocket and keep "session" for a login
+session.
+
 ## Still open
 
 The state database, the token's lifetime and where the browser keeps the token were settled for

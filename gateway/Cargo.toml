@@ -18,6 +18,7 @@ publish = false
 
 [workspace.dependencies]
 postgrejs-gateway-core = { path = "crates/core" }
+base64 = "0.23.1"
 bytes = "1.12.2"
 clap = { version = "4.6.10", features = ["derive"] }
 # `unstable-split` for `WebSocket::split`: the relay reads the client and writes PostgreSQL's
@@ -29,6 +30,10 @@ hyper-util = { version = "0.1.21", features = ["tokio"] }
 # rustls through tokio-rustls, on ring: see crates/core/src/tls.rs.
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
 rcgen = "0.14.10"
+# Ed25519 for the session tokens, and the random session ids and key ids. Already in the tree
+# under rustls, so the tokens add no second crypto library.
+ring = "0.17.14"
+serde_json = "1.0.154"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
 
 [profile.release]

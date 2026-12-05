@@ -100,10 +100,34 @@ postgrejs-gateway --listen 0.0.0.0:8443 --upstream 10.0.0.5:5432 \
   that sends no `Origin` header is not a browser and is let through: such a client could send any
   origin it liked, so only PostgreSQL's own authentication can keep it out.
 - `--listen` defaults to `127.0.0.1:8080`. The proxy prints the address it listens on, and one line
-  for each session opened and closed. It also logs how each login ended, with the role and the
-  database, as `session 3 logged in as alice to shop` or `session 3 login as alice to shop failed`.
-  It connects to PostgreSQL only once the client's first message has arrived, so a WebSocket that
-  sends nothing never reaches the database.
+  for each connection opened and closed. It also logs how each login ended, with the role and the
+  database, as `connection 3 logged in as alice to shop, session <id>` or
+  `connection 3 login as alice to shop failed`. It connects to PostgreSQL only once the client's
+  first message has arrived, so a WebSocket that sends nothing never reaches the database.
+- `--token-lifetime`, `--token-renewal`, `--session-idle` and `--session-lifetime` set how long
+  sessions and their tokens live (below). They take a number with `s`, `m` or `h`, and default to
+  `10m`, `6m`, `30m` and `12h`.
+
+### Sessions
+
+Every login through the proxy opens a session. Just before the first `ReadyForQuery`, the proxy
+hands the client a token for it as a `ParameterStatus` named `postgrejs.gateway_token`, so postgrejs
+finds it in `connection.sessionParameters`. While the connection is open, a fresh token follows
+every `--token-renewal`. A login that fails gets no token.
+
+A client that opens another WebSocket with the subprotocols `postgrejs.v1` and
+`postgrejs.token.<token>` joins the same session. It still logs in to PostgreSQL as usual. The
+proxy first checks the token, and the role and database of the login against it. A token that is
+expired, unknown or for an ended session closes the WebSocket with code `4003`. A token for another
+role or database closes it with `1008`. PostgreSQL sees neither.
+
+A client that closes its WebSocket with code `4001` logs out: the proxy ends the whole session and
+closes its other connections with `4003`. A session also ends `--session-idle` after its last
+connection closes, and `--session-lifetime` after its login, open connections or not.
+
+The proxy keeps sessions in its own memory for now, and says so when it starts. Run one instance:
+a second one would not know the first one's sessions, and a restart ends them all. postgrejs does
+not use the token yet.
 
 ## Security
 

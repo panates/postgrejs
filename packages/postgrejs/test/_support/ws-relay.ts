@@ -37,8 +37,8 @@ export async function startWsRelay(): Promise<WsRelay> {
 
 /**
  * Runs the `postgrejs-gateway` binary at `bin`, listening on a free port. It
- * prints its address to standard output, and one line per session to standard
- * error, which is how `sessions` is counted.
+ * prints its address to standard output, and a line for each connection it
+ * opens to standard error, which is how `sessions` is counted.
  */
 async function startGateway(
   bin: string,
@@ -63,7 +63,7 @@ async function startGateway(
     },
   };
   readline.createInterface({ input: child.stderr! }).on('line', line => {
-    if (/^session \d+ opened/.test(line)) relay.sessions++;
+    if (/^connection \d+ opened/.test(line)) relay.sessions++;
     else if (process.env.POSTGREJS_GATEWAY_LOG) console.error(line);
   });
   relay.url = await new Promise<string>((resolve, reject) => {

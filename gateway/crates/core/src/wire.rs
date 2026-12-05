@@ -3,7 +3,7 @@
 //!
 //! Nothing here buffers a whole message from the server. The relay forwards PostgreSQL's bytes as
 //! they arrive and only keeps count of where each message ends, reading the 5-byte header of each
-//! one (and the 4 bytes after it for an authentication message).
+//! one.
 
 use std::fmt;
 
@@ -121,19 +121,15 @@ pub struct Header {
     pub kind: u8,
     /// The length that follows the type, itself included.
     pub len: u32,
-    /// For an authentication message, the request code: 0 is `AuthenticationOk`.
-    pub auth: Option<u32>,
 }
 
 /// Finds where each of the server's messages ends, across reads that split them anywhere.
 #[derive(Debug, Default)]
 pub struct Splitter {
-    /// The header of the current message, and the auth code after it when it is an `R`.
-    head: [u8; 9],
+    /// The header of the current message.
+    head: [u8; 5],
     /// How many bytes of `head` have arrived.
     filled: usize,
-    /// How many bytes of `head` to read: 5, or 9 for an authentication message.
-    want: usize,
     /// Whether `head` is complete and the rest of the message is being skipped.
     in_body: bool,
     /// The bytes of the current message still to come after `head`.
@@ -142,10 +138,12 @@ pub struct Splitter {
 
 impl Splitter {
     pub fn new() -> Self {
-        Self {
-            want: 5,
-            ..Self::default()
-        }
+        Self::default()
+    }
+
+    /// Whether the next byte is the first of a message: where the relay may put one of its own.
+    pub fn at_boundary(&self) -> bool {
+        self.filled == 0 && !self.in_body
     }
 
     /// Reads `chunk` from `*pos` up to the end of the next message and returns that message's
@@ -156,44 +154,32 @@ impl Splitter {
     ///
     /// When a message's length is shorter than the length field itself.
     pub fn next(&mut self, chunk: &[u8], pos: &mut usize) -> Result<Option<Header>, ProtocolError> {
-        loop {
-            if !self.in_body {
-                let take = (self.want - self.filled).min(chunk.len() - *pos);
-                self.head[self.filled..self.filled + take].copy_from_slice(&chunk[*pos..*pos + take]);
-                self.filled += take;
-                *pos += take;
-                if self.filled < self.want {
-                    return Ok(None);
-                }
-                if self.want == 5 {
-                    let len = self.len();
-                    if len < 4 {
-                        return Err(ProtocolError("invalid message length from the server"));
-                    }
-                    if self.head[0] == b'R' && len >= 8 {
-                        self.want = 9;
-                        continue;
-                    }
-                }
-                self.in_body = true;
-                self.left = 1 + self.len() as usize - self.filled;
-            }
-            let take = self.left.min(chunk.len() - *pos);
+        if !self.in_body {
+            let take = (5 - self.filled).min(chunk.len() - *pos);
+            self.head[self.filled..self.filled + take].copy_from_slice(&chunk[*pos..*pos + take]);
+            self.filled += take;
             *pos += take;
-            self.left -= take;
-            if self.left > 0 {
+            if self.filled < 5 {
                 return Ok(None);
             }
-            let header = Header {
-                kind: self.head[0],
-                len: self.len(),
-                auth: (self.want == 9).then(|| u32::from_be_bytes(self.head[5..9].try_into().expect("four bytes"))),
-            };
-            self.filled = 0;
-            self.want = 5;
-            self.in_body = false;
-            return Ok(Some(header));
+            if self.len() < 4 {
+                return Err(ProtocolError("invalid message length from the server"));
+            }
+            self.in_body = true;
+            self.left = self.len() as usize - 4;
         }
+        let take = self.left.min(chunk.len() - *pos);
+        *pos += take;
+        self.left -= take;
+        if self.left > 0 {
+            return Ok(None);
+        }
+        self.filled = 0;
+        self.in_body = false;
+        Ok(Some(Header {
+            kind: self.head[0],
+            len: self.len(),
+        }))
     }
 
     fn len(&self) -> u32 {
@@ -210,15 +196,15 @@ pub enum Login {
     Failed,
 }
 
-/// Decides the login from the server's messages after a `StartupMessage`: `Some` for the message
-/// that settles it, `None` for every other.
+/// Decides the login from the type of each of the server's messages after a `StartupMessage`:
+/// `Some` for the message that settles it, `None` for every other.
 ///
 /// `AuthenticationOk` does not settle it. PostgreSQL sends it once the password checks out and
 /// only then looks at the rest: whether the database exists, whether the role may log in at all
 /// (`NOLOGIN`, `VALID UNTIL`), connection limits. Any of these still ends the login with an
 /// `ErrorResponse`, so only the first `ReadyForQuery` means the session is open.
-pub fn login_outcome(header: &Header) -> Option<Login> {
-    match header.kind {
+pub fn login_outcome(kind: u8) -> Option<Login> {
+    match kind {
         b'Z' => Some(Login::Succeeded),
         b'E' => Some(Login::Failed),
         _ => None,
@@ -308,13 +294,7 @@ mod tests {
         stream.extend(message(b'S', b"server_version\x0018\x00"));
         stream.extend(message(b'Z', b"I"));
         stream.extend(message(b'1', b""));
-        let expected = [
-            (b'R', Some(10)),
-            (b'R', Some(0)),
-            (b'S', None),
-            (b'Z', None),
-            (b'1', None),
-        ];
+        let expected = *b"RRSZ1";
 
         // Every way of cutting the stream in two, then one byte at a time.
         let cuts: Vec<Vec<usize>> = (0..=stream.len())
@@ -329,16 +309,17 @@ mod tests {
                 let chunk = &stream[start..end];
                 let mut pos = 0;
                 while let Some(h) = splitter.next(chunk, &mut pos).unwrap() {
-                    got.push((h.kind, h.auth, start + pos));
+                    got.push((h.kind, start + pos));
+                    assert!(splitter.at_boundary());
                 }
                 assert_eq!(pos, chunk.len());
                 start = end;
             }
-            let kinds: Vec<_> = got.iter().map(|&(k, a, _)| (k, a)).collect();
+            let kinds: Vec<_> = got.iter().map(|&(k, _)| k).collect();
             assert_eq!(kinds, expected);
             // Each message is reported where it ends.
-            assert_eq!(got[0].2, 9);
-            assert_eq!(got.last().unwrap().2, stream.len());
+            assert_eq!(got[0].1, 9);
+            assert_eq!(got.last().unwrap().1, stream.len());
         }
     }
 
@@ -350,11 +331,10 @@ mod tests {
 
     #[test]
     fn settles_the_login_on_ready_for_query_or_an_error() {
-        let h = |kind, auth| Header { kind, len: 8, auth };
-        assert_eq!(login_outcome(&h(b'R', Some(10))), None);
-        assert_eq!(login_outcome(&h(b'R', Some(0))), None);
-        assert_eq!(login_outcome(&h(b'S', None)), None);
-        assert_eq!(login_outcome(&h(b'Z', None)), Some(Login::Succeeded));
-        assert_eq!(login_outcome(&h(b'E', None)), Some(Login::Failed));
+        for kind in *b"RSKN" {
+            assert_eq!(login_outcome(kind), None);
+        }
+        assert_eq!(login_outcome(b'Z'), Some(Login::Succeeded));
+        assert_eq!(login_outcome(b'E'), Some(Login::Failed));
     }
 }

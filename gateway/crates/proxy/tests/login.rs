@@ -75,11 +75,11 @@ impl Proxy {
         handshake::client(&SpawnExecutor, req, stream).await.unwrap().0
     }
 
-    /// The next line on standard error that is not a session opening or closing.
+    /// The next line on standard error about a connection, other than its opening or closing.
     async fn next_event(&mut self) -> String {
         loop {
             let line = timeout(WAIT, self.stderr.next_line()).await.unwrap().unwrap().unwrap();
-            if !line.contains(" opened from ") && !line.contains(" closed") {
+            if line.starts_with("connection ") && !line.contains(" opened from ") && !line.contains(" closed") {
                 return line;
             }
         }
@@ -138,7 +138,10 @@ async fn logs_a_login_the_server_accepts() {
     reply.extend(server_message(b'K', &[0; 8]));
     reply.extend(server_message(b'Z', b"I"));
     let event = login_against_fake("alice", "shop", &reply).await;
-    assert_eq!(event, "session 1 logged in as alice to shop");
+    assert!(
+        event.starts_with("connection 1 logged in as alice to shop, session "),
+        "{event}"
+    );
 }
 
 #[tokio::test]
@@ -146,7 +149,7 @@ async fn logs_a_login_the_server_refuses() {
     let mut reply = server_message(b'R', &10u32.to_be_bytes());
     reply.extend(server_message(b'E', b"SFATAL\x00C28P01\x00\x00"));
     let event = login_against_fake("alice", "shop", &reply).await;
-    assert_eq!(event, "session 1 login as alice to shop failed");
+    assert_eq!(event, "connection 1 login as alice to shop failed");
 }
 
 /// PostgreSQL checks the database, `NOLOGIN` and `VALID UNTIL` only after `AuthenticationOk`.
@@ -155,7 +158,7 @@ async fn logs_a_login_refused_after_authentication() {
     let mut reply = server_message(b'R', &0u32.to_be_bytes());
     reply.extend(server_message(b'E', b"SFATAL\x00C3D000\x00\x00"));
     let event = login_against_fake("alice", "shop", &reply).await;
-    assert_eq!(event, "session 1 login as alice to shop failed");
+    assert_eq!(event, "connection 1 login as alice to shop failed");
 }
 
 #[tokio::test]
@@ -170,7 +173,7 @@ async fn logs_a_cancel_request() {
         .write_frame(Frame::binary(Payload::Borrowed(&cancel)))
         .await
         .unwrap();
-    assert_eq!(proxy.next_event().await, "session 1 is a cancel request");
+    assert_eq!(proxy.next_event().await, "connection 1 is a cancel request");
 }
 
 /// The same two outcomes from a real PostgreSQL.
@@ -188,7 +191,27 @@ async fn logs_logins_against_a_real_server() {
         .write_frame(Frame::binary(Payload::Borrowed(&startup)))
         .await
         .unwrap();
-    assert_eq!(proxy.next_event().await, "session 1 logged in as postgres to postgres");
+    let event = proxy.next_event().await;
+    assert!(
+        event.starts_with("connection 1 logged in as postgres to postgres, session "),
+        "{event}"
+    );
+    // The token comes as the last message before `ReadyForQuery`.
+    let mut stream = Vec::new();
+    while !stream.ends_with(b"Z\x00\x00\x00\x05I") {
+        let frame = timeout(WAIT, client.read_frame()).await.unwrap().unwrap();
+        stream.extend_from_slice(&frame.payload);
+    }
+    let before_ready = &stream[..stream.len() - 6];
+    let marker = b"postgrejs.gateway_token\x00";
+    let at = before_ready
+        .windows(marker.len())
+        .rposition(|w| w == marker)
+        .expect("the token");
+    // A ParameterStatus header right before the name, and nothing after its value.
+    assert_eq!(before_ready[at - 5], b'S');
+    let len = u32::from_be_bytes(before_ready[at - 4..at].try_into().unwrap()) as usize;
+    assert_eq!(at - 5 + 1 + len, before_ready.len());
     drop(client);
 
     let mut client = proxy.connect().await;
@@ -199,6 +222,6 @@ async fn logs_logins_against_a_real_server() {
         .unwrap();
     assert_eq!(
         proxy.next_event().await,
-        "session 2 login as postgres to postgrejs_gateway_no_such_database failed"
+        "connection 2 login as postgres to postgrejs_gateway_no_such_database failed"
     );
 }

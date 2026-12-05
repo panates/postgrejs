@@ -1,12 +1,14 @@
 //! `postgrejs-gateway`: accepts WebSocket connections from postgrejs in a browser and relays each
-//! one to PostgreSQL. This is classic mode: the proxy connects to the database itself. Sessions,
-//! tokens and the agent come later (docs/decisions/gateway.md, "Phases").
+//! one to PostgreSQL. This is classic mode: the proxy connects to the database itself. Each login
+//! opens a session, kept in this proxy's memory; the shared state database and the agent come later
+//! (docs/decisions/gateway.md, "Phases").
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::Parser;
-use postgrejs_gateway_core::{Config, Origins, serve, tls};
+use postgrejs_gateway_core::{Config, Origins, serve, session, tls};
 use tokio::net::TcpListener;
 
 /// Relays the PostgreSQL wire protocol from WebSocket clients to a PostgreSQL server.
@@ -35,6 +37,41 @@ struct Args {
     /// PEM file with the private key for wss://.
     #[arg(long, value_name = "FILE", requires = "tls_cert")]
     tls_key: Option<PathBuf>,
+
+    /// How long a session token is accepted, such as 10m. Units: s, m, h.
+    #[arg(long, value_name = "DURATION", default_value = "10m", value_parser = duration)]
+    token_lifetime: Duration,
+
+    /// How long after a token is issued its connection is sent a fresh one. Shorter than
+    /// --token-lifetime.
+    #[arg(long, value_name = "DURATION", default_value = "6m", value_parser = duration)]
+    token_renewal: Duration,
+
+    /// How long a session outlives its last connection.
+    #[arg(long, value_name = "DURATION", default_value = "30m", value_parser = duration)]
+    session_idle: Duration,
+
+    /// How long a session lives in all, counted from its login.
+    #[arg(long, value_name = "DURATION", default_value = "12h", value_parser = duration)]
+    session_lifetime: Duration,
+}
+
+/// Reads a duration such as `90s`, `10m` or `12h`.
+fn duration(text: &str) -> Result<Duration, String> {
+    let (number, unit) = text.split_at(text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len()));
+    let n: u64 = number
+        .parse()
+        .map_err(|_| format!("{text} is not a duration such as 10m"))?;
+    let seconds = match unit {
+        "s" => n,
+        "m" => n * 60,
+        "h" => n * 3600,
+        _ => return Err(format!("{text} is not a duration such as 10m: use s, m or h")),
+    };
+    if seconds == 0 {
+        return Err("a duration must be longer than zero".to_string());
+    }
+    Ok(Duration::from_secs(seconds))
 }
 
 #[tokio::main]
@@ -79,11 +116,22 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
+    if args.token_renewal >= args.token_lifetime {
+        eprintln!("--token-renewal must be shorter than --token-lifetime");
+        return ExitCode::FAILURE;
+    }
     let config = Config {
         upstream: args.upstream,
         origins,
         tls,
+        sessions: session::Settings {
+            token_lifetime: args.token_lifetime,
+            token_renewal: args.token_renewal,
+            idle_timeout: args.session_idle,
+            max_lifetime: args.session_lifetime,
+        },
     };
+    eprintln!("sessions are kept in this proxy's memory: run one instance only");
     tokio::select! {
         result = serve(listener, config) => match result {
             Ok(()) => ExitCode::SUCCESS,
@@ -116,4 +164,19 @@ async fn shutdown_signal() {
     }
     #[cfg(not(unix))]
     ctrl_c.await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_durations() {
+        assert_eq!(duration("90s"), Ok(Duration::from_secs(90)));
+        assert_eq!(duration("10m"), Ok(Duration::from_secs(600)));
+        assert_eq!(duration("12h"), Ok(Duration::from_secs(43_200)));
+        for bad in ["", "10", "m", "0s", "5d", "1.5h"] {
+            assert!(duration(bad).is_err(), "{bad}");
+        }
+    }
 }

@@ -46,6 +46,7 @@ pub fn config(upstream: String) -> Config {
         upstream,
         origins: Origins::any(),
         tls: None,
+        sessions: Default::default(),
     }
 }
 
@@ -76,6 +77,55 @@ pub async fn connect_tls(relay: SocketAddr, client: Arc<ClientConfig>) -> Client
     let name = ServerName::try_from("127.0.0.1").unwrap();
     let tls = TlsConnector::from(client).connect(name, stream).await.unwrap();
     handshake_over(tls, relay, None).await.unwrap()
+}
+
+/// A WebSocket client of the relay at `relay` asking for the subprotocols `protocols`, and the one
+/// the relay chose.
+pub async fn connect_with_protocols(relay: SocketAddr, protocols: &[&str]) -> (Client, Option<String>) {
+    let stream = TcpStream::connect(relay).await.unwrap();
+    let req = Request::builder()
+        .method("GET")
+        .uri(format!("http://{relay}/"))
+        .header(HOST, relay.to_string())
+        .header(UPGRADE, "websocket")
+        .header(CONNECTION, "upgrade")
+        .header("Sec-WebSocket-Key", handshake::generate_key())
+        .header("Sec-WebSocket-Version", "13")
+        .header("Sec-WebSocket-Protocol", protocols.join(", "))
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    let (ws, response) = handshake::client(&SpawnExecutor, req, stream).await.unwrap();
+    let chosen = response
+        .headers()
+        .get("Sec-WebSocket-Protocol")
+        .map(|v| v.to_str().unwrap().to_string());
+    (ws, chosen)
+}
+
+/// Reads frames from the relay until `count` whole server messages have arrived, and returns
+/// each one's type and body. Panics on a close frame.
+pub async fn read_messages(client: &mut Client, count: usize) -> Vec<(u8, Vec<u8>)> {
+    let mut buf = Vec::new();
+    let mut messages = Vec::new();
+    while messages.len() < count {
+        let frame = tokio::time::timeout(WAIT, client.read_frame()).await.unwrap().unwrap();
+        assert!(
+            matches!(frame.opcode, OpCode::Binary),
+            "expected a binary frame, got {:?}",
+            frame.opcode
+        );
+        buf.extend_from_slice(&frame.payload);
+        while buf.len() >= 5 {
+            let len = u32::from_be_bytes(buf[1..5].try_into().unwrap()) as usize;
+            if buf.len() < 1 + len {
+                break;
+            }
+            let msg: Vec<u8> = buf.drain(..1 + len).collect();
+            messages.push((msg[0], msg[5..].to_vec()));
+        }
+    }
+    assert!(buf.is_empty(), "a message was cut short");
+    messages
 }
 
 /// The WebSocket handshake on a stream that is already connected, sending `origin` if given.
