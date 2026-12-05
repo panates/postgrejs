@@ -353,6 +353,15 @@ through the agent. What it settled:
   query and answers `locked` when any role cannot log in. The proxy then ends those roles'
   sessions on that agent's databases. Two agents that serve one database are both asked.
 
+Step 6 is the release. The release workflow's binaries job builds `postgrejs-agent` beside
+`postgrejs-gateway` for the same five targets. Its Unix-only parts (the socket, `SIGHUP`, file
+permissions) each have a fallback on Windows that nothing else compiles, and a break the release
+found would come after npm had published. So the test workflow gained a job that builds both
+binaries on `windows-latest`, the runner the release uses. On Windows the agent reaches its server
+over TCP only. The agent's test of locked roles logs in as a role of its own, which CI's
+`pg_hba.conf` admits over the socket only, so CI gives it `PGGATEWAY_TEST_SOCKET`.
+`docs/BROWSER.md` explains how to run the agent, and gateway.md marks the phase done.
+
 ## Decided
 
 The user accepted every proposal on this page on 2026-12-05:

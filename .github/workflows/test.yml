@@ -457,12 +457,14 @@ jobs:
       - name: Lint the Rust workspace
         run: rman run lint
 
-      # PGGATEWAY_TEST_PG points the proxy's login tests at this job's server as well.
+      # PGGATEWAY_TEST_PG points the proxy's login tests at this job's server as well. The agent's
+      # tests log in as a role of their own through the socket, which pg_hba.conf trusts for all.
       - name: Run the Rust tests
         working-directory: gateway
         run: cargo test --workspace --locked
         env:
           PGGATEWAY_TEST_PG: 127.0.0.1:5432
+          PGGATEWAY_TEST_SOCKET: /var/run/postgresql
 
       # The whole suite, with the WebSocket tests relayed by the proxy instead of the Node relay.
       # The SCRAM and MD5 users are set, so the browser bundle logs in through the proxy with both.
@@ -497,3 +499,34 @@ jobs:
           INIT_PG: true
           LOGIN_MD5: postgrejs_test_md5
           LOGIN_SCRAM: postgrejs_test_scram
+
+  # The release builds both binaries for Windows as well, and nothing else here builds them there:
+  # the agent's Unix socket, SIGHUP and file permissions each have a fallback that only a Windows
+  # build compiles. A break found here costs a push; found by the release, it comes after npm has
+  # published.
+  gateway-windows:
+    name: Gateway binaries on Windows
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event_name == 'push' &&
+        !contains(github.event.head_commit.message, 'no-test')
+      )
+    # The runner the release's binaries job builds the Windows target on.
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo --version
+
+      - name: Build the binaries
+        working-directory: gateway
+        shell: bash
+        run: cargo build --locked --bin postgrejs-gateway --bin postgrejs-agent

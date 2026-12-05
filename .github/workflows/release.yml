@@ -116,10 +116,10 @@ jobs:
     with:
       build_script: rman build --ignore gateway
 
-  # postgrejs-gateway for linux musl (x86_64 and arm64), both macOS targets and Windows,
-  # attached to the GitHub Release the job above created, with a SHA256SUMS. It builds from the
-  # `v*` tag `rman version` left on main, so each binary reports the version that was released.
-  # postgrejs-agent joins the list once it exists; naming it before then would fail the build.
+  # postgrejs-gateway and postgrejs-agent for linux musl (x86_64 and arm64), both macOS targets
+  # and Windows, attached to the GitHub Release the job above created, with a SHA256SUMS. It builds
+  # from the `v*` tag `rman version` left on main, so each binary reports the version that was
+  # released. The agent on Windows reaches its server over TCP only: Unix sockets need a Unix system.
   binaries:
     needs: release
     if: needs.release.outputs.released == 'true'
@@ -128,4 +128,4 @@ jobs:
       contents: write
     with:
       workspace: gateway
-      binaries: postgrejs-gateway
+      binaries: postgrejs-gateway postgrejs-agent

@@ -283,6 +283,59 @@ for a `connect()` that failed, or when the gateway ended the session. Connection
 `Pool` do not use it, since the pool replaces a lost one; the pool's `listen()` connection does,
 and the pool emits `reconnect` too. The hook works the same with an ordinary TCP host.
 
+### Agents: a server the proxy cannot reach
+
+When nothing may connect to the database from outside, `postgrejs-agent` runs next to it and
+connects out to the proxy instead. It keeps one tunnel open, a WebSocket that carries every login
+the proxy routes to it, and opens a connection to its server for each. The release attaches it
+beside `postgrejs-gateway`. On Windows it reaches its server over TCP only.
+
+On the proxy, `--agents-listen` opens a port of its own for agents, apart from the one browsers
+use, and `--agents-tls-cert` with `--agents-tls-key` put it behind TLS. An agent proves itself with
+a registration key, and each key may register only the databases it names:
+
+```bash
+postgrejs-gateway agent-key shop accounting
+```
+
+This prints a key, for the agent, and a line for the file `--registration-keys-file` names, which
+holds only the key's hash. `*` instead of database names admits all of them. Deleting a line and
+sending the proxy `SIGHUP` closes the tunnels that used that key. A proxy with an agents' listener
+needs no `--upstream`.
+
+On the database host:
+
+```bash
+PGAGENT_KEY=pgak_... postgrejs-agent --gateway wss://gateway.example.com:9443 \
+  --backend-socket /var/run/postgresql --database shop --database accounting \
+  --monitor-url postgres://monitor@127.0.0.1/shop
+```
+
+- `--gateway` is the proxy's agents' listener. The agent checks its certificate against the
+  system's roots, or against `--ca-file`.
+- The key comes from `PGAGENT_KEY` or from the file `--key-file` names, never from a flag, which
+  would show it in the process list.
+- `--backend-socket` is PostgreSQL's socket directory, or the socket file. `--backend-address`
+  takes `host:port` instead.
+- `--database` names a database to serve; repeat it, or give `*` for every one that allows
+  connections.
+- `--monitor-url` is how the agent reads its server: the databases, the version, whether it is a
+  replica, and roles that can no longer log in. Any role will do.
+- `--config` takes a file instead, with the same names, as `postgrejs-agent --print-config` shows.
+  Its variables start with `PGAGENT_`.
+
+A login goes to an agent that serves its database as a primary, and only to an `--upstream` when
+no agent does. An agent reads its databases again every minute, so after a failover the proxy
+stops sending logins to the old primary within a minute. Every `--monitor-interval` the proxy asks
+each agent which roles of its sessions can no longer log in and ends their sessions, as the monitor
+URL does for an upstream; the proxy needs no URL of its own for an agent's database.
+
+With several proxies, the agent keeps a tunnel to each. They share a `--state-url`, and each one
+gives the address agents reach it at directly with `--agents-advertise 10.0.1.7:9443`. The agent
+dials the first through its `--gateway` name, which may be a load balancer, learns the others from
+it, and dials them directly. All of them must present a certificate for that name. A proxy that
+stops tells its agents first, and routes no new login to them.
+
 ## Security
 
 **A relay reachable from the internet makes the database reachable from the internet.** Anyone who
@@ -290,11 +343,12 @@ can open the WebSocket can try to log in. PostgreSQL's own authentication still 
 connection, but the server is now exposed to whoever finds the address.
 
 **A server that trusts the proxy would let anyone in.** If `pg_hba.conf` says `trust` for the
-address the proxy connects from, every login through the proxy gets in as any role it names,
-without a password. The proxy watches for this: when the server says `AuthenticationOk` before it
+address the proxy connects from, or `trust` or `peer` for the socket an agent uses, as many images
+do, every login through the proxy gets in as any role it names, without a password. The proxy watches for this: when the server says `AuthenticationOk` before it
 has asked for anything, the login is refused. A test setup whose server trusts everyone, on a
 network nobody else reaches, can pass `--allow-passwordless`; the proxy then warns once at
-startup.
+startup. An agent warns at startup when its server lets the monitor URL's role in without a
+password.
 
 **Credentials in a browser belong to whoever runs the browser.** A password compiled into a page
 is visible to every visitor. This fits when each user signs in with their own PostgreSQL role and

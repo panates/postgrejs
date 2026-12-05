@@ -71,7 +71,7 @@ and direct access to the database - without the internet-facing parser.
 ## The agent
 
 The agent opens outbound connections to the proxies and relays sessions from them to local backends
-over the Unix socket. It speaks one authenticated, multiplexed protocol to one kind of peer, the
+over the Unix socket or TCP. It speaks one authenticated, multiplexed protocol to one kind of peer, the
 proxy, and does not touch PostgreSQL's APIs while relaying, so a single-threaded event loop is
 enough and PostgreSQL's lack of thread safety does not come into it.
 
@@ -93,8 +93,9 @@ Several proxy instances behind one name is the first release, not a later one, b
 afterwards would change the token format, the tunnel protocol and the session store - all three
 break clients and installed agents.
 
-- **The tunnel.** An agent connected to one proxy is unreachable from the others. The agent resolves
-  the gateway's name to every address, keeps one tunnel to each, and resolves again periodically.
+- **The tunnel.** An agent connected to one proxy is unreachable from the others, so it keeps a
+  tunnel to each. Resolving the gateway's name to every address works only where DNS lists every
+  proxy, so phase 4 has the proxies list each other in the state database and tell their agents.
   Every proxy reaches every database directly, and the proxies need no mesh between them.
 - **Tokens** verify on any proxy (below).
 - **Sessions** live in a shared store with a cache in each proxy (below).
@@ -291,7 +292,7 @@ esbuild does, can come later and needs nothing new from rman.
 3. Sessions and tokens: the shared store, per-proxy keys, revocation over `NOTIFY`, closing live
    connections. Designed in [gateway-phase3.md](gateway-phase3.md).
 4. The agent binary and the tunnel protocol, with a tunnel to every proxy. Designed in
-   [gateway-phase4.md](gateway-phase4.md).
+   [gateway-phase4.md](gateway-phase4.md). Done, on `dev`.
 5. The PostgreSQL 18 `oauth` validator.
 6. The agent as a pgrx extension.
 
@@ -375,6 +376,14 @@ machine; containers also pass settings this way more often than as arguments.
 A configuration file followed the same day, once the user asked for several upstreams, a reload on
 `SIGHUP` and a JSON log: none of the three fits in flat flags. Its design and what was decided in
 the code are in [gateway-config.md](gateway-config.md).
+
+Phase 4 added `postgrejs-agent` and the proxy's agents' listener. The agent dials out to every
+proxy over a WebSocket with yamux inside, registers its databases with a key the proxy holds only
+the hash of, and opens a connection to its server for each login the proxy routes through it.
+Along the way the proxy began refusing any login a server lets in without a password, in every
+mode, unless `allow_passwordless` is set. What each step settled is in
+[gateway-phase4.md](gateway-phase4.md); how to run the agent is in
+[BROWSER.md](../BROWSER.md#agents-a-server-the-proxy-cannot-reach).
 
 ## Still open
 

@@ -2,6 +2,8 @@
 //! its relay, the settings of an agent pointed at it, and the PostgreSQL that `PGGATEWAY_TEST_PG`
 //! names as `host:port` (the `postgres` role must get in without a password). The tests that need
 //! the server pass without doing anything when the variable is not set, and say so.
+//! `PGGATEWAY_TEST_SOCKET`, the server's socket directory, is where a test that logs in as a role
+//! of its own connects, when `pg_hba.conf` lets such a role in over the socket only.
 
 // Each test file uses its own part of this module.
 #![allow(dead_code)]

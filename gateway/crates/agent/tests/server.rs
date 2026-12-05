@@ -46,7 +46,11 @@ async fn admin(server: &str) -> tokio_postgres::Client {
 }
 
 async fn start_agent(proxy: &Proxy, server: &str, databases: Grant) -> Arc<Agent> {
-    let settings = proxy.settings(Backend::Address(server.to_string()), databases, monitor_url(server));
+    start_agent_on(proxy, server, Backend::Address(server.to_string()), databases).await
+}
+
+async fn start_agent_on(proxy: &Proxy, server: &str, backend: Backend, databases: Grant) -> Arc<Agent> {
+    let settings = proxy.settings(backend, databases, monitor_url(server));
     let agent = Agent::new(&settings, "test/1".into(), quick()).unwrap();
     tokio::spawn(run(agent.clone()));
     proxy.wait_for_agents(1).await;
@@ -186,7 +190,12 @@ async fn ends_the_sessions_of_a_role_locked_in_postgresql() {
     let role = unique("pgagent_role");
     admin.batch_execute(&format!("create role {role} login")).await.unwrap();
     let proxy = Proxy::start(Duration::from_secs(15), None).await;
-    start_agent(&proxy, &server, Grant::Only(vec!["postgres".into()])).await;
+    // CI's pg_hba.conf lets a new role in over the socket only; the local server over TCP too.
+    let backend = match std::env::var("PGGATEWAY_TEST_SOCKET") {
+        Ok(socket) => Backend::Socket(socket.into()),
+        Err(_) => Backend::Address(server.clone()),
+    };
+    start_agent_on(&proxy, &server, backend, Grant::Only(vec!["postgres".into()])).await;
 
     let mut client = proxy.connect().await;
     send(&mut client, &startup_message(&role, "postgres")).await;
