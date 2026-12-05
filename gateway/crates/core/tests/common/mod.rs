@@ -300,8 +300,18 @@ pub fn token_of(body: &[u8]) -> Option<String> {
 
 /// Logs in as alice to shop over a new connection and returns it, its backend and its token.
 pub async fn log_in(relay: SocketAddr, upstream: &TcpListener, protocols: &[&str]) -> (Client, TcpStream, String) {
+    log_in_as(relay, upstream, protocols, "alice").await
+}
+
+/// Logs in as `role` to shop over a new connection and returns it, its backend and its token.
+pub async fn log_in_as(
+    relay: SocketAddr,
+    upstream: &TcpListener,
+    protocols: &[&str],
+    role: &str,
+) -> (Client, TcpStream, String) {
     let (mut client, _) = connect_with_protocols(relay, protocols).await;
-    let startup = startup_message("alice", Some("shop"));
+    let startup = startup_message(role, Some("shop"));
     send(&mut client, &startup).await;
     let mut pg = accept(upstream, &startup).await;
     pg.write_all(&login_ok()).await.unwrap();

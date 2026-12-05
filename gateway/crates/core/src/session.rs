@@ -265,6 +265,36 @@ impl Sessions {
         }
     }
 
+    /// The roles of the sessions this proxy has in memory, each once.
+    pub fn roles(&self) -> Vec<String> {
+        let mut roles: Vec<String> = self
+            .entries
+            .lock()
+            .expect("not poisoned")
+            .values()
+            .map(|e| e.role.clone())
+            .collect();
+        roles.sort();
+        roles.dedup();
+        roles
+    }
+
+    /// Ends, on every proxy, each session of `role` this proxy has in memory. Returns how many.
+    pub async fn end_role(&self, role: &str) -> usize {
+        let sids: Vec<String> = self
+            .entries
+            .lock()
+            .expect("not poisoned")
+            .iter()
+            .filter(|(_, e)| e.role == role)
+            .map(|(sid, _)| sid.clone())
+            .collect();
+        for sid in &sids {
+            self.end(sid).await;
+        }
+        sids.len()
+    }
+
     /// How many sessions this proxy knows in memory.
     pub fn len(&self) -> usize {
         self.entries.lock().expect("not poisoned").len()

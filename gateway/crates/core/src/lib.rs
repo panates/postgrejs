@@ -18,6 +18,7 @@
 //! Before a connection starts, the handshake's `Origin` is checked against [`Origins`]. With a TLS
 //! configuration the relay serves `wss://` (see [`tls`]).
 
+pub mod monitor;
 mod origin;
 pub mod session;
 pub mod state;

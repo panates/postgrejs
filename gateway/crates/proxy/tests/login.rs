@@ -248,3 +248,21 @@ async fn exits_when_the_state_database_is_unreachable() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("--state-url: "), "{stderr}");
 }
+
+#[tokio::test]
+async fn exits_on_a_monitor_url_that_is_not_one() {
+    let output = Command::new(env!("CARGO_BIN_EXE_postgrejs-gateway"))
+        .args([
+            "--listen",
+            "127.0.0.1:0",
+            "--upstream",
+            "127.0.0.1:1",
+            "--monitor-url",
+            "postgres://host:notaport/db",
+        ])
+        .output();
+    let output = timeout(WAIT, output).await.unwrap().unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--monitor-url: "), "{stderr}");
+}

@@ -136,6 +136,15 @@ there at startup, `gateway.sessions` among it. Revoking is plain SQL:
 `delete from gateway.sessions where role = 'alice'` closes every connection of alice's sessions on
 every proxy. The proxy does not use TLS to the state database yet, so keep it on a private network.
 
+A role locked in PostgreSQL itself (`NOLOGIN`, past `VALID UNTIL`, or dropped) cannot tell the
+proxy. With `--monitor-url postgres://anyrole@host/db`, a connection to the database the proxy
+relays to, the proxy reads `pg_roles` every `--monitor-interval` (default `1m`) and ends the
+sessions of such a role, closing their connections with `4003`. Any role will do, since `pg_roles`
+is readable by all. Without the flag, such a role keeps its open connections until they close or
+its sessions are ended. A changed password is not seen either way: reading it takes a superuser.
+An application that changes a password and wants the old sessions gone deletes them from the state
+database.
+
 postgrejs does not use the token yet.
 
 ## Security

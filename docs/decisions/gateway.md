@@ -342,6 +342,13 @@ through the same trigger. A key's `retire_at` is refreshed on the same round, to
 plus two rounds ahead, so a key whose proxy stopped retires once its last token has expired. The
 connection to the state database is not encrypted yet.
 
+The fourth step polls roles. With `--monitor-url`, a proxy reads `pg_roles` every
+`--monitor-interval` (a minute by default) for the roles of the sessions it has connections in, and
+ends the sessions of any role that is gone, `NOLOGIN` or past `VALID UNTIL`, on every proxy through
+the state database. A session with no connections is not checked: it can only be used again
+through a new login, and PostgreSQL refuses that for such a role. A bad `--monitor-url` stops the
+proxy at startup; a server that cannot be reached later is retried on the next round.
+
 ## Still open
 
 The state database, the token's lifetime and where the browser keeps the token were settled for

@@ -10,7 +10,7 @@ use std::time::Duration;
 use clap::Parser;
 use postgrejs_gateway_core::session::Sessions;
 use postgrejs_gateway_core::state::StateDb;
-use postgrejs_gateway_core::{Config, Origins, serve_with, session, tls};
+use postgrejs_gateway_core::{Config, Origins, monitor, serve_with, session, tls};
 use tokio::net::TcpListener;
 
 /// Relays the PostgreSQL wire protocol from WebSocket clients to a PostgreSQL server.
@@ -62,6 +62,16 @@ struct Args {
     /// in this proxy's memory, and only one instance may run.
     #[arg(long, value_name = "URL")]
     state_url: Option<String>,
+
+    /// A postgres:// URL for the database the proxy relays to, as any role. With it the proxy reads
+    /// pg_roles every --monitor-interval and ends the sessions of roles that can no longer log in:
+    /// NOLOGIN, past VALID UNTIL, or dropped.
+    #[arg(long, value_name = "URL")]
+    monitor_url: Option<String>,
+
+    /// How often --monitor-url is read.
+    #[arg(long, value_name = "DURATION", default_value = "1m", value_parser = duration)]
+    monitor_interval: Duration,
 }
 
 /// Reads a duration such as `90s`, `10m` or `12h`.
@@ -158,6 +168,12 @@ async fn main() -> ExitCode {
             }
         }
     };
+    if let Some(url) = args.monitor_url
+        && let Err(e) = monitor::spawn(url, &sessions, args.monitor_interval)
+    {
+        eprintln!("--monitor-url: {e}");
+        return ExitCode::FAILURE;
+    }
     tokio::select! {
         result = serve_with(listener, config, sessions) => match result {
             Ok(()) => ExitCode::SUCCESS,
