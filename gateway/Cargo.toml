@@ -34,6 +34,8 @@ rcgen = "0.14.10"
 # under rustls, so the tokens add no second crypto library.
 ring = "0.17.14"
 serde_json = "1.0.154"
+# The state database's client. The relay itself never speaks to PostgreSQL through it.
+tokio-postgres = "0.7.19"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
 
 [profile.release]

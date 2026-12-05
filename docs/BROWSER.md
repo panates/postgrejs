@@ -125,9 +125,18 @@ A client that closes its WebSocket with code `4001` logs out: the proxy ends the
 closes its other connections with `4003`. A session also ends `--session-idle` after its last
 connection closes, and `--session-lifetime` after its login, open connections or not.
 
-The proxy keeps sessions in its own memory for now, and says so when it starts. Run one instance:
-a second one would not know the first one's sessions, and a restart ends them all. postgrejs does
-not use the token yet.
+Without `--state-url` the proxy keeps sessions in its own memory and says so when it starts. Run
+one instance then: a second one would not know the first one's sessions, and a restart ends them
+all.
+
+With `--state-url postgres://user@host/gateway`, every proxy keeps its sessions and its public key
+in that database, so a token from one proxy works on any other. Give the proxies a database of
+their own, never the one they relay to; it may sit on the same server. The proxy creates its schema
+there at startup, `gateway.sessions` among it. Revoking is plain SQL:
+`delete from gateway.sessions where role = 'alice'` closes every connection of alice's sessions on
+every proxy. The proxy does not use TLS to the state database yet, so keep it on a private network.
+
+postgrejs does not use the token yet.
 
 ## Security
 

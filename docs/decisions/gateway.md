@@ -328,6 +328,20 @@ rather than the end of a session. The tokens are signed with `ring`, already in 
 rustls, and the log lines now say "connection" for a WebSocket and keep "session" for a login
 session.
 
+The third step puts the sessions in the state database given by `--state-url`, through
+`tokio-postgres`. A proxy creates the schema from the phase 3 design under an advisory lock, with a
+version row, and refuses a database whose schema is newer than it knows. It publishes its public
+key at startup and looks other proxies' keys up by `kid` when a token names one. In memory it keeps
+only the sessions it has connections in, and asks the database about any other. `LISTEN
+gateway_revoke` ends a deleted session's connections on every proxy, and after the listening
+connection breaks, the proxy checks its sessions against the database, since it may have missed a
+revocation. Two things the design did not spell out were settled here. The idle timeout counts
+across proxies: every proxy marks the sessions it has connections in as used a few times per idle
+period, and every proxy deletes the sessions unused for longer, which closes them everywhere
+through the same trigger. A key's `retire_at` is refreshed on the same round, to the token lifetime
+plus two rounds ahead, so a key whose proxy stopped retires once its last token has expired. The
+connection to the state database is not encrypted yet.
+
 ## Still open
 
 The state database, the token's lifetime and where the browser keeps the token were settled for

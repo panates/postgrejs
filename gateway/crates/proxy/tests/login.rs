@@ -225,3 +225,26 @@ async fn logs_logins_against_a_real_server() {
         "connection 2 login as postgres to postgrejs_gateway_no_such_database failed"
     );
 }
+
+/// A state database that cannot be reached stops the proxy at startup, rather than leaving it to
+/// fail every login.
+#[tokio::test]
+async fn exits_when_the_state_database_is_unreachable() {
+    let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = free.local_addr().unwrap();
+    drop(free);
+    let output = Command::new(env!("CARGO_BIN_EXE_postgrejs-gateway"))
+        .args([
+            "--listen",
+            "127.0.0.1:0",
+            "--upstream",
+            "127.0.0.1:1",
+            "--state-url",
+            &format!("postgres://postgres@{addr}/state"),
+        ])
+        .output();
+    let output = timeout(WAIT, output).await.unwrap().unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--state-url: "), "{stderr}");
+}

@@ -8,7 +8,9 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::Parser;
-use postgrejs_gateway_core::{Config, Origins, serve, session, tls};
+use postgrejs_gateway_core::session::Sessions;
+use postgrejs_gateway_core::state::StateDb;
+use postgrejs_gateway_core::{Config, Origins, serve_with, session, tls};
 use tokio::net::TcpListener;
 
 /// Relays the PostgreSQL wire protocol from WebSocket clients to a PostgreSQL server.
@@ -54,6 +56,12 @@ struct Args {
     /// How long a session lives in all, counted from its login.
     #[arg(long, value_name = "DURATION", default_value = "12h", value_parser = duration)]
     session_lifetime: Duration,
+
+    /// The state database every proxy shares, as a postgres:// URL: a database of its own, never
+    /// the one the proxy relays to. The proxy creates its schema there. Without it, sessions live
+    /// in this proxy's memory, and only one instance may run.
+    #[arg(long, value_name = "URL")]
+    state_url: Option<String>,
 }
 
 /// Reads a duration such as `90s`, `10m` or `12h`.
@@ -131,9 +139,27 @@ async fn main() -> ExitCode {
             max_lifetime: args.session_lifetime,
         },
     };
-    eprintln!("sessions are kept in this proxy's memory: run one instance only");
+    let sessions = match &args.state_url {
+        None => {
+            eprintln!("sessions are kept in this proxy's memory: run one instance only, or pass --state-url");
+            Sessions::new(config.sessions)
+        }
+        Some(url) => {
+            let started = match StateDb::connect(url).await {
+                Ok(db) => Sessions::with_store(config.sessions, db, &proxy_name()).await,
+                Err(e) => Err(e),
+            };
+            match started {
+                Ok(sessions) => sessions,
+                Err(e) => {
+                    eprintln!("--state-url: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+    };
     tokio::select! {
-        result = serve(listener, config) => match result {
+        result = serve_with(listener, config, sessions) => match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e}");
@@ -142,6 +168,14 @@ async fn main() -> ExitCode {
         },
         () = shutdown_signal() => ExitCode::SUCCESS,
     }
+}
+
+/// What this proxy calls itself in the state database's key table: the host and the process.
+fn proxy_name() -> String {
+    let host = std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .unwrap_or_else(|_| "proxy".to_string());
+    format!("{host}/{}", std::process::id())
 }
 
 /// Resolves on Ctrl-C, and on SIGTERM where there is one, which is how a container is stopped.

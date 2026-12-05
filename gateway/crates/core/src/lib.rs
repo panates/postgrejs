@@ -20,6 +20,7 @@
 
 mod origin;
 pub mod session;
+pub mod state;
 pub mod tls;
 pub mod token;
 pub mod wire;
@@ -281,8 +282,19 @@ where
     };
     let pending = match first {
         FirstMessage::Startup(startup) => {
-            let joining = match token.map(|t| sessions.check(&t)) {
+            let checked = match token {
+                Some(t) => Some(sessions.check(&t).await),
                 None => None,
+            };
+            let joining = match checked {
+                None => None,
+                Some(Err(session::Refusal::Unavailable)) => {
+                    eprintln!("connection {id} refused: the state database is unavailable");
+                    let _ = ws
+                        .write_frame(Frame::close(CLOSE_INTERNAL_ERROR, b"state database unavailable"))
+                        .await;
+                    return Ok(());
+                }
                 Some(Err(refusal)) => {
                     eprintln!("connection {id} refused: {refusal}");
                     let reason = refusal.to_string();
@@ -470,7 +482,7 @@ where
                 if code == Some(CLOSE_LOGOUT)
                     && let Some(sid) = joined.get()
                 {
-                    sessions.end(sid);
+                    sessions.end(sid).await;
                 }
                 break Ok(());
             }
@@ -618,9 +630,12 @@ impl<W: AsyncWrite + Unpin> Outbound<W> {
                 eprintln!("connection {id} login as {user} to {database} failed");
                 return Ok(Next::Continue);
             }
-            let Some((membership, token)) = self.sessions.join(joining.as_deref(), &user, &database) else {
-                eprintln!("connection {id} refused: its session ended during the login");
-                return Ok(Next::SessionEnded);
+            let (membership, token) = match self.sessions.join(joining.as_deref(), &user, &database).await {
+                Ok(joined) => joined,
+                Err(refusal) => {
+                    eprintln!("connection {id} logged in as {user} to {database}, but has no session: {refusal}");
+                    return Ok(Next::SessionEnded);
+                }
             };
             eprintln!(
                 "connection {id} logged in as {user} to {database}, session {}",

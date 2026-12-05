@@ -16,7 +16,7 @@ use hyper::Request;
 use hyper::header::{CONNECTION, HOST, ORIGIN, UPGRADE};
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
-use postgrejs_gateway_core::{Config, Origins, serve};
+use postgrejs_gateway_core::{Config, Origins, TOKEN_PARAMETER, serve};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsConnector;
@@ -168,6 +168,9 @@ pub async fn status_line(relay: SocketAddr, head: &str) -> String {
     response.lines().next().unwrap_or_default().to_string()
 }
 
+/// The subprotocol a client of the relay asks for.
+pub const SUBPROTOCOL_V1: &str = postgrejs_gateway_core::SUBPROTOCOL;
+
 /// A `StartupMessage` for protocol 3.0 naming `user` and, when given, `database`.
 pub fn startup_message(user: &str, database: Option<&str>) -> Vec<u8> {
     let mut body = 196_608u32.to_be_bytes().to_vec();
@@ -270,4 +273,39 @@ pub fn self_signed() -> SelfSigned {
         cert_pem: certified.cert.pem(),
         key_pem: certified.signing_key.serialize_pem(),
     }
+}
+
+/// What PostgreSQL sends for a successful login, up to and including `ReadyForQuery`.
+pub fn login_ok() -> Vec<u8> {
+    let mut reply = server_message(b'R', &0u32.to_be_bytes());
+    reply.extend(server_message(b'S', b"server_version\x0018\x00"));
+    reply.extend(server_message(b'K', &[0; 8]));
+    reply.extend(server_message(b'Z', b"I"));
+    reply
+}
+
+/// Accepts the relay's connection and reads the startup message it passes on.
+pub async fn accept(upstream: &TcpListener, startup: &[u8]) -> TcpStream {
+    let (mut pg, _) = tokio::time::timeout(WAIT, upstream.accept()).await.unwrap().unwrap();
+    assert_eq!(read_n(&mut pg, startup.len()).await, startup);
+    pg
+}
+
+/// The token in a `ParameterStatus` body, if it is the relay's.
+pub fn token_of(body: &[u8]) -> Option<String> {
+    let name = format!("{TOKEN_PARAMETER}\0");
+    let rest = body.strip_prefix(name.as_bytes())?;
+    Some(String::from_utf8(rest.strip_suffix(b"\0")?.to_vec()).unwrap())
+}
+
+/// Logs in as alice to shop over a new connection and returns it, its backend and its token.
+pub async fn log_in(relay: SocketAddr, upstream: &TcpListener, protocols: &[&str]) -> (Client, TcpStream, String) {
+    let (mut client, _) = connect_with_protocols(relay, protocols).await;
+    let startup = startup_message("alice", Some("shop"));
+    send(&mut client, &startup).await;
+    let mut pg = accept(upstream, &startup).await;
+    pg.write_all(&login_ok()).await.unwrap();
+    let messages = read_messages(&mut client, 5).await;
+    let token = token_of(&messages[3].1).expect("the token comes fourth");
+    (client, pg, token)
 }
