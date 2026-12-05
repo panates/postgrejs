@@ -25,6 +25,7 @@
 pub mod agents;
 pub mod log;
 pub mod monitor;
+mod oauth;
 mod origin;
 pub mod peers;
 pub mod secret;
@@ -504,10 +505,37 @@ where
         }
         FirstMessage::EncryptionRequest => unreachable!("read_first_message declines these"),
     };
+    // A login with a live token, to an agent that takes token logins, first tries to reach the
+    // server without the password. Whatever goes wrong, the client has seen nothing of it yet,
+    // and logs in through the agent's usual route instead.
+    let mut preread = None;
+    let connected = match (&pending, &upstream) {
+        (Some(Pending { joining: Some(sid), .. }), Target::Agent(link)) if link.token_logins => {
+            match oauth::token_login(link, &received, sid).await {
+                Ok(login) => {
+                    event!(
+                        Debug, "token_login", { connection: id, agent: link.name.clone() },
+                        "connection {id} logged in to agent {} with its token", link.name
+                    );
+                    preread = Some(login.preread);
+                    Ok((login.read, login.write))
+                }
+                Err(why) => {
+                    event!(
+                        Warn, "token_login_failed", { connection: id, agent: link.name.clone(), reason: why.clone() },
+                        "connection {id} logs in with its password: the token login through agent {} failed: {why}",
+                        link.name
+                    );
+                    upstream.connect().await
+                }
+            }
+        }
+        _ => upstream.connect().await,
+    };
     // Frames the client sends while this connects wait in the WebSocket's socket and are read
     // afterwards, so a cancel request - one frame followed at once by a close - still reaches
     // PostgreSQL. The Node test relay lost it in three runs of five by dropping queued bytes.
-    let (tcp_read, mut tcp_write) = match upstream.connect().await {
+    let (tcp_read, mut tcp_write) = match connected {
         Ok(halves) => halves,
         Err(e) => {
             let _ = ws
@@ -516,7 +544,9 @@ where
             return Err(format!("cannot connect to {upstream}: {e}").into());
         }
     };
-    tcp_write.write_all(&received).await?;
+    if preread.is_none() {
+        tcp_write.write_all(&received).await?;
+    }
     let (ws_read, ws_write) = ws.split(tokio::io::split);
     let writer = Arc::new(Mutex::new(Writer {
         ws: ws_write,
@@ -546,6 +576,7 @@ where
         upstream,
         registered: None,
         allow_passwordless: route.allow_passwordless,
+        preread,
     }
     .run(tcp_read)
     .await;
@@ -751,6 +782,9 @@ struct Outbound<W> {
     registered: Option<Registered>,
     /// Whether a login the server lets in without a password may go on.
     allow_passwordless: bool,
+    /// The server's bytes from its `AuthenticationOk` on, after a token login the relay answered
+    /// itself. The server did ask for a credential then, so they are not checked again.
+    preread: Option<Vec<u8>>,
 }
 
 /// How a chunk of PostgreSQL's bytes left the connection.
@@ -772,7 +806,9 @@ impl<W: AsyncWrite + Unpin> Outbound<W> {
         let mut splitter = self.pending.is_some().then(|| Splitter::capturing(b'K'));
         // The server's first answer is held back until it says whether it wants a password.
         let mut held = None;
-        if self.pending.is_some() && !self.allow_passwordless {
+        if let Some(bytes) = self.preread.take() {
+            held = Some(bytes).filter(|b| !b.is_empty());
+        } else if self.pending.is_some() && !self.allow_passwordless {
             let (bytes, first) = read_first_authentication(&mut tcp).await?;
             if first == Some(FirstAuthentication::Passwordless) {
                 return self.refuse_passwordless().await;

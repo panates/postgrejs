@@ -144,17 +144,20 @@ impl Agents {
         self.len() == 0
     }
 
-    /// Adds an agent that has registered `databases` with the key whose hash is `key_hash`.
+    /// Adds an agent that has registered `databases` with the key whose hash is `key_hash`, and
+    /// takes token logins when `token_logins`.
     pub(crate) fn add(
         &self,
         name: String,
         key_hash: [u8; 32],
         control: Control,
         databases: Vec<Database>,
+        token_logins: bool,
     ) -> Arc<AgentLink> {
         let link = Arc::new(AgentLink {
             id: self.ids.fetch_add(1, Ordering::Relaxed) + 1,
             name,
+            token_logins,
             key_hash,
             control,
             databases: Mutex::new(databases),
@@ -204,6 +207,9 @@ pub struct AgentLink {
     pub id: u64,
     /// What the agent calls itself.
     pub name: String,
+    /// Whether the agent said in its `hello` that it takes token logins: a login with a live
+    /// token then reaches its server without the password.
+    pub token_logins: bool,
     key_hash: [u8; 32],
     control: Control,
     databases: Mutex<Vec<Database>>,

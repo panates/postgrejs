@@ -250,6 +250,28 @@ section, the ticket table and the validator's socket in `crates/agent/src/token.
 - **The first message is read only on a token route.** An agent without one copies a stream's
   bytes as before.
 
+Step 2 is the proxy's side, in `crates/core/src/oauth.rs`. A login whose token checks out,
+routed to an agent whose `hello` offered token logins, first tries the token route. What it
+settled:
+
+- **Only a token login gets a ticket.** A first login, a cancel request, and every login to an
+  `[[upstream]]` or to an agent without token logins go as before.
+- **The proxy's exchange with the server.** It holds the server's answer back until it is
+  whole, as the passwordless check does. When the first authentication message is an
+  `AuthenticationSASL` that lists `OAUTHBEARER`, the proxy answers it with the ticket. The client
+  gets the server's bytes from `AuthenticationOk` on, so it never sees the request. The
+  passwordless check does not run on such a login: the server did ask for a credential.
+- **A refused ticket is finished properly.** On the `SASLContinue` that carries the error, the
+  proxy sends the lone `\x01` the RFC asks for, so the server logs a failed authentication
+  rather than a lost connection, and reads its `ErrorResponse` for the log.
+- **The fallback** opens a new stream through the same agent, without a ticket, and writes the
+  client's bytes to it as they came. The log names the reason at `warn`
+  (`token_login_failed`). The whole exchange has ten seconds; a server that takes longer counts
+  as a failure too.
+- **Testing the chain.** One agent test runs it end to end: a client logs in with its password,
+  a second connection presents the token, and a fake PostgreSQL asks the agent's validator
+  socket about the ticket, as the C module will. The module and a real server come in step 3.
+
 ## Decided
 
 The user accepted every proposal on this page on 2026-12-05:

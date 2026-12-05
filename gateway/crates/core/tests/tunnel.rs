@@ -18,7 +18,10 @@ use postgrejs_gateway_core::session::Sessions;
 use postgrejs_gateway_core::tunnel::{
     TunnelSettings, byte_stream, receive, send as send_message, serve_agents, yamux_config,
 };
-use postgrejs_gateway_core::{CLOSE_SESSION_ENDED, Config, Live, Origins, Upstreams, serve_with};
+use postgrejs_gateway_core::wire::{first_message_len, take_ticket};
+use postgrejs_gateway_core::{
+    CLOSE_SESSION_ENDED, Config, Live, Origins, SUBPROTOCOL, TOKEN_SUBPROTOCOL_PREFIX, Upstreams, serve_with,
+};
 use postgrejs_gateway_protocol::TUNNEL_SUBPROTOCOL;
 use postgrejs_gateway_protocol::control::{Database, Decoder, Message, ServerRole};
 use postgrejs_gateway_protocol::keys::{Keys, file_line, generate};
@@ -40,6 +43,12 @@ struct Proxy {
 }
 
 async fn proxy(upstreams: Upstreams, settings: TunnelSettings) -> Proxy {
+    proxy_with(upstreams, settings, true).await
+}
+
+/// [`proxy`], refusing a login the server lets in without a password unless
+/// `allow_passwordless`.
+async fn proxy_with(upstreams: Upstreams, settings: TunnelSettings, allow_passwordless: bool) -> Proxy {
     let key = generate();
     let keys = Keys::parse(&file_line(&key, &["shop", "accounting"])).unwrap();
     let agents = Agents::new(keys);
@@ -60,6 +69,7 @@ async fn proxy(upstreams: Upstreams, settings: TunnelSettings) -> Proxy {
     let config = Config {
         upstreams,
         agents: agents.clone(),
+        allow_passwordless,
         ..config(String::new())
     };
     tokio::spawn(serve_with(listener, config, sessions));
@@ -129,12 +139,17 @@ impl FakeAgent {
 
     /// Says `hello` for `databases` and returns the proxy's answer.
     async fn hello(&mut self, v: u16, databases: &[&str]) -> Message {
+        self.hello_with(v, databases, false).await
+    }
+
+    /// [`Self::hello`], offering token logins when `token_logins`.
+    async fn hello_with(&mut self, v: u16, databases: &[&str], token_logins: bool) -> Message {
         self.say(Message::Hello {
             v,
             min_v: None,
             agent: "test-agent".into(),
             databases: databases.iter().map(|d| database(d)).collect(),
-            token_logins: false,
+            token_logins,
         })
         .await;
         self.hear().await.unwrap()
@@ -468,4 +483,164 @@ async fn ends_the_sessions_of_roles_an_agent_reports_locked() {
         .await;
     let frame = timeout(WAIT, client.read_frame()).await.unwrap().unwrap();
     assert_eq!(close_code(&frame), CLOSE_SESSION_ENDED);
+}
+
+/// Reads the first message the proxy sends on `stream`, whole.
+async fn first_message(stream: &mut StreamHandle) -> Vec<u8> {
+    let mut message = vec![0u8; 4];
+    timeout(WAIT, stream.read_exact(&mut message)).await.unwrap().unwrap();
+    let len = first_message_len(&message).unwrap().unwrap();
+    message.resize(len, 0);
+    timeout(WAIT, stream.read_exact(&mut message[4..]))
+        .await
+        .unwrap()
+        .unwrap();
+    message
+}
+
+/// Reads one message of the client's off `stream`, whole: its type and body.
+async fn client_message(stream: &mut StreamHandle) -> (u8, Vec<u8>) {
+    let mut head = [0u8; 5];
+    timeout(WAIT, stream.read_exact(&mut head)).await.unwrap().unwrap();
+    let len = u32::from_be_bytes(head[1..5].try_into().unwrap()) as usize;
+    let mut body = vec![0u8; len - 4];
+    timeout(WAIT, stream.read_exact(&mut body)).await.unwrap().unwrap();
+    (head[0], body)
+}
+
+async fn write(stream: &mut StreamHandle, bytes: &[u8]) {
+    stream.write_all(bytes).await.unwrap();
+    stream.flush().await.unwrap();
+}
+
+/// Logs alice in to shop through `agent` with her password, and returns the session's token.
+async fn first_login(proxy: &Proxy, agent: &mut FakeAgent) -> (common::Client, String) {
+    let (mut client, _) = connect_with_protocols(proxy.relay, &[SUBPROTOCOL]).await;
+    let startup = startup_message("alice", Some("shop"));
+    send(&mut client, &startup).await;
+    let mut stream = agent.next_stream().await;
+    // No token yet, so no ticket either.
+    assert_eq!(first_message(&mut stream).await, startup);
+    // The password request and, as if the client had answered it, the rest of the login.
+    write(&mut stream, &[scram_request(), common::login_ok()].concat()).await;
+    let messages = read_messages(&mut client, 6).await;
+    (client, common::token_of(&messages[4].1).unwrap())
+}
+
+/// A new connection that presents `token` and logs in as alice to shop.
+async fn with_token(proxy: &Proxy, token: &str) -> common::Client {
+    let presented = format!("{TOKEN_SUBPROTOCOL_PREFIX}{token}");
+    let (mut client, _) = connect_with_protocols(proxy.relay, &[SUBPROTOCOL, &presented]).await;
+    send(&mut client, &startup_message("alice", Some("shop"))).await;
+    client
+}
+
+fn oauth_request() -> Vec<u8> {
+    server_message(b'R', b"\0\0\0\x0aOAUTHBEARER\0\0")
+}
+
+fn scram_request() -> Vec<u8> {
+    server_message(b'R', b"\0\0\0\x0aSCRAM-SHA-256\0\0")
+}
+
+/// A connection with a live token reaches the server without the password: the proxy sends the
+/// agent a ticket, answers the server's OAUTHBEARER request with it, and the client sees the login
+/// start at AuthenticationOk. The proxy refuses passwordless logins, and does not take this one
+/// for one.
+#[tokio::test]
+async fn logs_a_token_in_without_the_password() {
+    let proxy = proxy_with(Upstreams::new(), TunnelSettings::default(), false).await;
+    let mut agent = FakeAgent::connect(&proxy).await;
+    agent.hello_with(1, &["shop"], true).await;
+    let (_first, token) = first_login(&proxy, &mut agent).await;
+
+    let mut client = with_token(&proxy, &token).await;
+    let mut stream = agent.next_stream().await;
+    let ticketed = take_ticket(&first_message(&mut stream).await).unwrap().unwrap();
+    assert_eq!(ticketed.message, startup_message("alice", Some("shop")));
+    assert_eq!(
+        (ticketed.startup.user.as_str(), ticketed.startup.database.as_str()),
+        ("alice", "shop")
+    );
+    assert_eq!(ticketed.ticket.len(), 43);
+    assert!(!ticketed.session.is_empty());
+
+    write(&mut stream, &oauth_request()).await;
+    let (kind, body) = client_message(&mut stream).await;
+    assert_eq!(kind, b'p');
+    let bearer = format!("auth=Bearer {}\x01\x01", ticketed.ticket);
+    assert!(
+        body.starts_with(b"OAUTHBEARER\0") && body.ends_with(bearer.as_bytes()),
+        "{body:?}"
+    );
+
+    write(&mut stream, &common::login_ok()).await;
+    let messages = read_messages(&mut client, 5).await;
+    assert_eq!(
+        messages[0],
+        (b'R', vec![0, 0, 0, 0]),
+        "the client never sees the OAuth request"
+    );
+    assert!(common::token_of(&messages[3].1).is_some());
+    assert_eq!(messages[4].0, b'Z');
+}
+
+/// Whatever goes wrong with a token login, the proxy logs in again through the agent's usual
+/// route, and the client answers the server's password request as it did before phase 5.
+#[tokio::test]
+async fn falls_back_to_the_password_when_a_token_login_fails() {
+    let proxy = proxy_with(Upstreams::new(), TunnelSettings::default(), false).await;
+    let mut agent = FakeAgent::connect(&proxy).await;
+    agent.hello_with(1, &["shop"], true).await;
+    let (_first, token) = first_login(&proxy, &mut agent).await;
+    let refusal = server_message(b'E', b"SFATAL\0C28000\0Mnope\0\0");
+
+    for case in ["no oauth", "refused ticket", "refused login"] {
+        let mut client = with_token(&proxy, &token).await;
+        let mut stream = agent.next_stream().await;
+        assert!(
+            take_ticket(&first_message(&mut stream).await).unwrap().is_some(),
+            "{case}"
+        );
+        match case {
+            // The token route's pg_hba.conf line is not oauth.
+            "no oauth" => write(&mut stream, &scram_request()).await,
+            "refused ticket" => {
+                write(&mut stream, &oauth_request()).await;
+                client_message(&mut stream).await;
+                let mut fail = vec![0, 0, 0, 11];
+                fail.extend_from_slice(b"{\"status\":\"invalid_token\"}");
+                write(&mut stream, &server_message(b'R', &fail)).await;
+                assert_eq!(client_message(&mut stream).await, (b'p', b"\x01".to_vec()), "{case}");
+                write(&mut stream, &refusal).await;
+            }
+            _ => {
+                write(&mut stream, &oauth_request()).await;
+                client_message(&mut stream).await;
+                write(&mut stream, &refusal).await;
+            }
+        }
+        let mut again = agent.next_stream().await;
+        assert_eq!(
+            first_message(&mut again).await,
+            startup_message("alice", Some("shop")),
+            "{case}"
+        );
+        write(&mut again, &scram_request()).await;
+        let messages = read_messages(&mut client, 1).await;
+        assert_eq!(messages[0].0, b'R', "{case}");
+        assert!(messages[0].1.ends_with(b"SCRAM-SHA-256\0\0"), "{case}");
+    }
+}
+
+/// An agent that did not offer token logins gets a token's login as it is, with no ticket.
+#[tokio::test]
+async fn sends_no_ticket_to_an_agent_without_token_logins() {
+    let proxy = proxy(Upstreams::new(), TunnelSettings::default()).await;
+    let mut agent = FakeAgent::connect(&proxy).await;
+    agent.hello(1, &["shop"]).await;
+    let (_first, token) = first_login(&proxy, &mut agent).await;
+    let _client = with_token(&proxy, &token).await;
+    let mut stream = agent.next_stream().await;
+    assert_eq!(first_message(&mut stream).await, startup_message("alice", Some("shop")));
 }

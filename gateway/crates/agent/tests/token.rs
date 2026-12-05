@@ -1,6 +1,8 @@
 //! Token logins on the agent's side: the ticket a proxy puts in a login's `StartupMessage`, the
 //! route such a login takes to a fake server, and the validator's socket that answers about the
-//! ticket. The proxy does not issue tickets yet, so the tests open the agent's streams themselves.
+//! ticket. Most tests open the agent's streams themselves; the last one goes from a client through
+//! the proxy and the agent to a fake server that asks the validator's socket, as PostgreSQL's
+//! validator module does.
 
 #![cfg(unix)]
 
@@ -11,10 +13,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{Proxy, WAIT, monitor_url, server_message, startup_message, test_pg};
+use common::{Client, Proxy, WAIT, monitor_url, receive, send, server_message, startup_message, test_pg};
 use postgrejs_agent::config::{Backend, Validator};
 use postgrejs_agent::run::{Agent, Options, run};
 use postgrejs_agent::token::bind;
+use postgrejs_gateway_core::TOKEN_PARAMETER;
 use postgrejs_gateway_core::wire::{
     FirstMessage, TICKET_PARAMETER, first_message_len, parse_first_message, with_ticket,
 };
@@ -272,4 +275,148 @@ async fn gives_up_on_a_silent_validator() {
     let mut nothing = Vec::new();
     timeout(WAIT, silent.read_to_end(&mut nothing)).await.unwrap().unwrap();
     assert!(nothing.is_empty());
+}
+
+/// The server's messages to `client` until `ReadyForQuery`, by type and body.
+async fn until_ready(client: &mut Client) -> Vec<(u8, Vec<u8>)> {
+    let mut buf = Vec::new();
+    let mut messages = Vec::new();
+    loop {
+        buf.extend(receive(client).await);
+        while buf.len() >= 5 {
+            let len = u32::from_be_bytes(buf[1..5].try_into().unwrap()) as usize;
+            if buf.len() < 1 + len {
+                break;
+            }
+            let message: Vec<u8> = buf.drain(..1 + len).collect();
+            let kind = message[0];
+            messages.push((kind, message[5..].to_vec()));
+            if kind == b'Z' {
+                return messages;
+            }
+        }
+    }
+}
+
+/// What PostgreSQL sends once a login is in.
+fn login_ok() -> Vec<u8> {
+    let mut reply = server_message(b'R', &0u32.to_be_bytes());
+    reply.extend(server_message(b'K', &[0; 8]));
+    reply.extend(server_message(b'Z', b"I"));
+    reply
+}
+
+/// A fake PostgreSQL 18 whose `pg_hba.conf` says `oauth`: it asks every login for a bearer token
+/// and asks the validator's `socket` about it, as the validator module does, and sends each
+/// answer to the receiver it returns. The monitor URL's role gets the request and nothing more,
+/// which is all the agent's check reads.
+async fn oauth_server(socket: PathBuf) -> (String, mpsc::UnboundedReceiver<Vec<u8>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let (answers, received) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let (mut pg, _) = listener.accept().await.unwrap();
+            let (socket, answers) = (socket.clone(), answers.clone());
+            tokio::spawn(async move {
+                let message = first_message(&mut pg).await;
+                let Ok(FirstMessage::Startup(startup)) = parse_first_message(&message) else {
+                    return;
+                };
+                pg.write_all(&oauth()).await.unwrap();
+                if startup.user == "postgres" {
+                    let _ = pg.read(&mut [0u8; 16]).await;
+                    return;
+                }
+                let mut head = [0u8; 5];
+                pg.read_exact(&mut head).await.unwrap();
+                let mut body = vec![0u8; u32::from_be_bytes(head[1..5].try_into().unwrap()) as usize - 4];
+                pg.read_exact(&mut body).await.unwrap();
+                let text = String::from_utf8_lossy(&body).into_owned();
+                let ticket = text.split("Bearer ").nth(1).unwrap().trim_end_matches('\x01');
+                let answer = ask(&socket, ticket, &startup.user, &startup.database).await;
+                let _ = answers.send(answer.clone());
+                if answer.starts_with(b"ok\0") {
+                    pg.write_all(&login_ok()).await.unwrap();
+                }
+                let _ = pg.read(&mut [0u8; 16]).await;
+            });
+        }
+    });
+    (address, received)
+}
+
+/// A fake server that asks every login for a password and takes whatever comes back.
+async fn password_server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        loop {
+            let (mut pg, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                first_message(&mut pg).await;
+                let _ = pg.write_all(&[scram(), login_ok()].concat()).await;
+                let _ = pg.read(&mut [0u8; 16]).await;
+            });
+        }
+    });
+    address
+}
+
+/// The whole chain: a client logs in with its password, then a second connection presents the
+/// session's token, and reaches the server without the password through the proxy's ticket, the
+/// agent's token route and the validator's socket.
+#[tokio::test]
+async fn logs_a_token_in_from_the_client_to_the_validator() {
+    let Some(server) = test_pg() else { return };
+    let dir = socket_dir("chain");
+    let socket = dir.join("validator.sock");
+    let (token_route, mut answers) = oauth_server(socket.clone()).await;
+    let proxy = Proxy::start_with(Duration::from_secs(15), None, false).await;
+    let mut settings = proxy.settings(
+        Backend::Address(password_server().await),
+        Grant::All,
+        monitor_url(&server),
+    );
+    settings.token_backend = Some(Backend::Address(token_route));
+    settings.validator = Some(Validator {
+        socket,
+        group: None,
+        uid: None,
+    });
+    let agent = Agent::new(&settings, "test/1".into(), quick()).unwrap();
+    tokio::spawn(run(agent));
+    proxy.wait_for_agents(1).await;
+    assert!(proxy.agents.links()[0].token_logins);
+
+    let mut first = proxy.connect().await;
+    send(&mut first, &startup_message("alice", "postgres")).await;
+    let messages = until_ready(&mut first).await;
+    assert_eq!(messages[0].0, b'R');
+    assert!(
+        messages[0].1.ends_with(b"SCRAM-SHA-256\0\0"),
+        "the first login asks for the password"
+    );
+    let name = format!("{TOKEN_PARAMETER}\0");
+    let token = messages
+        .iter()
+        .find_map(|(kind, body)| (*kind == b'S').then(|| body.strip_prefix(name.as_bytes())).flatten())
+        .map(|value| String::from_utf8(value[..value.len() - 1].to_vec()).unwrap())
+        .expect("the first login gets a token");
+
+    let mut second = proxy.connect_with(Some(&token)).await;
+    send(&mut second, &startup_message("alice", "postgres")).await;
+    let messages = until_ready(&mut second).await;
+    assert_eq!(messages[0], (b'R', vec![0, 0, 0, 0]), "no password asked");
+    let answer = timeout(WAIT, answers.recv()).await.unwrap().unwrap();
+    assert!(
+        answer.starts_with(b"ok\0postgrejs-gateway:"),
+        "{:?}",
+        String::from_utf8_lossy(&answer)
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|(kind, body)| *kind == b'S' && body.starts_with(name.as_bytes()))
+    );
 }

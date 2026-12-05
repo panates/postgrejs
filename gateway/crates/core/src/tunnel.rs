@@ -356,13 +356,13 @@ where
             min_v,
             agent,
             databases,
-            ..
+            token_logins,
         } => match version::negotiate(min_v.unwrap_or(v), v) {
             None => Err(version::mismatch(min_v.unwrap_or(v), v)),
             Some(v) => {
                 let denied = refused(&grant, &databases);
                 if denied.is_empty() {
-                    Ok((v, agent, databases))
+                    Ok((v, agent, databases, token_logins))
                 } else {
                     Err(format!(
                         "the registration key does not admit database {}",
@@ -373,7 +373,7 @@ where
         },
         _ => Err("the first message was not a hello".to_string()),
     };
-    let (v, name, databases) = match refusal {
+    let (v, name, databases, token_logins) = match refusal {
         Ok(accepted) => accepted,
         Err(reason) => {
             event!(
@@ -390,11 +390,14 @@ where
     };
     let names: Vec<&str> = databases.iter().map(|d| d.name.as_str()).collect();
     let list = names.join(", ");
+    let tokens = if token_logins { ", and takes token logins" } else { "" };
     event!(
-        Info, "agent_registered", { agent: name, peer: peer.to_string(), databases: names },
-        "agent {name} from {peer} registered {list}"
+        Info, "agent_registered", { agent: name, peer: peer.to_string(), databases: names, token_logins: token_logins },
+        "agent {name} from {peer} registered {list}{tokens}"
     );
-    let link = shared.agents.add(name.clone(), key_hash, control, databases);
+    let link = shared
+        .agents
+        .add(name.clone(), key_hash, control, databases, token_logins);
     let welcome = Message::Welcome {
         v,
         proxies: shared.agents.proxies(),

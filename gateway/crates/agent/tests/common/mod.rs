@@ -160,6 +160,18 @@ impl Proxy {
 
     /// A WebSocket client of the relay.
     pub async fn connect(&self) -> Client {
+        self.connect_with(None).await
+    }
+
+    /// A WebSocket client of the relay that presents `token`, when there is one.
+    pub async fn connect_with(&self, token: Option<&str>) -> Client {
+        let mut protocols = postgrejs_gateway_core::SUBPROTOCOL.to_string();
+        if let Some(token) = token {
+            protocols.push_str(&format!(
+                ", {}{token}",
+                postgrejs_gateway_core::TOKEN_SUBPROTOCOL_PREFIX
+            ));
+        }
         let stream = TcpStream::connect(self.relay).await.unwrap();
         let req = Request::builder()
             .method("GET")
@@ -169,7 +181,7 @@ impl Proxy {
             .header(CONNECTION, "upgrade")
             .header("Sec-WebSocket-Key", handshake::generate_key())
             .header("Sec-WebSocket-Version", "13")
-            .header("Sec-WebSocket-Protocol", postgrejs_gateway_core::SUBPROTOCOL)
+            .header("Sec-WebSocket-Protocol", protocols)
             .body(Empty::<Bytes>::new())
             .unwrap();
         handshake::client(&SpawnExecutor, req, stream).await.unwrap().0
