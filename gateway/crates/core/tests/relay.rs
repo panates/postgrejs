@@ -11,6 +11,7 @@ use common::{
     startup_message, status_line, stays_unconnected,
 };
 use fastwebsockets::{Frame, OpCode, Payload};
+use postgrejs_gateway_core::wire::{SESSION_PARAMETER, TICKET_PARAMETER};
 use postgrejs_gateway_core::{CLOSE_INTERNAL_ERROR, CLOSE_PROTOCOL_ERROR, CLOSE_UNSUPPORTED_DATA};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
@@ -85,6 +86,26 @@ async fn closes_with_1002_on_a_malformed_first_message() {
     send(&mut client, &old).await;
     let frame = timeout(WAIT, client.read_frame()).await.unwrap().unwrap();
     assert_eq!(close_code(&frame), CLOSE_PROTOCOL_ERROR);
+    assert!(stays_unconnected(&upstream).await);
+}
+
+/// Only the proxy may give a login a ticket: a client that names the parameter itself would pick
+/// its own.
+#[tokio::test]
+async fn closes_with_1002_on_a_ticket_the_client_sent() {
+    let (upstream, addr) = fake_upstream().await;
+    let relay = start_relay(config(addr)).await;
+    for name in [TICKET_PARAMETER, SESSION_PARAMETER] {
+        let mut client = connect(relay).await;
+        let mut startup = startup_message("alice", Some("shop"));
+        startup.pop();
+        startup.extend_from_slice(format!("{name}\0chosen\0\0").as_bytes());
+        let len = (startup.len() as u32).to_be_bytes();
+        startup[..4].copy_from_slice(&len);
+        send(&mut client, &startup).await;
+        let frame = timeout(WAIT, client.read_frame()).await.unwrap().unwrap();
+        assert_eq!(close_code(&frame), CLOSE_PROTOCOL_ERROR);
+    }
     assert!(stays_unconnected(&upstream).await);
 }
 

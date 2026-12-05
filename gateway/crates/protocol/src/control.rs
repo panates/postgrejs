@@ -26,6 +26,11 @@ pub enum Message {
         agent: String,
         /// The databases it relays to.
         databases: Vec<Database>,
+        /// Whether the agent takes token logins: it has a route to the server whose
+        /// `pg_hba.conf` line says `oauth`, and the validator to check their tickets. Absent when
+        /// it does not, so an older proxy reads the `hello` as before.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        token_logins: bool,
     },
     /// The proxy's answer to a `hello` it accepts.
     Welcome {
@@ -164,6 +169,7 @@ mod tests {
                 server_version: "18.1".into(),
                 role: ServerRole::Primary,
             }],
+            token_logins: false,
         }
     }
 
@@ -182,6 +188,25 @@ mod tests {
                 "databases": [{ "name": "shop", "server_version": "18.1", "role": "primary" }]
             })
         );
+        let Message::Hello {
+            v,
+            min_v,
+            agent,
+            databases,
+            ..
+        } = hello()
+        else {
+            unreachable!()
+        };
+        let token = Message::Hello {
+            v,
+            min_v,
+            agent,
+            databases,
+            token_logins: true,
+        };
+        let json: serde_json::Value = serde_json::from_slice(&token.encode()[4..]).unwrap();
+        assert_eq!(json["token_logins"], serde_json::json!(true));
         let goaway: serde_json::Value = serde_json::from_slice(&Message::Goaway.encode()[4..]).unwrap();
         assert_eq!(goaway, serde_json::json!({ "type": "goaway" }));
     }

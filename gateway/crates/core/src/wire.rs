@@ -308,6 +308,160 @@ pub fn first_authentication(buf: &[u8]) -> Result<Option<FirstAuthentication>, P
     }
 }
 
+/// The `StartupMessage` parameter that carries a token login's ticket from the proxy to the agent.
+/// The agent takes it out before the message reaches PostgreSQL.
+pub const TICKET_PARAMETER: &str = "postgrejs.ticket";
+
+/// The `StartupMessage` parameter that names a token login's session beside its ticket, for the
+/// validator's `authn_id`. The agent takes it out with the ticket.
+pub const SESSION_PARAMETER: &str = "postgrejs.session";
+
+/// The ticket a proxy put in a `StartupMessage`, the session it belongs to, and the message as
+/// PostgreSQL is to see it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ticketed {
+    pub ticket: String,
+    pub session: String,
+    /// The role and database the message names.
+    pub startup: Startup,
+    /// The message without the two parameters, its length rewritten.
+    pub message: Vec<u8>,
+}
+
+/// `msg`, a complete `StartupMessage`, with [`TICKET_PARAMETER`] and [`SESSION_PARAMETER`] added
+/// before its terminating zero.
+///
+/// # Errors
+///
+/// When the message would grow past [`MAX_FIRST_MESSAGE`].
+pub fn with_ticket(msg: &[u8], ticket: &str, session: &str) -> Result<Vec<u8>, ProtocolError> {
+    let mut out = msg[..msg.len() - 1].to_vec();
+    for (name, value) in [(TICKET_PARAMETER, ticket), (SESSION_PARAMETER, session)] {
+        out.extend_from_slice(name.as_bytes());
+        out.push(0);
+        out.extend_from_slice(value.as_bytes());
+        out.push(0);
+    }
+    out.push(0);
+    if out.len() > MAX_FIRST_MESSAGE {
+        return Err(ProtocolError("a startup message too long for its ticket"));
+    }
+    let len = (out.len() as u32).to_be_bytes();
+    out[..4].copy_from_slice(&len);
+    Ok(out)
+}
+
+/// Takes the ticket out of `msg`, a complete first message. `None` when it is not a
+/// `StartupMessage` or carries no ticket: it then goes to the server as it is.
+///
+/// # Errors
+///
+/// When a `StartupMessage`'s parameters are not terminated, or it has a ticket and no session.
+pub fn take_ticket(msg: &[u8]) -> Result<Option<Ticketed>, ProtocolError> {
+    let Ok(FirstMessage::Startup(startup)) = parse_first_message(msg) else {
+        return Ok(None);
+    };
+    let mut params = &msg[8..];
+    let mut kept = msg[..8].to_vec();
+    let (mut ticket, mut session) = (None, None);
+    loop {
+        let name = c_string(&mut params)?;
+        if name.is_empty() {
+            break;
+        }
+        let value = c_string(&mut params)?;
+        if name == TICKET_PARAMETER.as_bytes() {
+            ticket = Some(String::from_utf8_lossy(value).into_owned());
+        } else if name == SESSION_PARAMETER.as_bytes() {
+            session = Some(String::from_utf8_lossy(value).into_owned());
+        } else {
+            kept.extend_from_slice(name);
+            kept.push(0);
+            kept.extend_from_slice(value);
+            kept.push(0);
+        }
+    }
+    let Some(ticket) = ticket else {
+        return Ok(None);
+    };
+    let session = session.ok_or(ProtocolError("a ticket without its session"))?;
+    kept.push(0);
+    let len = (kept.len() as u32).to_be_bytes();
+    kept[..4].copy_from_slice(&len);
+    Ok(Some(Ticketed {
+        ticket,
+        session,
+        startup,
+        message: kept,
+    }))
+}
+
+/// Whether `msg`, a complete first message, is a `StartupMessage` that names
+/// [`TICKET_PARAMETER`] or [`SESSION_PARAMETER`]. Only a proxy may put them there: a client that
+/// sends one is trying to pick its own ticket.
+pub fn names_a_ticket(msg: &[u8]) -> bool {
+    let Ok(FirstMessage::Startup(_)) = parse_first_message(msg) else {
+        return false;
+    };
+    let mut params = &msg[8..];
+    while let Ok(name) = c_string(&mut params) {
+        if name.is_empty() {
+            break;
+        }
+        if name == TICKET_PARAMETER.as_bytes() || name == SESSION_PARAMETER.as_bytes() {
+            return true;
+        }
+        if c_string(&mut params).is_err() {
+            break;
+        }
+    }
+    false
+}
+
+/// The SASL mechanism PostgreSQL 18's `oauth` method asks for.
+pub const OAUTHBEARER: &str = "OAUTHBEARER";
+
+/// Reads `buf`, the server's bytes after a `StartupMessage`, up to its first authentication
+/// message or `ErrorResponse`, and tells whether that message is an `AuthenticationSASL` that
+/// offers [`OAUTHBEARER`]. `None` while that message has not arrived whole. A
+/// `NegotiateProtocolVersion` may come first; it is passed over.
+///
+/// # Errors
+///
+/// When a message's length is shorter than the protocol allows.
+pub fn offers_oauth(buf: &[u8]) -> Result<Option<bool>, ProtocolError> {
+    let mut pos = 0;
+    loop {
+        let Some(head) = buf.get(pos..pos + 5) else {
+            return Ok(None);
+        };
+        let len = u32::from_be_bytes(head[1..5].try_into().expect("four bytes")) as usize;
+        if len < 4 {
+            return Err(ProtocolError("a message length below 4"));
+        }
+        match head[0] {
+            b'R' => {
+                let Some(body) = buf.get(pos + 5..pos + 1 + len) else {
+                    return Ok(None);
+                };
+                if body.len() < 4 {
+                    return Err(ProtocolError("an authentication message too short for its code"));
+                }
+                if body[..4] != 10u32.to_be_bytes() {
+                    return Ok(Some(false));
+                }
+                let offered = body[4..]
+                    .split(|&b| b == 0)
+                    .take_while(|name| !name.is_empty())
+                    .any(|name| name == OAUTHBEARER.as_bytes());
+                return Ok(Some(offered));
+            }
+            b'E' => return Ok(Some(false)),
+            _ => pos += 1 + len,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -491,5 +645,62 @@ mod tests {
         }
         assert_eq!(login_outcome(b'Z'), Some(Login::Succeeded));
         assert_eq!(login_outcome(b'E'), Some(Login::Failed));
+    }
+
+    #[test]
+    fn adds_and_takes_a_ticket() {
+        let plain = startup(&[("user", "alice"), ("database", "shop")], 196_608);
+        let ticketed = with_ticket(&plain, "t1ck3t", "8f0c").unwrap();
+        let FirstMessage::Startup(s) = parse_first_message(&ticketed).unwrap() else {
+            panic!("not a startup message");
+        };
+        assert_eq!((s.user.as_str(), s.database.as_str()), ("alice", "shop"));
+        assert_eq!(
+            take_ticket(&ticketed),
+            Ok(Some(Ticketed {
+                ticket: "t1ck3t".into(),
+                session: "8f0c".into(),
+                startup: s,
+                message: plain.clone(),
+            }))
+        );
+        assert_eq!(take_ticket(&plain), Ok(None));
+        let mut cancel = 16u32.to_be_bytes().to_vec();
+        cancel.extend_from_slice(&CANCEL_REQUEST.to_be_bytes());
+        cancel.extend_from_slice(&[0; 8]);
+        assert_eq!(take_ticket(&cancel), Ok(None));
+        let alone = startup(&[("user", "alice"), (TICKET_PARAMETER, "t")], 196_608);
+        assert!(take_ticket(&alone).is_err());
+        assert!(names_a_ticket(&ticketed));
+        assert!(names_a_ticket(&alone));
+        assert!(names_a_ticket(&startup(
+            &[("user", "alice"), (SESSION_PARAMETER, "s")],
+            196_608
+        )));
+        assert!(!names_a_ticket(&plain));
+        assert!(!names_a_ticket(&cancel));
+        let long = startup(&[("user", "alice"), ("options", &"x".repeat(9_960))], 196_608);
+        assert!(with_ticket(&long, "t1ck3t", "8f0c").is_err());
+    }
+
+    #[test]
+    fn tells_a_server_that_offers_oauth() {
+        let oauth = message(b'R', b"\0\0\0\x0aOAUTHBEARER\0\0");
+        let both = message(b'R', b"\0\0\0\x0aSCRAM-SHA-256\0OAUTHBEARER\0\0");
+        let scram = message(b'R', b"\0\0\0\x0aSCRAM-SHA-256\0\0");
+        let ok = message(b'R', &0u32.to_be_bytes());
+        let error = message(b'E', b"SFATAL\0\0");
+        let negotiate = message(b'v', &[0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(offers_oauth(&oauth), Ok(Some(true)));
+        assert_eq!(offers_oauth(&both), Ok(Some(true)));
+        assert_eq!(offers_oauth(&[negotiate, oauth.clone()].concat()), Ok(Some(true)));
+        assert_eq!(offers_oauth(&scram), Ok(Some(false)));
+        assert_eq!(offers_oauth(&ok), Ok(Some(false)));
+        assert_eq!(offers_oauth(&error), Ok(Some(false)));
+        // The whole list has to have arrived.
+        assert_eq!(offers_oauth(&oauth[..oauth.len() - 1]), Ok(None));
+        assert_eq!(offers_oauth(&[]), Ok(None));
+        assert!(offers_oauth(&[b'R', 0, 0, 0, 3]).is_err());
+        assert!(offers_oauth(&[b'R', 0, 0, 0, 4]).is_err());
     }
 }

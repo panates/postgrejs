@@ -356,6 +356,7 @@ where
             min_v,
             agent,
             databases,
+            ..
         } => match version::negotiate(min_v.unwrap_or(v), v) {
             None => Err(version::mismatch(min_v.unwrap_or(v), v)),
             Some(v) => {

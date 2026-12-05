@@ -64,7 +64,7 @@ use tokio_rustls::rustls::ServerConfig;
 use upstream::{BackendKeys, Registered};
 use wire::{
     BackendKey, FirstAuthentication, FirstMessage, Login, Splitter, Startup, first_authentication, first_message_len,
-    login_outcome, parse_first_message,
+    login_outcome, names_a_ticket, parse_first_message,
 };
 
 /// Any error a connection ends with. Connections log it; nothing above them handles it.
@@ -402,7 +402,8 @@ impl Route<'_> {
 /// client that sends nothing, or something PostgreSQL would refuse, never reaches it. An
 /// `SSLRequest` or `GSSENCRequest` is declined with `N`, as a server without encryption does: the
 /// WebSocket's own TLS is what protects the client's side. A malformed first message closes the
-/// connection with code 1002. A login for a database no server takes gets the `ErrorResponse`
+/// connection with code 1002, and so does a `StartupMessage` that names a parameter the proxy
+/// keeps for the tickets of token logins. A login for a database no server takes gets the `ErrorResponse`
 /// PostgreSQL sends for one that does not exist, `3D000`, and connects nowhere.
 ///
 /// A cancel request goes to the server holding the backend it names, or, when no connection on
@@ -626,6 +627,11 @@ where
                 buf.drain(..len);
                 ws.write_frame(Frame::binary(Payload::Borrowed(b"N"))).await?;
                 continue;
+            }
+            Ok(Some((_, len))) if names_a_ticket(&buf[..len]) => {
+                let why = "a startup parameter the gateway keeps for itself";
+                let _ = ws.write_frame(Frame::close(CLOSE_PROTOCOL_ERROR, why.as_bytes())).await;
+                return Err(wire::ProtocolError(why).into());
             }
             Ok(Some((first, _))) => return Ok(Some((first, buf))),
             Ok(None) => {}

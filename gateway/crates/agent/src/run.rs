@@ -2,7 +2,9 @@
 //! server for each stream a proxy sends, and dials again, with a growing wait, whenever a tunnel
 //! ends. On each tunnel it reads the server's databases again every [`Options::recheck`] and sends
 //! an `update` when they changed, which is how a failover reaches the proxies, and answers a
-//! proxy's `check_roles` from `pg_roles`.
+//! proxy's `check_roles` from `pg_roles`. With a route for token logins it also takes the ticket
+//! out of each login that carries one, sends that login through the route, and answers the
+//! validator module about the ticket.
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -11,12 +13,13 @@ use std::time::Duration;
 use postgrejs_gateway_core::error_response;
 use postgrejs_gateway_core::event;
 use postgrejs_gateway_core::tunnel::send;
+use postgrejs_gateway_core::wire::{first_message_len, take_ticket};
 use postgrejs_gateway_protocol::control::{Database, Message, ServerRole};
 use postgrejs_gateway_protocol::keys::Grant;
 use postgrejs_gateway_protocol::version::{NEWEST, OLDEST};
 use ring::rand::{SecureRandom, SystemRandom};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::sync::{OnceCell, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_rustls::rustls::ClientConfig;
@@ -24,7 +27,8 @@ use tokio_yamux::StreamHandle;
 
 use crate::config::{Backend, Gateway, Settings};
 use crate::dial::{DialError, Tunnel, client_config, dial};
-use crate::discover::{Found, discover, lets_in_without_a_password, locked_roles};
+use crate::discover::{Found, discover, lets_in_without_a_password, locked_roles, offers_oauth};
+use crate::token::Tickets;
 
 /// The agent's timings.
 #[derive(Debug, Clone, Copy)]
@@ -64,8 +68,17 @@ pub struct Agent {
     pub databases: Grant,
     pub monitor_url: String,
     pub options: Options,
+    /// The route for token logins, when the agent takes them.
+    pub token_backend: Option<Backend>,
+    /// The tickets of token logins on their way to the server.
+    pub tickets: Arc<Tickets>,
     tls: Option<Arc<ClientConfig>>,
     key: RwLock<String>,
+    /// Whether the token route asks for an `OAUTHBEARER` token, once a check could tell.
+    token_route: OnceCell<bool>,
+    /// The validator's socket, bound by [`Agent::new`] and served by [`run`].
+    #[cfg(unix)]
+    validator: std::sync::Mutex<Option<crate::token::ValidatorSocket>>,
 }
 
 impl Agent {
@@ -73,12 +86,15 @@ impl Agent {
     ///
     /// # Errors
     ///
-    /// When `wss://` needs certificates that cannot be read.
+    /// When `wss://` needs certificates that cannot be read, or the validator's socket cannot be
+    /// made.
     pub fn new(settings: &Settings, name: String, options: Options) -> Result<Arc<Self>, String> {
         let tls = match settings.gateway.tls {
             true => Some(client_config(settings.ca_file.as_deref())?),
             false => None,
         };
+        #[cfg(unix)]
+        let validator = settings.validator.as_ref().map(crate::token::bind).transpose()?;
         Ok(Arc::new(Self {
             name,
             gateway: settings.gateway.clone(),
@@ -86,9 +102,49 @@ impl Agent {
             databases: settings.databases.clone(),
             monitor_url: settings.monitor_url.clone(),
             options,
+            token_backend: settings.token_backend.clone(),
+            tickets: Arc::new(Tickets::new()),
             tls,
             key: RwLock::new(settings.key.0.clone()),
+            token_route: OnceCell::new(),
+            #[cfg(unix)]
+            validator: std::sync::Mutex::new(validator),
         }))
+    }
+
+    /// Whether to offer the proxies token logins: there is a token route, and the server asks
+    /// for an `OAUTHBEARER` token on it. The first check that gets an answer settles it for as
+    /// long as the agent runs; one that cannot reach the server is tried again at the next dial.
+    pub async fn token_logins(&self) -> bool {
+        let Some(route) = &self.token_backend else {
+            return false;
+        };
+        let checked = self
+            .token_route
+            .get_or_try_init(|| async {
+                let offered = offers_oauth(route, &self.monitor_url).await?;
+                if offered {
+                    event!(Info, "token_logins", { backend: route.to_string() }, "token logins go through {route}");
+                } else {
+                    event!(
+                        Warn, "token_route_without_oauth", { backend: route.to_string() },
+                        "the server at {route} does not ask for an OAuth token, so this agent takes no \
+                         token logins: give that route an oauth line in pg_hba.conf"
+                    );
+                }
+                Ok::<_, String>(offered)
+            })
+            .await;
+        match checked {
+            Ok(offered) => *offered,
+            Err(e) => {
+                event!(
+                    Warn, "token_route_check_failed", { backend: route.to_string(), error: e.clone() },
+                    "cannot check the token route {route}; no token logins until it answers: {e}"
+                );
+                false
+            }
+        }
     }
 
     /// Dials with `key` from the next tunnel on. The open one keeps the key it was opened with.
@@ -140,6 +196,10 @@ enum News {
 /// stops dialling one once it is off the list.
 pub async fn run(agent: Arc<Agent>) {
     tokio::spawn(warn_if_passwordless(agent.clone()));
+    #[cfg(unix)]
+    if let Some(socket) = agent.validator.lock().expect("not poisoned").take() {
+        tokio::spawn(socket.serve(agent.tickets.clone()));
+    }
     let (news, mut heard) = mpsc::unbounded_channel();
     let seed = tokio::spawn(keep_dialling(
         agent.clone(),
@@ -241,6 +301,7 @@ async fn once(
         min_v: (OLDEST != NEWEST).then_some(OLDEST),
         agent: agent.name.clone(),
         databases: found.databases,
+        token_logins: agent.token_logins().await,
     };
     let tunnel = dial(gateway, agent.tls.as_ref(), &agent.key(), &hello)
         .await
@@ -336,7 +397,8 @@ async fn keep(
             },
             stream = tunnel.incoming.recv() => match stream {
                 Some(stream) => {
-                    tokio::spawn(relay(stream, agent.backend.clone()));
+                    let token = agent.token_backend.clone().map(|route| (route, agent.tickets.clone()));
+                    tokio::spawn(relay(stream, agent.backend.clone(), token));
                 }
                 None => return ended("the tunnel closed"),
             },
@@ -431,23 +493,65 @@ async fn warn_if_passwordless(agent: Arc<Agent>) {
 /// Connects one stream from the proxy to the local server and copies bytes both ways until
 /// either side closes. When the server cannot be reached the client gets the `ErrorResponse`
 /// PostgreSQL itself sends when it cannot accept a connection.
-async fn relay(mut stream: StreamHandle, backend: Backend) {
-    let result = match backend.connect().await {
-        Ok(server) => {
-            copy(&mut stream, server).await;
-            Ok(())
-        }
+///
+/// With a `token` route, the stream's first message is read whole first. One that carries a
+/// ticket goes to the token route without it, and the ticket is kept for the validator; any other
+/// goes to `backend` as it came.
+async fn relay(mut stream: StreamHandle, backend: Backend, token: Option<(Backend, Arc<Tickets>)>) {
+    let (route, first) = match token {
+        None => (backend, Vec::new()),
+        Some((token_backend, tickets)) => match read_first_message(&mut stream).await {
+            Ok(first) => match take_ticket(&first) {
+                Ok(Some(ticketed)) => {
+                    let startup = ticketed.startup;
+                    tickets.insert(ticketed.ticket, startup.user, startup.database, ticketed.session);
+                    (token_backend, ticketed.message)
+                }
+                Ok(None) => (backend, first),
+                Err(e) => {
+                    event!(Warn, "bad_ticket", { error: e.to_string() }, "a proxy sent a login with a bad ticket: {e}");
+                    let _ = stream.shutdown().await;
+                    return;
+                }
+            },
+            Err(e) => {
+                event!(Debug, "no_first_message", { error: e.clone() }, "a stream ended before its first message: {e}");
+                let _ = stream.shutdown().await;
+                return;
+            }
+        },
+    };
+    let result = match route.connect().await {
+        Ok(mut server) => match server.write_all(&first).await {
+            Ok(()) => {
+                copy(&mut stream, server).await;
+                Ok(())
+            }
+            Err(e) => Err(e),
+        },
         Err(e) => Err(e),
     };
     if let Err(e) = result {
         event!(
-            Error, "backend_unreachable", { backend: backend.to_string(), error: e.to_string() },
-            "cannot connect to the server at {backend}: {e}"
+            Error, "backend_unreachable", { backend: route.to_string(), error: e.to_string() },
+            "cannot connect to the server at {route}: {e}"
         );
         let message = format!("the agent cannot reach the server: {e}");
         let _ = stream.write_all(&error_response("08006", &message)).await;
         let _ = stream.shutdown().await;
     }
+}
+
+/// Reads the client's first message off `stream`, whole, its length included.
+async fn read_first_message(stream: &mut StreamHandle) -> Result<Vec<u8>, String> {
+    let mut first = vec![0u8; 4];
+    stream.read_exact(&mut first).await.map_err(|e| e.to_string())?;
+    let len = first_message_len(&first)
+        .map_err(|e| e.to_string())?
+        .expect("four bytes are there");
+    first.resize(len, 0);
+    stream.read_exact(&mut first[4..]).await.map_err(|e| e.to_string())?;
+    Ok(first)
 }
 
 async fn copy<S>(stream: &mut StreamHandle, mut server: S)

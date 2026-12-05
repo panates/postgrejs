@@ -31,6 +31,7 @@ fn hello(databases: &[&str]) -> Message {
                 role: ServerRole::Primary,
             })
             .collect(),
+        token_logins: false,
     }
 }
 

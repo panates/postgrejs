@@ -62,6 +62,31 @@ pub struct Args {
     #[arg(long, value_name = "ADDRESS", env = "PGAGENT_BACKEND_ADDRESS")]
     pub backend_address: Option<String>,
 
+    /// The server's Unix socket for token logins, which `pg_hba.conf` gives an `oauth` line: a
+    /// directory, for port 5432, or the socket file. Needs --validator-socket.
+    #[arg(long, value_name = "PATH", env = "PGAGENT_BACKEND_TOKEN_SOCKET")]
+    pub backend_token_socket: Option<PathBuf>,
+
+    /// The server's address for token logins as host:port, in place of a token socket.
+    #[arg(long, value_name = "ADDRESS", env = "PGAGENT_BACKEND_TOKEN_ADDRESS")]
+    pub backend_token_address: Option<String>,
+
+    /// The Unix socket the agent listens on for the PostgreSQL validator module, which asks it
+    /// whether a token login's ticket is good.
+    #[arg(long, value_name = "PATH", env = "PGAGENT_VALIDATOR_SOCKET")]
+    pub validator_socket: Option<PathBuf>,
+
+    /// The group id the validator socket is given, readable and writable by the group, when
+    /// PostgreSQL runs as another OS user than the agent. Without it only the agent's user can
+    /// connect.
+    #[arg(long, value_name = "GID", env = "PGAGENT_VALIDATOR_GROUP")]
+    pub validator_group: Option<u32>,
+
+    /// The user id PostgreSQL runs as, when it is not the agent's: the validator socket answers
+    /// this user and the agent's own, and no other.
+    #[arg(long, value_name = "UID", env = "PGAGENT_VALIDATOR_UID")]
+    pub validator_uid: Option<u32>,
+
     /// A database to relay to. Repeat it for more than one, or give `*` for every database that
     /// allows connections. The environment variable takes a comma-separated list.
     #[arg(
@@ -96,10 +121,24 @@ pub struct Settings {
     pub key_file: Option<PathBuf>,
     pub ca_file: Option<PathBuf>,
     pub backend: Backend,
+    /// The route for token logins, when the agent takes them.
+    pub token_backend: Option<Backend>,
+    /// Where the validator module reaches the agent; set exactly when `token_backend` is.
+    pub validator: Option<Validator>,
     pub databases: Grant,
     pub monitor_url: String,
     pub log_format: Format,
     pub log_level: Level,
+}
+
+/// The socket the PostgreSQL validator module asks the agent through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Validator {
+    pub socket: PathBuf,
+    /// The group id the socket is given, mode `0660`; without it the mode is `0600`.
+    pub group: Option<u32>,
+    /// A user id answered besides the agent's own.
+    pub uid: Option<u32>,
 }
 
 /// A proxy's agents' listener.
@@ -216,10 +255,13 @@ impl Settings {
     /// The settings as a configuration file, with the monitor URL's password replaced by `***`.
     /// A key given in `PGAGENT_KEY` is left out.
     pub fn to_toml(&self) -> String {
-        let (socket, address) = match &self.backend {
-            Backend::Socket(path) => (Some(path.display().to_string()), None),
-            Backend::Address(address) => (None, Some(address.clone())),
+        let route = |backend: Option<&Backend>| match backend {
+            Some(Backend::Socket(path)) => (Some(path.display().to_string()), None),
+            Some(Backend::Address(address)) => (None, Some(address.clone())),
+            None => (None, None),
         };
+        let (socket, address) = route(Some(&self.backend));
+        let (token_socket, token_address) = route(self.token_backend.as_ref());
         let printed = Printed {
             version: 1,
             gateway: self.gateway.url.clone(),
@@ -228,12 +270,19 @@ impl Settings {
             backend: PrintedBackend {
                 socket,
                 address,
+                token_socket,
+                token_address,
                 databases: match &self.databases {
                     Grant::All => vec!["*".to_string()],
                     Grant::Only(names) => names.clone(),
                 },
                 monitor_url: mask(&self.monitor_url),
             },
+            validator: self.validator.as_ref().map(|v| PrintedValidator {
+                socket: v.socket.display().to_string(),
+                group: v.group,
+                uid: v.uid,
+            }),
             log: PrintedLog {
                 format: self.log_format.as_str(),
                 level: self.log_level.as_str(),
@@ -250,6 +299,11 @@ impl Settings {
             ("gateway", self.gateway != old.gateway),
             ("ca_file", self.ca_file != old.ca_file),
             ("backend", self.backend != old.backend),
+            (
+                "backend.token_socket/token_address",
+                self.token_backend != old.token_backend,
+            ),
+            ("validator", self.validator != old.validator),
             ("backend.databases", self.databases != old.databases),
             ("backend.monitor_url", self.monitor_url != old.monitor_url),
             ("log.format", self.log_format != old.log_format),
@@ -347,6 +401,58 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
         }
     };
 
+    let token_socket = args.backend_token_socket.clone().or(file.backend.token_socket.clone());
+    let token_address = args
+        .backend_token_address
+        .clone()
+        .or(file.backend.token_address.clone());
+    let token_backend = match (token_socket, token_address) {
+        (Some(_), Some(_)) => {
+            errors.push("give token logins a socket or an address, not both".to_string());
+            None
+        }
+        (Some(path), None) if cfg!(not(unix)) => {
+            errors.push(format!(
+                "{}: Unix sockets need a Unix system; give token logins an address",
+                path.display()
+            ));
+            None
+        }
+        (Some(path), None) => Some(Backend::Socket(path)),
+        (None, Some(address)) => Some(Backend::Address(address)),
+        (None, None) => None,
+    };
+    let validator_socket = args.validator_socket.clone().or(file.validator.socket.clone());
+    let group = args.validator_group.or(file.validator.group);
+    let uid = args.validator_uid.or(file.validator.uid);
+    let validator = match validator_socket {
+        Some(path) if cfg!(not(unix)) => {
+            errors.push(format!(
+                "{}: the validator socket is a Unix socket, and needs a Unix system",
+                path.display()
+            ));
+            None
+        }
+        Some(socket) => Some(Validator { socket, group, uid }),
+        None => {
+            if group.is_some() || uid.is_some() {
+                errors.push("validator group and uid need a validator socket".to_string());
+            }
+            None
+        }
+    };
+    match (&token_backend, &validator) {
+        (Some(_), None) if cfg!(unix) => errors.push(
+            "token logins need the validator socket: pass --validator-socket, or set [validator] socket".to_string(),
+        ),
+        (None, Some(_)) => errors.push(
+            "the validator socket is for token logins: pass --backend-token-socket or --backend-token-address, \
+             or set [backend] token_socket or token_address"
+                .to_string(),
+        ),
+        _ => {}
+    }
+
     let databases = match args.databases.as_ref().or(file.backend.databases.as_ref()) {
         Some(names) => match names.as_slice() {
             [] => {
@@ -424,6 +530,8 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
         key_file,
         ca_file,
         backend: backend.expect("checked above"),
+        token_backend,
+        validator,
         databases: databases.expect("checked above"),
         monitor_url: monitor_url.expect("checked above"),
         log_format,
@@ -500,7 +608,17 @@ struct File {
     #[serde(default)]
     backend: BackendSection,
     #[serde(default)]
+    validator: ValidatorSection,
+    #[serde(default)]
     log: LogSection,
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(deny_unknown_fields)]
+struct ValidatorSection {
+    socket: Option<PathBuf>,
+    group: Option<u32>,
+    uid: Option<u32>,
 }
 
 #[derive(Deserialize, Default, Debug)]
@@ -508,6 +626,8 @@ struct File {
 struct BackendSection {
     socket: Option<PathBuf>,
     address: Option<String>,
+    token_socket: Option<PathBuf>,
+    token_address: Option<String>,
     databases: Option<Vec<String>>,
     monitor_url: Option<String>,
     monitor_url_file: Option<PathBuf>,
@@ -529,7 +649,18 @@ struct Printed {
     #[serde(skip_serializing_if = "Option::is_none")]
     ca_file: Option<String>,
     backend: PrintedBackend,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    validator: Option<PrintedValidator>,
     log: PrintedLog,
+}
+
+#[derive(Serialize)]
+struct PrintedValidator {
+    socket: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    uid: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -538,6 +669,10 @@ struct PrintedBackend {
     socket: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token_socket: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token_address: Option<String>,
     databases: Vec<String>,
     monitor_url: String,
 }
@@ -773,6 +908,91 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_token_route_and_the_validator() {
+        let s = load(&flags()).unwrap();
+        assert_eq!((s.token_backend, s.validator), (None, None));
+
+        let path = file(
+            "token.toml",
+            "version = 1\n[backend]\ntoken_socket = \"/var/run/postgresql\"\n\
+             [validator]\nsocket = \"/run/postgrejs-agent/validator.sock\"\ngroup = 70\n",
+        );
+        let s = load(&Args {
+            config: Some(path),
+            validator_uid: Some(70),
+            ..flags()
+        })
+        .unwrap();
+        assert_eq!(s.token_backend, Some(Backend::Socket("/var/run/postgresql".into())));
+        let validator = Validator {
+            socket: "/run/postgrejs-agent/validator.sock".into(),
+            group: Some(70),
+            uid: Some(70),
+        };
+        assert_eq!(s.validator, Some(validator));
+        let printed = s.to_toml();
+        assert!(printed.contains("token_socket = \"/var/run/postgresql\""), "{printed}");
+        assert!(
+            printed.contains("[validator]\nsocket = \"/run/postgrejs-agent/validator.sock\"\ngroup = 70\nuid = 70"),
+            "{printed}"
+        );
+        let reread = file(
+            "token-printed.toml",
+            &printed.replace("monitor:***@", "monitor:s3cret@"),
+        );
+        assert_eq!(
+            load(&Args {
+                config: Some(reread),
+                ..flags()
+            })
+            .unwrap(),
+            s
+        );
+
+        let s = load(&Args {
+            backend_token_address: Some("127.0.0.1:5433".into()),
+            validator_socket: Some("/tmp/v.sock".into()),
+            ..flags()
+        })
+        .unwrap();
+        assert_eq!(s.token_backend, Some(Backend::Address("127.0.0.1:5433".into())));
+        assert!(s.to_toml().contains("token_address = \"127.0.0.1:5433\""));
+
+        let errors = load(&Args {
+            backend_token_address: Some("127.0.0.1:5433".into()),
+            ..flags()
+        })
+        .unwrap_err();
+        assert_eq!(
+            errors,
+            ["token logins need the validator socket: pass --validator-socket, or set [validator] socket"]
+        );
+        let errors = load(&Args {
+            validator_socket: Some("/tmp/v.sock".into()),
+            ..flags()
+        })
+        .unwrap_err();
+        assert!(
+            errors[0].starts_with("the validator socket is for token logins"),
+            "{errors:?}"
+        );
+        let errors = load(&Args {
+            backend_token_socket: Some("/tmp".into()),
+            backend_token_address: Some("127.0.0.1:5433".into()),
+            validator_group: Some(70),
+            ..flags()
+        })
+        .unwrap_err();
+        assert_eq!(
+            errors,
+            [
+                "give token logins a socket or an address, not both",
+                "validator group and uid need a validator socket"
+            ]
+        );
+    }
+
+    #[test]
     fn says_what_needs_a_restart() {
         let old = load(&flags()).unwrap();
         let mut new = old.clone();
@@ -782,5 +1002,16 @@ mod tests {
         new.gateway.port = 1;
         new.databases = Grant::All;
         assert_eq!(new.needs_restart(&old), ["gateway", "backend.databases"]);
+        let mut token = old.clone();
+        token.token_backend = Some(Backend::Address("127.0.0.1:5433".into()));
+        token.validator = Some(Validator {
+            socket: "/tmp/v.sock".into(),
+            group: None,
+            uid: None,
+        });
+        assert_eq!(
+            token.needs_restart(&old),
+            ["backend.token_socket/token_address", "validator"]
+        );
     }
 }

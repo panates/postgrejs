@@ -1,18 +1,18 @@
 //! What the agent reads from the local server: the databases it is told to relay to, the
 //! server's version and whether it is a primary, which roles can no longer log in, all through
-//! the monitor URL; and whether the server lets a login in without a password, the way a relayed
-//! login reaches it.
+//! the monitor URL; and whether the server lets a login in without a password, or asks for an
+//! OAuth token, the way a relayed login reaches it.
 
 use std::time::Duration;
 
 use postgrejs_gateway_core::monitor::locked_out;
-use postgrejs_gateway_core::wire::{FirstAuthentication, first_authentication};
+use postgrejs_gateway_core::wire::{self, FirstAuthentication, ProtocolError, first_authentication};
 use postgrejs_gateway_protocol::control::{Database, ServerRole};
 use postgrejs_gateway_protocol::keys::Grant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_postgres::NoTls;
 
-use crate::config::Backend;
+use crate::config::{Backend, ServerIo};
 
 /// How long the connection and its three queries may take.
 pub const DISCOVER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -112,6 +112,33 @@ pub async fn locked_roles(url: &str, roles: &[String]) -> Result<Vec<String>, St
 /// When `url` is not a connection string, the server cannot be reached, or it does not answer in
 /// time.
 pub async fn lets_in_without_a_password(backend: &Backend, url: &str) -> Result<bool, String> {
+    let (first, mut server) = first_answer(backend, url, first_authentication).await?;
+    if first == FirstAuthentication::Passwordless {
+        // A Terminate, so the server does not log the session as lost.
+        let _ = server.write_all(b"X\0\0\0\x04").await;
+    }
+    Ok(first == FirstAuthentication::Passwordless)
+}
+
+/// Whether the server at `backend`, the agent's route for token logins, asks the monitor URL's
+/// role for an `OAUTHBEARER` token, which is what its `pg_hba.conf` line says when it has the
+/// `oauth` method.
+///
+/// # Errors
+///
+/// As [`lets_in_without_a_password`].
+pub async fn offers_oauth(backend: &Backend, url: &str) -> Result<bool, String> {
+    Ok(first_answer(backend, url, wire::offers_oauth).await?.0)
+}
+
+/// Logs in to the server at `backend` as the monitor URL's role and database, without a
+/// password, and reads its answer until `read` can tell what it says. Returns that and the open
+/// connection.
+async fn first_answer<T>(
+    backend: &Backend,
+    url: &str,
+    read: fn(&[u8]) -> Result<Option<T>, ProtocolError>,
+) -> Result<(T, Box<dyn ServerIo>), String> {
     let config: tokio_postgres::Config = url.parse().map_err(|e| format!("the monitor URL: {e}"))?;
     let user = config.get_user().unwrap_or("postgres").to_string();
     let database = config.get_dbname().unwrap_or(&user).to_string();
@@ -123,21 +150,16 @@ pub async fn lets_in_without_a_password(backend: &Backend, url: &str) -> Result<
             .map_err(|e| e.to_string())?;
         let mut bytes = Vec::new();
         let mut buf = [0u8; 1024];
-        let first = loop {
-            if let Some(first) = first_authentication(&bytes).map_err(|e| e.to_string())? {
-                break first;
+        loop {
+            if let Some(answer) = read(&bytes).map_err(|e| e.to_string())? {
+                return Ok((answer, server));
             }
             let n = server.read(&mut buf).await.map_err(|e| e.to_string())?;
             if n == 0 {
                 return Err("the server closed the connection before it answered the login".to_string());
             }
             bytes.extend_from_slice(&buf[..n]);
-        };
-        if first == FirstAuthentication::Passwordless {
-            // A Terminate, so the server does not log the session as lost.
-            let _ = server.write_all(b"X\0\0\0\x04").await;
         }
-        Ok(first == FirstAuthentication::Passwordless)
     };
     tokio::time::timeout(DISCOVER_TIMEOUT, ask)
         .await

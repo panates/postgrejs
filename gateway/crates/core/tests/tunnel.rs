@@ -134,6 +134,7 @@ impl FakeAgent {
             min_v: None,
             agent: "test-agent".into(),
             databases: databases.iter().map(|d| database(d)).collect(),
+            token_logins: false,
         })
         .await;
         self.hear().await.unwrap()

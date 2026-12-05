@@ -134,6 +134,8 @@ impl Proxy {
             key_file: None,
             ca_file: None,
             backend,
+            token_backend: None,
+            validator: None,
             databases,
             monitor_url,
             log_format: Format::Text,

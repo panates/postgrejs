@@ -220,6 +220,36 @@ Each step is one commit after the user approves it, as in phases 3 and 4.
    validator.
 5. The release: the prebuilt modules, `docs/BROWSER.md`, and gateway.md.
 
+## Built so far
+
+Step 1 is the agent's side: `[backend] token_socket` or `token_address`, the `[validator]`
+section, the ticket table and the validator's socket in `crates/agent/src/token.rs`, and
+`token_logins` in the `hello`. What it settled:
+
+- **The session goes beside the ticket.** The validator's `authn_id` names the session, and the
+  agent learns it from a second parameter, `postgrejs.session`, which it takes out with the
+  ticket. A ticket without one closes the stream.
+- **The proxy refuses the parameters from a client.** Since the agent trusts a ticket it finds
+  in the `StartupMessage`, a browser that put one there itself would pick its own ticket. The
+  proxy now closes such a connection with 1002 before anything reaches a server. This went in
+  with step 1, so that no commit has an agent that could be fooled.
+- **The question and its answer** are fields ended by a zero byte rather than JSON: the ticket,
+  the role and the database, then `ok` and the `authn_id` or `no` and the reason. No name
+  PostgreSQL accepts can hold a zero byte, so the C module needs no JSON reader and no escaping.
+- **The socket's users.** The settings take a group id and a user id as numbers, not names:
+  the agent then needs no lookup in the system's user database. Without a group the socket has
+  mode `0600`; with one, `0660` and that group. It answers the agent's own user and the
+  `[validator] uid`, read from the connection with `SO_PEERCRED`, and closes on anyone else. A
+  socket a stopped agent left behind is replaced; anything else in its place stops the agent at
+  startup.
+- **The route check.** Before each dial, until a check gets an answer, the agent logs in on the
+  token route as the monitor URL's role and looks for `OAUTHBEARER` in the server's
+  `AuthenticationSASL`. The first answer holds for as long as the agent runs, and only a `true`
+  sets `token_logins` in the `hello`. A route that cannot be reached is tried again at the next
+  dial.
+- **The first message is read only on a token route.** An agent without one copies a stream's
+  bytes as before.
+
 ## Decided
 
 The user accepted every proposal on this page on 2026-12-05:
