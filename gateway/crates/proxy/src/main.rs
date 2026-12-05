@@ -9,6 +9,7 @@ mod config;
 
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::Parser;
 use config::{Args, Command, Settings};
@@ -17,7 +18,7 @@ use postgrejs_gateway_core::log::{self, Level};
 use postgrejs_gateway_core::session::Sessions;
 use postgrejs_gateway_core::state::StateDb;
 use postgrejs_gateway_core::tunnel::{TunnelSettings, serve_agents};
-use postgrejs_gateway_core::{Config, Live, Origins, event, monitor, serve_live, session, tls};
+use postgrejs_gateway_core::{Config, Live, Origins, event, monitor, peers, serve_live, session, tls};
 use postgrejs_gateway_protocol::keys::{self, Keys};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -100,7 +101,7 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
             max_lifetime: settings.session_lifetime,
         },
     };
-    let sessions = match &settings.state_url {
+    let (sessions, state) = match &settings.state_url {
         None => {
             event!(
                 Warn,
@@ -108,16 +109,38 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
                 {},
                 "sessions are kept in this proxy's memory: run one instance only, or pass --state-url"
             );
-            Sessions::new(config.sessions)
+            (Sessions::new(config.sessions), None)
         }
         Some(url) => {
             let db = StateDb::connect(url)
                 .await
                 .map_err(|e| format!("state database: {e}"))?;
-            Sessions::with_store(config.sessions, db, &proxy_name())
+            let sessions = Sessions::with_store(config.sessions, db.clone(), &proxy_name())
                 .await
-                .map_err(|e| format!("state database: {e}"))?
+                .map_err(|e| format!("state database: {e}"))?;
+            (sessions, Some(db))
         }
+    };
+    let advertise = settings.agents.as_ref().and_then(|a| a.advertise.clone());
+    let peers = match (&settings.agents, &state) {
+        (Some(_), Some(db)) => {
+            if advertise.is_none() {
+                event!(
+                    Warn,
+                    "not_advertised",
+                    {},
+                    "agents reach this proxy only through the name they dial: pass --agents-advertise for every agent to keep a tunnel to every proxy"
+                );
+            }
+            Some(peers::spawn(
+                db.clone(),
+                agents.clone(),
+                advertise.clone(),
+                proxy_name(),
+                peers::ROUND,
+            ))
+        }
+        _ => None,
     };
     let (interval, watched) = watch::channel(settings.monitor_interval);
     for u in &settings.upstreams {
@@ -133,7 +156,7 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
         settings,
         Running {
             live: live.clone(),
-            agents,
+            agents: agents.clone(),
             agents_live,
             interval,
         },
@@ -143,7 +166,33 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
         () = shutdown_signal() => {}
     }
     drop(reloads);
+    leave(&agents, peers, state.as_ref(), advertise.as_deref()).await;
     Ok(())
+}
+
+/// How long a stopping proxy waits for its `goaway` to reach its agents.
+const GOAWAY_GRACE: Duration = Duration::from_millis(500);
+
+/// Tells the agents this proxy is stopping and takes it off the list of proxies, so that they
+/// dial the others rather than wait for it.
+async fn leave(
+    agents: &Agents,
+    peers: Option<tokio::task::JoinHandle<()>>,
+    state: Option<&Arc<StateDb>>,
+    advertise: Option<&str>,
+) {
+    if let Some(peers) = peers {
+        peers.abort();
+    }
+    agents.go_away();
+    if let (Some(db), Some(address)) = (state, advertise)
+        && let Err(e) = db.withdraw(address).await
+    {
+        event!(Error, "state_error", { error: e.to_string() }, "state database: cannot withdraw {address}: {e}");
+    }
+    if !agents.is_empty() {
+        tokio::time::sleep(GOAWAY_GRACE).await;
+    }
 }
 
 /// Reads the configuration again on every `SIGHUP` and applies what can change while the proxy

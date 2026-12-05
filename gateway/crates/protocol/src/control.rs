@@ -34,6 +34,11 @@ pub enum Message {
         /// The tunnel address of every proxy, this one included, for the agent to keep a tunnel
         /// to each. Empty when the proxy runs alone.
         proxies: Vec<String>,
+        /// The address this proxy advertises, so that an agent that reached it through a shared
+        /// name knows which of `proxies` it already has a tunnel to. Absent when the proxy
+        /// advertises none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        address: Option<String>,
     },
     /// The proxy's answer to a `hello` it refuses. The proxy closes the tunnel after it.
     Refused {
@@ -188,6 +193,7 @@ mod tests {
             Message::Welcome {
                 v: 1,
                 proxies: vec!["10.0.1.7:9443".into()],
+                address: Some("10.0.1.7:9443".into()),
             },
             Message::Refused { reason: "no".into() },
             Message::Update { databases: vec![] },
@@ -223,12 +229,22 @@ mod tests {
         for json in [
             r#"{"type":"ping","id":1,"later":true}"#,
             r#"{"type":"drain_database","name":"shop"}"#,
+            // A welcome from a proxy older than the address field.
+            r#"{"type":"welcome","v":1,"proxies":[]}"#,
         ] {
             decoder.extend(&(json.len() as u32).to_be_bytes());
             decoder.extend(json.as_bytes());
         }
         assert_eq!(decoder.next_message().unwrap(), Some(Message::Ping { id: 1 }));
         assert_eq!(decoder.next_message().unwrap(), Some(Message::Unknown));
+        assert_eq!(
+            decoder.next_message().unwrap(),
+            Some(Message::Welcome {
+                v: 1,
+                proxies: vec![],
+                address: None
+            })
+        );
         assert_eq!(decoder.next_message().unwrap(), None);
     }
 

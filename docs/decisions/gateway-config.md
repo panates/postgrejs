@@ -98,6 +98,7 @@ Durations are strings with `s`, `m` or `h`, as the flags take them.
 | `log.format`                    | `--log-format`             | `PGGATEWAY_LOG_FORMAT`             |
 | `log.level`                     | `--log-level`              | `PGGATEWAY_LOG_LEVEL`              |
 | `agents.listen`                 | `--agents-listen`          | `PGGATEWAY_AGENTS_LISTEN`          |
+| `agents.advertise`              | `--agents-advertise`       | `PGGATEWAY_AGENTS_ADVERTISE`       |
 | `agents.registration_keys_file` | `--registration-keys-file` | `PGGATEWAY_REGISTRATION_KEYS_FILE` |
 | `agents.tls.cert`               | `--agents-tls-cert`        | `PGGATEWAY_AGENTS_TLS_CERT`        |
 | `agents.tls.key`                | `--agents-tls-key`         | `PGGATEWAY_AGENTS_TLS_KEY`         |
@@ -169,6 +170,7 @@ implemented, the proxy refuses the section with a message that says which phase 
 ```toml
 [agents]
 listen = "0.0.0.0:9443"
+advertise = "10.0.1.7:9443"          # with a state database and several proxies
 registration_keys_file = "/run/secrets/gateway-agent-keys"
 
 [agents.tls]

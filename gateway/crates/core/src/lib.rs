@@ -26,6 +26,7 @@ pub mod agents;
 pub mod log;
 pub mod monitor;
 mod origin;
+pub mod peers;
 pub mod secret;
 pub mod session;
 pub mod state;

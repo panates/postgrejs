@@ -295,6 +295,36 @@ What it settled:
 - **Testing.** `pnpm run test:gateway:agent` runs the driver's whole suite through a proxy with no
   upstream and an agent registered for every database, and CI runs it after the TLS run.
 
+Step 4 lets an agent serve several proxies: `[agents] advertise`, the `gateway.proxies` table in
+`crates/core/src/peers.rs` and `state.rs`, and the `goaway`. What it settled:
+
+- **`advertise` is a `host:port`,** not a URL. The agent connects to that address but checks the
+  certificate against the host name in its own `gateway` setting, and sends that name as the
+  `Host`. The proxies behind one load balancer therefore share one certificate, made for the
+  name, and need none for their own addresses. `advertise` needs a state database and an agents'
+  listener; without one of them the proxy refuses to start. A proxy with both but no `advertise`
+  warns at startup that its agents will reach it only through the name.
+- **The `welcome` carries the proxy's own address** in a new optional `address` field, so the
+  agent knows which proxy the load balancer gave it and does not dial that one again directly.
+  An older agent ignores the field, so the protocol version stays 1.
+- **The state database's schema is version 2.** It adds `gateway.proxies (address, proxy,
+  seen_at)`. A proxy brings a version 1 database up step by step when it starts. A proxy from
+  before this step refuses a version 2 database, so every proxy sharing one database has to be
+  upgraded together.
+- **A round of its own.** The table is refreshed and read every 15 seconds, not on the session
+  upkeep round the design named: that round's length follows `sessions.idle`, and the list of
+  proxies should not change speed with it. A row not refreshed for two and a half rounds is
+  deleted, so a proxy one round late is not yet taken for a stopped one.
+- **The agent's tunnels.** The first tunnel goes to the `gateway` name. Every address on the list
+  the proxies send, except the one the first tunnel reached, gets a tunnel of its own, dialled
+  directly with the same backoff. An address that leaves the list loses its tunnel. If the first
+  tunnel is lost, the next one through the name may reach another proxy, and the direct tunnels
+  follow the new list.
+- **Stopping.** On `SIGTERM` or `SIGINT` a proxy stops refreshing its row, sends `goaway` on every
+  tunnel, routes no new login to an agent, deletes its row and, when it has agents, waits half a
+  second for the message to arrive before it closes. The agent logs the `goaway` and keeps the
+  tunnel until the proxy closes it; its end is then reported as the proxy shutting down.
+
 ## Decided
 
 The user accepted every proposal on this page on 2026-12-05:

@@ -106,12 +106,58 @@ async fn creates_the_schema_once_however_many_proxies_start() {
     let client = db.client().await;
     assert_eq!(count(&client, "select count(*) from gateway.version").await, 1);
 
+    assert_eq!(count(&client, "select version::bigint from gateway.version").await, 2);
+
     client
-        .batch_execute("update gateway.version set version = 2")
+        .batch_execute("update gateway.version set version = 3")
         .await
         .unwrap();
     let err = StateDb::connect(&url).await.unwrap_err();
-    assert!(err.to_string().contains("schema version 2"), "{err}");
+    assert!(err.to_string().contains("schema version 3"), "{err}");
+}
+
+/// A database a version 1 proxy made gets the proxies table, and keeps its sessions.
+#[tokio::test]
+async fn brings_a_version_1_schema_up_to_date() {
+    let Some(db) = TestDb::create().await else { return };
+    let url = db.url();
+    StateDb::connect(&url).await.unwrap();
+    let client = db.client().await;
+    client
+        .batch_execute(
+            "drop table gateway.proxies;
+             update gateway.version set version = 1;
+             insert into gateway.sessions (sid, role, database, expires_at)
+               values (gen_random_uuid(), 'alice', 'shop', now() + interval '1 hour')",
+        )
+        .await
+        .unwrap();
+    StateDb::connect(&url).await.unwrap();
+    assert_eq!(count(&client, "select version::bigint from gateway.version").await, 2);
+    assert_eq!(count(&client, "select count(*) from gateway.proxies").await, 0);
+    assert_eq!(count(&client, "select count(*) from gateway.sessions").await, 1);
+}
+
+#[tokio::test]
+async fn lists_the_proxies_that_keep_their_row_fresh() {
+    let Some(db) = TestDb::create().await else { return };
+    let state = StateDb::connect(&db.url()).await.unwrap();
+    let fresh = Duration::from_secs(60);
+    state.advertise("10.0.1.8:9443", "b/2").await.unwrap();
+    state.advertise("10.0.1.7:9443", "a/1").await.unwrap();
+    state.advertise("10.0.1.7:9443", "a/1").await.unwrap();
+    assert_eq!(state.proxies(fresh).await.unwrap(), ["10.0.1.7:9443", "10.0.1.8:9443"]);
+
+    let client = db.client().await;
+    client
+        .batch_execute("update gateway.proxies set seen_at = now() - interval '2 minutes' where proxy = 'b/2'")
+        .await
+        .unwrap();
+    assert_eq!(state.proxies(fresh).await.unwrap(), ["10.0.1.7:9443"]);
+    assert_eq!(count(&client, "select count(*) from gateway.proxies").await, 1);
+
+    state.withdraw("10.0.1.7:9443").await.unwrap();
+    assert!(state.proxies(fresh).await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -185,4 +231,53 @@ async fn sweeps_only_the_sessions_nobody_uses() {
         count(&db.client().await, "select count(*) from gateway.sessions").await,
         1
     );
+}
+
+/// Two proxies sharing a state database tell their agents about each other. One that withdraws
+/// leaves the list at once, and one that stops without a word leaves it after two rounds and a
+/// half.
+#[tokio::test]
+async fn tells_each_proxy_s_agents_about_the_others() {
+    let Some(db) = TestDb::create().await else { return };
+    let round = Duration::from_millis(100);
+    let state = StateDb::connect(&db.url()).await.unwrap();
+    let a = postgrejs_gateway_core::agents::Agents::new(Default::default());
+    let b = postgrejs_gateway_core::agents::Agents::new(Default::default());
+    let c = postgrejs_gateway_core::agents::Agents::new(Default::default());
+    let spawn = |agents: &Arc<postgrejs_gateway_core::agents::Agents>, address: Option<&str>| {
+        postgrejs_gateway_core::peers::spawn(
+            state.clone(),
+            agents.clone(),
+            address.map(str::to_string),
+            "test".into(),
+            round,
+        )
+    };
+    let until = async |agents: &postgrejs_gateway_core::agents::Agents, expected: &[&str]| {
+        timeout(WAIT, async {
+            while agents.proxies() != expected {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{:?} is not {expected:?}", agents.proxies()));
+    };
+    let ta = spawn(&a, Some("10.0.1.7:9443"));
+    let tb = spawn(&b, Some("10.0.1.8:9443"));
+    // A proxy that advertises nothing still tells its agents about the others.
+    let tc = spawn(&c, None);
+    let both = ["10.0.1.7:9443", "10.0.1.8:9443"];
+    until(&a, &both).await;
+    until(&b, &both).await;
+    until(&c, &both).await;
+    assert_eq!(a.address().as_deref(), Some("10.0.1.7:9443"));
+    assert_eq!(c.address(), None);
+
+    ta.abort();
+    state.withdraw("10.0.1.7:9443").await.unwrap();
+    until(&b, &["10.0.1.8:9443"]).await;
+
+    tb.abort();
+    until(&c, &[]).await;
+    tc.abort();
 }

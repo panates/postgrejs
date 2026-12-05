@@ -120,6 +120,12 @@ pub struct Args {
     #[arg(long, value_name = "FILE", env = "PGGATEWAY_REGISTRATION_KEYS_FILE")]
     pub registration_keys_file: Option<PathBuf>,
 
+    /// The address agents reach this proxy's agents' listener at directly, such as
+    /// 10.0.1.7:9443, when several proxies share a state database. Each proxy records it there,
+    /// and every agent keeps a tunnel to every proxy so recorded. It needs --state-url.
+    #[arg(long, value_name = "ADDRESS", env = "PGGATEWAY_AGENTS_ADVERTISE")]
+    pub agents_advertise: Option<String>,
+
     /// PEM file with the certificate chain for the agents' listener.
     #[arg(long, value_name = "FILE", env = "PGGATEWAY_AGENTS_TLS_CERT")]
     pub agents_tls_cert: Option<PathBuf>,
@@ -165,6 +171,8 @@ pub struct AgentsSettings {
     pub listen: String,
     pub registration_keys_file: PathBuf,
     pub tls: Option<TlsFiles>,
+    /// The address recorded in the state database for agents to reach this proxy at.
+    pub advertise: Option<String>,
 }
 
 /// The certificate and key files for `wss://`.
@@ -234,6 +242,7 @@ impl Settings {
             },
             agents: self.agents.as_ref().map(|a| PrintedAgents {
                 listen: a.listen.clone(),
+                advertise: a.advertise.clone(),
                 registration_keys_file: a.registration_keys_file.display().to_string(),
                 tls: a.tls.as_ref().map(|t| PrintedTls {
                     cert: t.cert.display().to_string(),
@@ -279,6 +288,10 @@ impl Settings {
         let agents_listen = |s: &Settings| s.agents.as_ref().map(|a| (a.listen.clone(), a.tls.is_some()));
         if agents_listen(self) != agents_listen(old) {
             changed.push("agents.listen");
+        }
+        let advertise = |s: &Settings| s.agents.as_ref().and_then(|a| a.advertise.clone());
+        if advertise(self) != advertise(old) {
+            changed.push("agents.advertise");
         }
         changed
     }
@@ -426,6 +439,15 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
         .registration_keys_file
         .clone()
         .or(file_agents.and_then(|a| a.registration_keys_file.clone()));
+    let advertise = args
+        .agents_advertise
+        .clone()
+        .or(file_agents.and_then(|a| a.advertise.clone()));
+    if let Some(address) = &advertise
+        && let Err(e) = check_address(address)
+    {
+        errors.push(format!("{}: {e}", at("agents.advertise")));
+    }
     let agents_tls = {
         let file_tls = file_agents.and_then(|a| a.tls.as_ref());
         let cert = args.agents_tls_cert.clone().or(file_tls.map(|t| t.cert.clone()));
@@ -453,11 +475,15 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
                 listen,
                 registration_keys_file,
                 tls: agents_tls,
+                advertise: advertise.clone(),
             })
         }
         (None, None) => {
             if agents_tls.is_some() {
                 errors.push("the agents' TLS certificate is set, but there is no agents' listener".to_string());
+            }
+            if advertise.is_some() {
+                errors.push("agents.advertise is set, but there is no agents' listener".to_string());
             }
             None
         }
@@ -484,6 +510,11 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
             .as_ref()
             .and_then(|s| secret(s.url.as_ref(), s.url_file.as_deref(), &at("state.url"), &mut errors)),
     };
+    if advertise.is_some() && state_url.is_none() {
+        errors.push(
+            "agents.advertise needs a state database (--state-url): the proxies find each other there".to_string(),
+        );
+    }
     for (name, url) in
         std::iter::once(("state URL", &state_url)).chain(upstreams.iter().map(|u| ("monitor URL", &u.monitor_url)))
     {
@@ -527,6 +558,25 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
 pub fn read_keys(path: &Path) -> Result<Keys, Vec<String>> {
     let text = std::fs::read_to_string(path).map_err(|e| vec![format!("cannot read {}: {e}", path.display())])?;
     Keys::parse(&text).map_err(|errors| errors.into_iter().map(|e| format!("{}: {e}", path.display())).collect())
+}
+
+/// Checks that `address` is a host and a port, such as `10.0.1.7:9443` or `[fd00::7]:9443`.
+fn check_address(address: &str) -> Result<(), String> {
+    let (host, port) = address
+        .rsplit_once(':')
+        .ok_or_else(|| format!("{address} is not host:port, such as 10.0.1.7:9443"))?;
+    if host.is_empty() || host == "[]" {
+        return Err(format!("{address} names no host"));
+    }
+    if host.contains(':') && !(host.starts_with('[') && host.ends_with(']')) {
+        return Err(format!(
+            "{address}: write an IPv6 address in brackets, such as [fd00::7]:9443"
+        ));
+    }
+    match port.parse::<u16>() {
+        Ok(port) if port > 0 => Ok(()),
+        _ => Err(format!("{address} is not host:port: {port} is not a port")),
+    }
 }
 
 /// Reads a duration such as `90s`, `10m` or `12h`.
@@ -679,6 +729,7 @@ struct MonitorSection {
 #[serde(deny_unknown_fields)]
 struct AgentsSection {
     listen: Option<String>,
+    advertise: Option<String>,
     registration_keys_file: Option<PathBuf>,
     tls: Option<TlsSection>,
 }
@@ -707,6 +758,8 @@ struct Printed {
 #[derive(Serialize)]
 struct PrintedAgents {
     listen: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    advertise: Option<String>,
     registration_keys_file: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     tls: Option<PrintedTls>,
@@ -1116,6 +1169,33 @@ listen = "127.0.0.1:9090"
         let moved = load(&args).unwrap();
         assert_eq!(moved.needs_restart(&s), ["agents.listen"]);
         assert_eq!(read_keys(&keys).unwrap().len(), 1);
+
+        let path = file(
+            "advertised.toml",
+            &format!(
+                "version = 1\n[state]\nurl = \"postgres://state@db/gateway\"\n\
+                 [agents]\nlisten = \"0.0.0.0:9443\"\nadvertise = \"10.0.1.7:9443\"\n\
+                 registration_keys_file = \"{}\"\n",
+                keys.display()
+            ),
+        );
+        let advertised = load(&with_file(path.clone())).unwrap();
+        assert_eq!(
+            advertised.agents.as_ref().unwrap().advertise.as_deref(),
+            Some("10.0.1.7:9443")
+        );
+        let printed = advertised.to_toml();
+        assert!(printed.contains("advertise = \"10.0.1.7:9443\""), "{printed}");
+        assert_eq!(
+            load(&with_file(file("advertised-printed.toml", &printed))).unwrap(),
+            advertised
+        );
+        let flag = load(&Args {
+            agents_advertise: Some("[fd00::7]:9443".into()),
+            ..with_file(path)
+        })
+        .unwrap();
+        assert_eq!(flag.needs_restart(&advertised), ["agents.advertise"]);
     }
 
     #[test]
@@ -1153,6 +1233,43 @@ listen = "127.0.0.1:9090"
                 ..Args::default()
             })
             .contains("needs its key")
+        );
+
+        let good = file("good-keys", "");
+        let advertising = |address: &str, state: Option<&str>| {
+            errors(Args {
+                agents_listen: Some("127.0.0.1:0".into()),
+                registration_keys_file: Some(good.clone()),
+                agents_advertise: Some(address.into()),
+                state_url: state.map(str::to_string),
+                ..Args::default()
+            })
+        };
+        assert_eq!(
+            advertising("10.0.1.7:9443", None),
+            "agents.advertise needs a state database (--state-url): the proxies find each other there"
+        );
+        let state = Some("postgres://state@db/gateway");
+        assert_eq!(
+            advertising("10.0.1.7", state),
+            "agents.advertise: 10.0.1.7 is not host:port, such as 10.0.1.7:9443"
+        );
+        assert_eq!(advertising(":9443", state), "agents.advertise: :9443 names no host");
+        assert_eq!(
+            advertising("fd00::7:9443", state),
+            "agents.advertise: fd00::7:9443: write an IPv6 address in brackets, such as [fd00::7]:9443"
+        );
+        assert_eq!(
+            advertising("10.0.1.7:0", state),
+            "agents.advertise: 10.0.1.7:0 is not host:port: 0 is not a port"
+        );
+        assert!(
+            errors(Args {
+                agents_advertise: Some("10.0.1.7:9443".into()),
+                upstream: Some("db:1".into()),
+                ..Args::default()
+            })
+            .contains("agents.advertise is set, but there is no agents' listener")
         );
     }
 }

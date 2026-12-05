@@ -16,7 +16,7 @@ use tokio_postgres::{AsyncMessage, Client, NoTls};
 use crate::Error;
 
 /// The schema version this proxy creates and expects.
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 
 /// The channel a deleted session is announced on, with its id as the payload.
 pub const REVOKE_CHANNEL: &str = "gateway_revoke";
@@ -50,6 +50,15 @@ end $$;
 
 create trigger revoke after delete on gateway.sessions
   for each row execute function gateway.notify_revoke();
+"#;
+
+/// Version 2: the proxies' agents' listeners, for each proxy to tell its agents about the others.
+const SCHEMA_V2: &str = r#"
+create table gateway.proxies (
+  address     text primary key,
+  proxy       text not null,
+  seen_at     timestamptz not null default now()
+);
 "#;
 
 /// A session as the state database has it.
@@ -126,19 +135,28 @@ impl StateDb {
             .query_opt("select version from gateway.version", &[])
             .await?
             .map(|row| row.get(0));
-        match version {
+        // Each step brings the schema from the version before it; a new database takes them all.
+        let from = match version {
             None => {
-                tx.batch_execute(SCHEMA_V1).await?;
-                tx.execute("insert into gateway.version values ($1)", &[&SCHEMA_VERSION])
-                    .await?;
+                tx.execute("insert into gateway.version values (0)", &[]).await?;
+                0
             }
-            Some(SCHEMA_VERSION) => {}
-            Some(v) => {
+            Some(v) if v > SCHEMA_VERSION => {
                 return Err(format!(
                     "the state database has schema version {v}, and this proxy knows {SCHEMA_VERSION} at most"
                 )
                 .into());
             }
+            Some(v) => v,
+        };
+        for (to, step) in [(1, SCHEMA_V1), (2, SCHEMA_V2)] {
+            if from < to {
+                tx.batch_execute(step).await?;
+            }
+        }
+        if from < SCHEMA_VERSION {
+            tx.execute("update gateway.version set version = $1", &[&SCHEMA_VERSION])
+                .await?;
         }
         tx.commit().await?;
         drop(client);
@@ -242,6 +260,44 @@ impl StateDb {
             )
             .await?;
         Ok(rows.iter().map(|r| r.get(0)).collect())
+    }
+
+    /// Records that the proxy `proxy` takes agents at `address`, as of now.
+    pub async fn advertise(&self, address: &str, proxy: &str) -> Result<(), Error> {
+        self.client()
+            .await?
+            .execute(
+                "insert into gateway.proxies (address, proxy) values ($1, $2)
+                 on conflict (address) do update set proxy = excluded.proxy, seen_at = now()",
+                &[&address, &proxy],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// The addresses advertised within `fresh`, in order, after deleting the ones older than that:
+    /// a proxy that stopped refreshing its row has stopped.
+    pub async fn proxies(&self, fresh: Duration) -> Result<Vec<String>, Error> {
+        let client = self.client().await?;
+        client
+            .execute(
+                "delete from gateway.proxies where seen_at <= now() - make_interval(secs => $1)",
+                &[&fresh.as_secs_f64()],
+            )
+            .await?;
+        let rows = client
+            .query("select address from gateway.proxies order by address", &[])
+            .await?;
+        Ok(rows.iter().map(|r| r.get(0)).collect())
+    }
+
+    /// Deletes the row of `address`, for a proxy that is stopping.
+    pub async fn withdraw(&self, address: &str) -> Result<(), Error> {
+        self.client()
+            .await?
+            .execute("delete from gateway.proxies where address = $1", &[&address])
+            .await?;
+        Ok(())
     }
 
     /// Deletes the sessions that have ended or been unused for longer than `idle`, which closes

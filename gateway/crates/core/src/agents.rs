@@ -16,11 +16,30 @@ use tokio::sync::watch;
 use tokio_yamux::{Control, StreamHandle};
 
 /// The agents with a tunnel to this proxy, and the registration keys they are checked against.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Agents {
     keys: RwLock<Keys>,
     links: Mutex<Vec<Arc<AgentLink>>>,
     ids: AtomicU64,
+    /// The address this proxy advertises to agents, if any.
+    address: RwLock<Option<String>>,
+    /// Every proxy's agents' listener, this one's included, as the state database lists them.
+    proxies: watch::Sender<Vec<String>>,
+    /// Set once this proxy is shutting down.
+    leaving: watch::Sender<bool>,
+}
+
+impl Default for Agents {
+    fn default() -> Self {
+        Self {
+            keys: RwLock::default(),
+            links: Mutex::default(),
+            ids: AtomicU64::default(),
+            address: RwLock::default(),
+            proxies: watch::channel(Vec::new()).0,
+            leaving: watch::channel(false).0,
+        }
+    }
 }
 
 impl Agents {
@@ -57,8 +76,12 @@ impl Agents {
     }
 
     /// The agent to relay a login for `database` through: one that serves it as a primary, with
-    /// the fewest connections open. `None` when no agent serves it.
+    /// the fewest connections open. `None` when no agent serves it, and once this proxy is
+    /// shutting down.
     pub fn pick(&self, database: &str) -> Option<Arc<AgentLink>> {
+        if *self.leaving.borrow() {
+            return None;
+        }
         self.links
             .lock()
             .expect("not poisoned")
@@ -66,6 +89,43 @@ impl Agents {
             .filter(|l| l.serves(database))
             .min_by_key(|l| l.open.load(Ordering::Relaxed))
             .cloned()
+    }
+
+    /// Sets the address this proxy advertises, which each `welcome` names.
+    pub fn set_address(&self, address: Option<String>) {
+        *self.address.write().expect("not poisoned") = address;
+    }
+
+    /// The address this proxy advertises.
+    pub fn address(&self) -> Option<String> {
+        self.address.read().expect("not poisoned").clone()
+    }
+
+    /// Replaces the list of proxies, and sends it to every agent when it changed.
+    pub fn set_proxies(&self, proxies: Vec<String>) {
+        self.proxies.send_if_modified(|current| {
+            if *current == proxies {
+                return false;
+            }
+            *current = proxies;
+            true
+        });
+    }
+
+    /// The list of proxies the agents were last told.
+    pub fn proxies(&self) -> Vec<String> {
+        self.proxies.borrow().clone()
+    }
+
+    /// Tells every agent this proxy is shutting down (`goaway`), and routes no more logins
+    /// through them.
+    pub fn go_away(&self) {
+        self.leaving.send_replace(true);
+    }
+
+    /// Whether [`Self::go_away`] was called.
+    pub fn leaving(&self) -> bool {
+        *self.leaving.borrow()
     }
 
     /// Every agent, for a cancel request this proxy has no record of.
@@ -106,6 +166,16 @@ impl Agents {
     /// Removes the agent `id`, whose tunnel has ended.
     pub(crate) fn remove(&self, id: u64) {
         self.links.lock().expect("not poisoned").retain(|l| l.id != id);
+    }
+
+    /// Follows the list of proxies, for a tunnel to pass on.
+    pub(crate) fn watch_proxies(&self) -> watch::Receiver<Vec<String>> {
+        self.proxies.subscribe()
+    }
+
+    /// Follows the shutdown, for a tunnel to pass on.
+    pub(crate) fn watch_leaving(&self) -> watch::Receiver<bool> {
+        self.leaving.subscribe()
     }
 
     /// The databases in `databases` the key with `key_hash` may not register, for an `update`.

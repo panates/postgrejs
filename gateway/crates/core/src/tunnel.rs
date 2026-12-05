@@ -376,7 +376,11 @@ where
         "agent {name} from {peer} registered {list}"
     );
     let link = shared.agents.add(name.clone(), key_hash, control, databases);
-    let welcome = Message::Welcome { v, proxies: Vec::new() };
+    let welcome = Message::Welcome {
+        v,
+        proxies: shared.agents.proxies(),
+        address: shared.agents.address(),
+    };
     let reason = match send(&mut stream, &welcome).await {
         Ok(()) => keep(&link, &mut stream, decoder, &shared, &mut driver).await,
         Err(e) => e.to_string(),
@@ -404,6 +408,16 @@ async fn keep(
 ) -> String {
     let settings = shared.settings;
     let mut closed = link.closed();
+    // The welcome carried the list as it was; only later changes are sent.
+    let mut proxies = shared.agents.watch_proxies();
+    proxies.borrow_and_update();
+    let mut leaving = shared.agents.watch_leaving();
+    // A tunnel registered while the proxy is already stopping hears so at once.
+    if *leaving.borrow_and_update()
+        && let Err(e) = send(stream, &Message::Goaway).await
+    {
+        return e.to_string();
+    }
     let mut heartbeat = tokio::time::interval(settings.heartbeat);
     heartbeat.tick().await;
     let mut heard = Instant::now();
@@ -461,6 +475,19 @@ async fn keep(
                 let reason = "its registration key no longer admits its databases".to_string();
                 let _ = send(stream, &Message::Refused { reason: reason.clone() }).await;
                 return reason;
+            }
+            Ok(()) = proxies.changed() => {
+                let list = proxies.borrow_and_update().clone();
+                if let Err(e) = send(stream, &Message::Proxies { proxies: list }).await {
+                    return e.to_string();
+                }
+            }
+            Ok(()) = leaving.changed() => {
+                if *leaving.borrow_and_update()
+                    && let Err(e) = send(stream, &Message::Goaway).await
+                {
+                    return e.to_string();
+                }
             }
             _ = &mut *driver => return "the tunnel ended".to_string(),
         }

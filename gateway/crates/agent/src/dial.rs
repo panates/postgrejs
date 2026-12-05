@@ -54,6 +54,10 @@ impl std::fmt::Display for DialError {
 
 /// An open, registered tunnel.
 pub struct Tunnel {
+    /// The address the proxy advertises, from its `welcome`.
+    pub address: Option<String>,
+    /// Every proxy's address, from the `welcome`.
+    pub proxies: Vec<String>,
     /// The control stream, after the `welcome`.
     pub control: StreamHandle,
     /// What is left of the control stream's bytes after the `welcome`.
@@ -140,8 +144,8 @@ pub async fn dial(
     let _ = tcp.set_nodelay(true);
     let ws = match (gateway.tls, tls) {
         (true, Some(config)) => {
-            let name = ServerName::try_from(gateway.host.clone())
-                .map_err(|e| failed(format!("{} is not a name TLS can check: {e}", gateway.host)))?;
+            let name = ServerName::try_from(gateway.name.clone())
+                .map_err(|e| failed(format!("{} is not a name TLS can check: {e}", gateway.name)))?;
             let stream = tokio::time::timeout(DIAL_TIMEOUT, TlsConnector::from(config.clone()).connect(name, tcp))
                 .await
                 .map_err(|_| failed("the TLS handshake timed out".to_string()))?
@@ -183,7 +187,9 @@ pub async fn dial(
         Err(_) => Err(failed("the proxy did not answer the hello".to_string())),
     };
     match answer {
-        Ok(Some(Message::Welcome { v, .. })) => Ok(Tunnel {
+        Ok(Some(Message::Welcome { v, proxies, address })) => Ok(Tunnel {
+            address,
+            proxies,
             control,
             decoder,
             incoming,
@@ -219,10 +225,10 @@ async fn upgrade<S>(stream: S, gateway: &Gateway, key: &str) -> Result<WebSocket
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let host = if gateway.host.contains(':') {
-        format!("[{}]:{}", gateway.host, gateway.port)
+    let host = if gateway.name.contains(':') {
+        format!("[{}]:{}", gateway.name, gateway.port)
     } else {
-        format!("{}:{}", gateway.host, gateway.port)
+        format!("{}:{}", gateway.name, gateway.port)
     };
     let request = Request::builder()
         .method("GET")

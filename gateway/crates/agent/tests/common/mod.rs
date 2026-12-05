@@ -101,6 +101,7 @@ impl Proxy {
             tls,
             host: self.tunnel.ip().to_string(),
             port: self.tunnel.port(),
+            name: self.tunnel.ip().to_string(),
             path: "/".to_string(),
         }
     }

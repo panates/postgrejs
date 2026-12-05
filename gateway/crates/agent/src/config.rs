@@ -100,17 +100,49 @@ pub struct Settings {
     pub log_level: Level,
 }
 
-/// The proxy's agents' listener.
+/// A proxy's agents' listener.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gateway {
-    /// As it was given.
+    /// As it was given, or the address it was reached at directly.
     pub url: String,
     /// `wss://`.
     pub tls: bool,
+    /// Where to connect.
     pub host: String,
     pub port: u16,
+    /// The name its certificate is checked against and the `Host` header names: the host of the
+    /// URL as it was given, also when the agent connects to one of the proxies behind it
+    /// directly.
+    pub name: String,
     /// The request path, `/` when the URL has none.
     pub path: String,
+}
+
+impl Gateway {
+    /// The proxy behind this name that advertises `address` (`host:port`), reached directly but
+    /// checked against this name's certificate, since the proxies behind one name share it.
+    ///
+    /// # Errors
+    ///
+    /// When `address` is not `host:port`.
+    pub fn direct(&self, address: &str) -> Result<Gateway, String> {
+        let (host, port) = address
+            .rsplit_once(':')
+            .ok_or_else(|| format!("{address} is not host:port"))?;
+        let port = port.parse().map_err(|_| format!("{address} is not host:port"))?;
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        if host.is_empty() {
+            return Err(format!("{address} names no host"));
+        }
+        Ok(Gateway {
+            url: format!("{}://{address}", if self.tls { "wss" } else { "ws" }),
+            tls: self.tls,
+            host: host.to_string(),
+            port,
+            name: self.name.clone(),
+            path: self.path.clone(),
+        })
+    }
 }
 
 /// A registration key, kept out of `Debug`.
@@ -380,6 +412,7 @@ fn parse_gateway(url: &str) -> Result<Gateway, String> {
         url: url.to_string(),
         tls,
         port: uri.port_u16().unwrap_or(if tls { 443 } else { 80 }),
+        name: host.clone(),
         host,
         path: uri.path_and_query().map_or("/".to_string(), |p| p.as_str().to_string()),
     })
@@ -516,9 +549,18 @@ mod tests {
                 tls: true,
                 host: "gw.example.com".into(),
                 port: 443,
+                name: "gw.example.com".into(),
                 path: "/".into(),
             }
         );
+        let direct = s.gateway.direct("10.0.1.7:9443").unwrap();
+        assert_eq!(direct.url, "wss://10.0.1.7:9443");
+        assert_eq!((direct.host.as_str(), direct.port), ("10.0.1.7", 9443));
+        assert_eq!(direct.name, "gw.example.com");
+        assert_eq!(s.gateway.direct("[fd00::7]:9443").unwrap().host, "fd00::7");
+        assert!(s.gateway.direct("10.0.1.7").is_err());
+        assert!(s.gateway.direct("10.0.1.7:x").is_err());
+        assert!(s.gateway.direct(":9443").is_err());
         assert_eq!(s.key, Key(KEY.into()));
         assert_eq!(format!("{:?}", s.key), "Key(***)");
         assert_eq!(s.backend, Backend::Address("127.0.0.1:5432".into()));

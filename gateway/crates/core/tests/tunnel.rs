@@ -178,7 +178,11 @@ async fn relays_a_login_through_the_agent_that_serves_its_database() {
     let mut agent = FakeAgent::connect(&proxy).await;
     assert_eq!(
         agent.hello(1, &["shop"]).await,
-        Message::Welcome { v: 1, proxies: vec![] }
+        Message::Welcome {
+            v: 1,
+            proxies: vec![],
+            address: None
+        }
     );
     assert_eq!(proxy.agents.len(), 1);
 
@@ -370,4 +374,46 @@ async fn sends_a_cancel_to_the_agent_holding_its_backend() {
     drop(cancelled);
     let frame = timeout(WAIT, canceller.read_frame()).await.unwrap().unwrap();
     assert!(matches!(frame.opcode, OpCode::Close));
+}
+
+/// The `welcome` names this proxy's address and every proxy, a changed list follows as
+/// `proxies`, and a proxy that is stopping says `goaway` and routes no more logins through its
+/// agents, also to one that registers after.
+#[tokio::test]
+async fn tells_its_agents_about_the_other_proxies_and_its_departure() {
+    let proxy = proxy(Upstreams::new(), TunnelSettings::default()).await;
+    proxy.agents.set_address(Some("10.0.1.7:9443".into()));
+    proxy
+        .agents
+        .set_proxies(vec!["10.0.1.7:9443".into(), "10.0.1.8:9443".into()]);
+    let mut agent = FakeAgent::connect(&proxy).await;
+    assert_eq!(
+        agent.hello(1, &["shop"]).await,
+        Message::Welcome {
+            v: 1,
+            proxies: vec!["10.0.1.7:9443".into(), "10.0.1.8:9443".into()],
+            address: Some("10.0.1.7:9443".into()),
+        }
+    );
+    // The same list again says nothing; a new one is sent.
+    proxy
+        .agents
+        .set_proxies(vec!["10.0.1.7:9443".into(), "10.0.1.8:9443".into()]);
+    proxy.agents.set_proxies(vec!["10.0.1.7:9443".into()]);
+    assert_eq!(
+        agent.hear().await,
+        Some(Message::Proxies {
+            proxies: vec!["10.0.1.7:9443".into()]
+        })
+    );
+
+    assert!(proxy.agents.pick("shop").is_some());
+    proxy.agents.go_away();
+    assert!(proxy.agents.leaving());
+    assert_eq!(agent.hear().await, Some(Message::Goaway));
+    assert!(proxy.agents.pick("shop").is_none());
+
+    let mut late = FakeAgent::connect(&proxy).await;
+    assert!(matches!(late.hello(1, &["shop"]).await, Message::Welcome { .. }));
+    assert_eq!(late.hear().await, Some(Message::Goaway));
 }

@@ -1,6 +1,8 @@
-//! The agent at work: it keeps a tunnel to the proxy open, opens a connection to the local server
-//! for each stream the proxy sends, and dials again, with a growing wait, whenever the tunnel ends.
+//! The agent at work: it keeps a tunnel open to every proxy, opens a connection to the local
+//! server for each stream a proxy sends, and dials again, with a growing wait, whenever a tunnel
+//! ends.
 
+use std::collections::HashMap;
 #[cfg(not(unix))]
 use std::io;
 use std::sync::{Arc, RwLock};
@@ -14,6 +16,8 @@ use postgrejs_gateway_protocol::keys::Grant;
 use postgrejs_gateway_protocol::version::{NEWEST, OLDEST};
 use ring::rand::{SecureRandom, SystemRandom};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_rustls::rustls::ClientConfig;
 use tokio_yamux::StreamHandle;
@@ -94,27 +98,109 @@ impl Agent {
     }
 }
 
-/// Keeps a tunnel open for as long as the agent runs. Never returns.
+/// Which tunnel a dialler keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Role {
+    /// The one to the name in the settings, which may reach any of the proxies behind it.
+    Seed,
+    /// The one to the proxy that advertises this address, dialled directly.
+    Direct(String),
+}
+
+/// What a dialler tells the agent about its tunnel.
+#[derive(Debug)]
+enum News {
+    /// The tunnel was opened to the proxy at `address`, which listed `proxies`.
+    Welcomed {
+        role: Role,
+        address: Option<String>,
+        proxies: Vec<String>,
+    },
+    /// A proxy sent a new list.
+    Proxies(Vec<String>),
+    /// The seed tunnel ended.
+    SeedLost,
+}
+
+/// Keeps a tunnel open to every proxy for as long as the agent runs. Never returns.
+///
+/// The first tunnel goes to the name in the settings. When the proxy there lists other proxies,
+/// the agent dials each of those directly, all but the one the first tunnel already reached, and
+/// stops dialling one once it is off the list.
 pub async fn run(agent: Arc<Agent>) {
+    let (news, mut heard) = mpsc::unbounded_channel();
+    let seed = tokio::spawn(keep_dialling(
+        agent.clone(),
+        agent.gateway.clone(),
+        Role::Seed,
+        news.clone(),
+    ));
+    let mut list: Vec<String> = Vec::new();
+    let mut seed_address: Option<String> = None;
+    let mut direct: HashMap<String, JoinHandle<()>> = HashMap::new();
+    while let Some(item) = heard.recv().await {
+        match item {
+            News::Welcomed { role, address, proxies } => {
+                list = proxies;
+                if role == Role::Seed {
+                    seed_address = address;
+                }
+            }
+            News::Proxies(proxies) => list = proxies,
+            News::SeedLost => seed_address = None,
+        }
+        direct.retain(|address, dialler| {
+            let wanted = list.contains(address) && seed_address.as_ref() != Some(address);
+            if !wanted {
+                dialler.abort();
+            }
+            wanted
+        });
+        for address in &list {
+            if seed_address.as_ref() == Some(address) || direct.contains_key(address) {
+                continue;
+            }
+            match agent.gateway.direct(address) {
+                Ok(gateway) => {
+                    let dialler = keep_dialling(agent.clone(), gateway, Role::Direct(address.clone()), news.clone());
+                    direct.insert(address.clone(), tokio::spawn(dialler));
+                }
+                Err(e) => event!(
+                    Warn, "bad_proxy_address", { address: address.clone(), error: e.clone() },
+                    "a proxy advertises {address}, which this agent cannot dial: {e}"
+                ),
+            }
+        }
+    }
+    // The seed dialler holds a sender and never ends, so the loop does not either.
+    let _ = seed.await;
+}
+
+/// Keeps one tunnel open to `gateway`, dialling again with a growing wait whenever it ends,
+/// until the task is aborted.
+async fn keep_dialling(agent: Arc<Agent>, gateway: Gateway, role: Role, news: mpsc::UnboundedSender<News>) {
     let options = agent.options;
     let mut wait = options.backoff_min;
     loop {
-        match once(&agent).await {
+        match once(&agent, &gateway, &role, &news).await {
             Ok(reason) => {
                 event!(
-                    Warn, "tunnel_ended", { gateway: agent.gateway.url.clone(), reason: reason.clone() },
-                    "the tunnel to {} ended: {reason}", agent.gateway.url
+                    Warn, "tunnel_ended", { gateway: gateway.url.clone(), reason: reason.clone() },
+                    "the tunnel to {} ended: {reason}", gateway.url
                 );
                 // It was up, so the proxy was there: the next try is as soon as the first.
                 wait = options.backoff_min;
             }
             Err(e) => event!(
-                Error, "dial_failed", { gateway: agent.gateway.url.clone(), error: e.clone() },
-                "cannot open a tunnel to {}: {e}", agent.gateway.url
+                Error, "dial_failed", { gateway: gateway.url.clone(), error: e.clone() },
+                "cannot open a tunnel to {}: {e}", gateway.url
             ),
         }
+        if role == Role::Seed {
+            let _ = news.send(News::SeedLost);
+        }
         let pause = jitter(wait);
-        event!(Debug, "dial_wait", { seconds: pause.as_secs_f64() }, "dialling again in {pause:?}");
+        event!(Debug, "dial_wait", { gateway: gateway.url.clone(), seconds: pause.as_secs_f64() }, "dialling {} again in {pause:?}", gateway.url);
         tokio::time::sleep(pause).await;
         wait = (wait * 2).min(options.backoff_max);
     }
@@ -122,7 +208,12 @@ pub async fn run(agent: Arc<Agent>) {
 
 /// Finds the databases, opens one tunnel, and keeps it until it ends. Returns why it ended, or
 /// why it could not be opened as the error.
-async fn once(agent: &Agent) -> Result<String, String> {
+async fn once(
+    agent: &Agent,
+    gateway: &Gateway,
+    role: &Role,
+    news: &mpsc::UnboundedSender<News>,
+) -> Result<String, String> {
     let found = discover(&agent.monitor_url, &agent.databases).await?;
     if !found.missing.is_empty() {
         event!(
@@ -138,28 +229,34 @@ async fn once(agent: &Agent) -> Result<String, String> {
         agent: agent.name.clone(),
         databases: found.databases,
     };
-    let tunnel = dial(&agent.gateway, agent.tls.as_ref(), &agent.key(), &hello)
+    let tunnel = dial(gateway, agent.tls.as_ref(), &agent.key(), &hello)
         .await
         .map_err(|e| match e {
             DialError::Refused(why) => format!("the proxy refused this agent: {why}"),
             DialError::Failed(why) => why,
         })?;
     event!(
-        Info, "registered", { gateway: agent.gateway.url.clone(), databases: names.clone(), version: tunnel.version },
-        "registered with {}: {}", agent.gateway.url,
+        Info, "registered", { gateway: gateway.url.clone(), databases: names.clone(), version: tunnel.version },
+        "registered with {}: {}", gateway.url,
         if names.is_empty() { "no database".to_string() } else { names.join(", ") }
     );
-    Ok(keep(agent, tunnel).await)
+    let _ = news.send(News::Welcomed {
+        role: role.clone(),
+        address: tunnel.address.clone(),
+        proxies: tunnel.proxies.clone(),
+    });
+    Ok(keep(agent, gateway, tunnel, news).await)
 }
 
 /// Answers the proxy's control messages, pings it, and relays every stream it opens, until the
 /// tunnel ends. Returns why it ended.
-async fn keep(agent: &Agent, mut tunnel: Tunnel) -> String {
+async fn keep(agent: &Agent, gateway: &Gateway, mut tunnel: Tunnel, news: &mpsc::UnboundedSender<News>) -> String {
     let options = agent.options;
     let mut heartbeat = tokio::time::interval(options.heartbeat);
     heartbeat.tick().await;
     let mut heard = Instant::now();
     let mut ping = 0u64;
+    let mut leaving = false;
     let mut buf = [0u8; 4096];
     loop {
         loop {
@@ -175,33 +272,51 @@ async fn keep(agent: &Agent, mut tunnel: Tunnel) -> String {
                     }
                 }
                 Message::Refused { reason } => return format!("the proxy closed it: {reason}"),
-                // The list of proxies and goaway come with several proxies (phase 4, step 4), and
-                // the role checks with step 5.
+                Message::Proxies { proxies } => {
+                    let _ = news.send(News::Proxies(proxies));
+                }
+                // The streams open now are left to finish; the proxy opens no more, and closes
+                // the tunnel as it stops.
+                Message::Goaway => {
+                    leaving = true;
+                    event!(
+                        Info, "goaway", { gateway: gateway.url.clone() },
+                        "the proxy at {} is shutting down", gateway.url
+                    );
+                }
+                // The role checks come with step 5.
                 _ => {}
             }
         }
+        let ended = |why: &str| {
+            if leaving {
+                format!("the proxy shut down ({why})")
+            } else {
+                why.to_string()
+            }
+        };
         tokio::select! {
             read = tunnel.control.read(&mut buf) => match read {
-                Ok(0) => return "the proxy closed the control stream".to_string(),
+                Ok(0) => return ended("the proxy closed the control stream"),
                 Ok(n) => {
                     tunnel.decoder.extend(&buf[..n]);
                     heard = Instant::now();
                 }
-                Err(e) => return e.to_string(),
+                Err(e) => return ended(&e.to_string()),
             },
             stream = tunnel.incoming.recv() => match stream {
                 Some(stream) => {
                     tokio::spawn(relay(stream, agent.backend.clone()));
                 }
-                None => return "the tunnel closed".to_string(),
+                None => return ended("the tunnel closed"),
             },
             _ = heartbeat.tick() => {
                 if heard.elapsed() > options.timeout {
-                    return format!("the proxy was silent for {:?}", options.timeout);
+                    return ended(&format!("the proxy was silent for {:?}", options.timeout));
                 }
                 ping += 1;
                 if let Err(e) = send(&mut tunnel.control, &Message::Ping { id: ping }).await {
-                    return e.to_string();
+                    return ended(&e.to_string());
                 }
             }
         }
