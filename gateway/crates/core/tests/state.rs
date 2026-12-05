@@ -1,5 +1,5 @@
 //! Sessions in a state database shared by two proxies, against the PostgreSQL that
-//! `POSTGREJS_GATEWAY_TEST_PG` names as `host:port` (the `postgres` role must get in without a
+//! `PGGATEWAY_TEST_PG` names as `host:port` (the `postgres` role must get in without a
 //! password and may create databases). Each test makes a database of its own and drops it after.
 //! Without the variable the tests pass without doing anything, and say so.
 
@@ -26,8 +26,8 @@ struct TestDb {
 
 impl TestDb {
     async fn create() -> Option<Self> {
-        let Ok(server) = std::env::var("POSTGREJS_GATEWAY_TEST_PG") else {
-            eprintln!("skipped: POSTGREJS_GATEWAY_TEST_PG is not set");
+        let Ok(server) = std::env::var("PGGATEWAY_TEST_PG") else {
+            eprintln!("skipped: PGGATEWAY_TEST_PG is not set");
             return None;
         };
         let name = format!(

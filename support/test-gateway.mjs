@@ -42,7 +42,7 @@ run('cargo', [
 
 const env = {
   ...process.env,
-  POSTGREJS_GATEWAY_BIN: path.join(
+  PGGATEWAY_BIN: path.join(
     target,
     'debug',
     process.platform === 'win32'
@@ -77,8 +77,8 @@ if (tls) {
   ]);
   Object.assign(env, {
     NODE_EXTRA_CA_CERTS: cert,
-    POSTGREJS_GATEWAY_TLS_CERT: cert,
-    POSTGREJS_GATEWAY_TLS_KEY: key,
+    PGGATEWAY_TLS_CERT: cert,
+    PGGATEWAY_TLS_KEY: key,
   });
 }
 

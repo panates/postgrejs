@@ -14,63 +14,73 @@ use postgrejs_gateway_core::{Config, Origins, monitor, serve_with, session, tls}
 use tokio::net::TcpListener;
 
 /// Relays the PostgreSQL wire protocol from WebSocket clients to a PostgreSQL server.
+///
+/// Every option can also be given as an environment variable, named in brackets after it: a flag
+/// wins over its variable. A variable keeps a password in a URL out of the process list, where any
+/// user of the machine can read a command line.
 #[derive(Parser, Debug)]
 #[command(name = "postgrejs-gateway", version)]
 struct Args {
     /// Address to accept WebSocket connections on. Port 0 picks a free one; the address in use is
     /// printed to standard output as `listening on ws://<address>` (`wss://` with TLS).
-    #[arg(long, default_value = "127.0.0.1:8080")]
+    #[arg(long, default_value = "127.0.0.1:8080", env = "PGGATEWAY_LISTEN")]
     listen: String,
 
     /// The PostgreSQL server every session is relayed to, as host:port.
-    #[arg(long)]
+    #[arg(long, env = "PGGATEWAY_UPSTREAM")]
     upstream: String,
 
     /// A web page origin allowed to connect, such as https://app.example.com. Repeat it for more
     /// than one, or give `*` to allow any page, for development only. Without it no browser can
-    /// connect; clients that send no Origin header, which browsers always do, still can.
-    #[arg(long = "allow-origin", value_name = "ORIGIN")]
+    /// connect; clients that send no Origin header, which browsers always do, still can. The
+    /// environment variable takes a comma-separated list.
+    #[arg(
+        long = "allow-origin",
+        value_name = "ORIGIN",
+        env = "PGGATEWAY_ALLOW_ORIGIN",
+        value_delimiter = ','
+    )]
     allow_origins: Vec<String>,
 
     /// PEM file with the certificate chain for wss://, the proxy's own certificate first.
-    #[arg(long, value_name = "FILE", requires = "tls_key")]
+    #[arg(long, value_name = "FILE", requires = "tls_key", env = "PGGATEWAY_TLS_CERT")]
     tls_cert: Option<PathBuf>,
 
     /// PEM file with the private key for wss://.
-    #[arg(long, value_name = "FILE", requires = "tls_cert")]
+    #[arg(long, value_name = "FILE", requires = "tls_cert", env = "PGGATEWAY_TLS_KEY")]
     tls_key: Option<PathBuf>,
 
     /// How long a session token is accepted, such as 10m. Units: s, m, h.
-    #[arg(long, value_name = "DURATION", default_value = "10m", value_parser = duration)]
+    #[arg(long, value_name = "DURATION", default_value = "10m", value_parser = duration, env = "PGGATEWAY_TOKEN_LIFETIME")]
     token_lifetime: Duration,
 
     /// How long after a token is issued its connection is sent a fresh one. Shorter than
     /// --token-lifetime.
-    #[arg(long, value_name = "DURATION", default_value = "6m", value_parser = duration)]
+    #[arg(long, value_name = "DURATION", default_value = "6m", value_parser = duration, env = "PGGATEWAY_TOKEN_RENEWAL")]
     token_renewal: Duration,
 
     /// How long a session outlives its last connection.
-    #[arg(long, value_name = "DURATION", default_value = "30m", value_parser = duration)]
+    #[arg(long, value_name = "DURATION", default_value = "30m", value_parser = duration, env = "PGGATEWAY_SESSION_IDLE")]
     session_idle: Duration,
 
     /// How long a session lives in all, counted from its login.
-    #[arg(long, value_name = "DURATION", default_value = "12h", value_parser = duration)]
+    #[arg(long, value_name = "DURATION", default_value = "12h", value_parser = duration, env = "PGGATEWAY_SESSION_LIFETIME")]
     session_lifetime: Duration,
 
     /// The state database every proxy shares, as a postgres:// URL: a database of its own, never
     /// the one the proxy relays to. The proxy creates its schema there. Without it, sessions live
     /// in this proxy's memory, and only one instance may run.
-    #[arg(long, value_name = "URL")]
+    #[arg(long, value_name = "URL", env = "PGGATEWAY_STATE_URL", hide_env_values = true)]
     state_url: Option<String>,
 
     /// A postgres:// URL for the database the proxy relays to, as any role. With it the proxy reads
     /// pg_roles every --monitor-interval and ends the sessions of roles that can no longer log in:
     /// NOLOGIN, past VALID UNTIL, or dropped.
-    #[arg(long, value_name = "URL")]
+    #[arg(long, value_name = "URL", env = "PGGATEWAY_MONITOR_URL", hide_env_values = true)]
     monitor_url: Option<String>,
 
     /// How often --monitor-url is read.
-    #[arg(long, value_name = "DURATION", default_value = "1m", value_parser = duration)]
+    #[arg(long, value_name = "DURATION", default_value = "1m", value_parser = duration, env = "PGGATEWAY_MONITOR_INTERVAL")]
     monitor_interval: Duration,
 }
 

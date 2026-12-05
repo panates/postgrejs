@@ -457,12 +457,12 @@ jobs:
       - name: Lint the Rust workspace
         run: rman run lint
 
-      # POSTGREJS_GATEWAY_TEST_PG points the proxy's login tests at this job's server as well.
+      # PGGATEWAY_TEST_PG points the proxy's login tests at this job's server as well.
       - name: Run the Rust tests
         working-directory: gateway
         run: cargo test --workspace --locked
         env:
-          POSTGREJS_GATEWAY_TEST_PG: 127.0.0.1:5432
+          PGGATEWAY_TEST_PG: 127.0.0.1:5432
 
       # The whole suite, with the WebSocket tests relayed by the proxy instead of the Node relay.
       # The SCRAM and MD5 users are set, so the browser bundle logs in through the proxy with both.

@@ -366,6 +366,12 @@ the `listen()` subscriptions again and then emits `reconnect`; the pool's `liste
 now uses the same mechanism, with a 500 ms delay when there is no hook, as before. Logging out is
 `close({ logout: true })`, which closes with 4001.
 
+Every option of the proxy can also be given as a `PGGATEWAY_*` environment variable,
+through clap's `env` feature, with the flag winning. It was added after phase 3 because the state
+and monitor URLs can carry a password, and a command line is readable by every user of the
+machine; containers also pass settings this way more often than as arguments. A configuration file
+was set aside until the agent brings more settings than a dozen flat ones.
+
 ## Still open
 
 The state database, the token's lifetime and where the browser keeps the token were settled for

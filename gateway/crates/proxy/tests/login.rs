@@ -1,6 +1,6 @@
 //! The built `postgrejs-gateway` binary, read the way an operator reads it: one line per session
 //! event on standard error. These tests check the login lines against a fake PostgreSQL and, when
-//! `POSTGREJS_GATEWAY_TEST_PG` names one as `host:port`, against a real server that lets the
+//! `PGGATEWAY_TEST_PG` names one as `host:port`, against a real server that lets the
 //! `postgres` role in without a password (the local Docker setup and CI's both do).
 
 use std::future::Future;
@@ -40,10 +40,27 @@ struct Proxy {
     stderr: Lines<BufReader<ChildStderr>>,
 }
 
+/// The proxy binary, without the `PGGATEWAY_*` variables of the environment the tests run
+/// in, which it would otherwise read as options.
+fn gateway() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_postgrejs-gateway"));
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("PGGATEWAY_") {
+            command.env_remove(name);
+        }
+    }
+    command
+}
+
 impl Proxy {
     async fn start(upstream: &str) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_postgrejs-gateway"))
-            .args(["--listen", "127.0.0.1:0", "--upstream", upstream])
+        let mut command = gateway();
+        command.args(["--listen", "127.0.0.1:0", "--upstream", upstream]);
+        Self::spawn(command).await
+    }
+
+    async fn spawn(mut command: Command) -> Self {
+        let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
@@ -61,18 +78,28 @@ impl Proxy {
     }
 
     async fn connect(&self) -> WebSocket<TokioIo<Upgraded>> {
+        self.try_connect(None).await.unwrap()
+    }
+
+    /// Opens a WebSocket, sending `origin` as the `Origin` header when given.
+    async fn try_connect(
+        &self,
+        origin: Option<&str>,
+    ) -> Result<WebSocket<TokioIo<Upgraded>>, fastwebsockets::WebSocketError> {
         let stream = TcpStream::connect(&self.addr).await.unwrap();
-        let req = Request::builder()
+        let mut req = Request::builder()
             .method("GET")
             .uri(format!("http://{}/", self.addr))
             .header(HOST, &self.addr)
             .header(UPGRADE, "websocket")
             .header(CONNECTION, "upgrade")
             .header("Sec-WebSocket-Key", handshake::generate_key())
-            .header("Sec-WebSocket-Version", "13")
-            .body(Empty::<Bytes>::new())
-            .unwrap();
-        handshake::client(&SpawnExecutor, req, stream).await.unwrap().0
+            .header("Sec-WebSocket-Version", "13");
+        if let Some(origin) = origin {
+            req = req.header("Origin", origin);
+        }
+        let req = req.body(Empty::<Bytes>::new()).unwrap();
+        handshake::client(&SpawnExecutor, req, stream).await.map(|(ws, _)| ws)
     }
 
     /// The next line on standard error about a connection, other than its opening or closing.
@@ -179,8 +206,8 @@ async fn logs_a_cancel_request() {
 /// The same two outcomes from a real PostgreSQL.
 #[tokio::test]
 async fn logs_logins_against_a_real_server() {
-    let Ok(pg) = std::env::var("POSTGREJS_GATEWAY_TEST_PG") else {
-        eprintln!("skipped: POSTGREJS_GATEWAY_TEST_PG is not set");
+    let Ok(pg) = std::env::var("PGGATEWAY_TEST_PG") else {
+        eprintln!("skipped: PGGATEWAY_TEST_PG is not set");
         return;
     };
     let mut proxy = Proxy::start(&pg).await;
@@ -233,7 +260,7 @@ async fn exits_when_the_state_database_is_unreachable() {
     let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = free.local_addr().unwrap();
     drop(free);
-    let output = Command::new(env!("CARGO_BIN_EXE_postgrejs-gateway"))
+    let output = gateway()
         .args([
             "--listen",
             "127.0.0.1:0",
@@ -251,7 +278,7 @@ async fn exits_when_the_state_database_is_unreachable() {
 
 #[tokio::test]
 async fn exits_on_a_monitor_url_that_is_not_one() {
-    let output = Command::new(env!("CARGO_BIN_EXE_postgrejs-gateway"))
+    let output = gateway()
         .args([
             "--listen",
             "127.0.0.1:0",
@@ -265,4 +292,67 @@ async fn exits_on_a_monitor_url_that_is_not_one() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("--monitor-url: "), "{stderr}");
+}
+
+/// Every option can come from a `PGGATEWAY_*` variable, the origins as a comma-separated
+/// list.
+#[tokio::test]
+async fn reads_its_options_from_the_environment() {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut command = gateway();
+    command
+        .env("PGGATEWAY_LISTEN", "127.0.0.1:0")
+        .env("PGGATEWAY_UPSTREAM", upstream.local_addr().unwrap().to_string())
+        .env("PGGATEWAY_ALLOW_ORIGIN", "https://a.test,https://b.test");
+    let proxy = Proxy::spawn(command).await;
+    assert!(proxy.try_connect(Some("https://b.test")).await.is_ok());
+    assert!(proxy.try_connect(Some("https://c.test")).await.is_err());
+
+    // The upstream from the variable is the one the proxy dials.
+    let mut client = proxy.try_connect(Some("https://a.test")).await.unwrap();
+    let startup = startup_message("alice", "shop");
+    client
+        .write_frame(Frame::binary(Payload::Borrowed(&startup)))
+        .await
+        .unwrap();
+    let (mut pg, _) = timeout(WAIT, upstream.accept()).await.unwrap().unwrap();
+    let mut got = vec![0u8; startup.len()];
+    pg.read_exact(&mut got).await.unwrap();
+    assert_eq!(got, startup);
+}
+
+/// A flag wins over its variable.
+#[tokio::test]
+async fn prefers_a_flag_to_its_variable() {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut command = gateway();
+    command.env("PGGATEWAY_UPSTREAM", "127.0.0.1:1").args([
+        "--listen",
+        "127.0.0.1:0",
+        "--upstream",
+        &upstream.local_addr().unwrap().to_string(),
+    ]);
+    let proxy = Proxy::spawn(command).await;
+    let mut client = proxy.connect().await;
+    let startup = startup_message("alice", "shop");
+    client
+        .write_frame(Frame::binary(Payload::Borrowed(&startup)))
+        .await
+        .unwrap();
+    timeout(WAIT, upstream.accept()).await.unwrap().unwrap();
+}
+
+/// `--help` names each variable but never shows the value of one that may hold a password.
+#[tokio::test]
+async fn keeps_database_urls_out_of_its_help() {
+    let output = gateway()
+        .env("PGGATEWAY_STATE_URL", "postgres://gateway:s3cret@state/gateway")
+        .env("PGGATEWAY_MONITOR_URL", "postgres://monitor:s3cret@db/app")
+        .arg("--help")
+        .output();
+    let output = timeout(WAIT, output).await.unwrap().unwrap();
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(help.contains("PGGATEWAY_STATE_URL"), "{help}");
+    assert!(help.contains("PGGATEWAY_MONITOR_URL"), "{help}");
+    assert!(!help.contains("s3cret"), "{help}");
 }

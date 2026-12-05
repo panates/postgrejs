@@ -107,6 +107,12 @@ postgrejs-gateway --listen 0.0.0.0:8443 --upstream 10.0.0.5:5432 \
 - `--token-lifetime`, `--token-renewal`, `--session-idle` and `--session-lifetime` set how long
   sessions and their tokens live (below). They take a number with `s`, `m` or `h`, and default to
   `10m`, `6m`, `30m` and `12h`.
+- Every option can also come from an environment variable: `PGGATEWAY_` and the flag's
+  name in capitals with underscores, such as `PGGATEWAY_UPSTREAM` or
+  `PGGATEWAY_STATE_URL`. `PGGATEWAY_ALLOW_ORIGIN` takes a comma-separated list. A
+  flag wins over its variable. A URL with a password belongs in a variable, since any user of the
+  machine can read a process's command line; `--help` lists the variables but never shows the value
+  of the two URL ones.
 
 ### Sessions
 

@@ -19,9 +19,9 @@ export interface WsRelay {
  * Starts a WebSocket relay on a free local port, in front of the server the
  * rest of the suite uses.
  *
- * With `POSTGREJS_GATEWAY_BIN` set to a built `postgrejs-gateway`, that
+ * With `PGGATEWAY_BIN` set to a built `postgrejs-gateway`, that
  * binary is the relay, so the WebSocket tests run through the real proxy.
- * With `POSTGREJS_GATEWAY_TLS_CERT` and `POSTGREJS_GATEWAY_TLS_KEY` as well,
+ * With `PGGATEWAY_TLS_CERT` and `PGGATEWAY_TLS_KEY` as well,
  * it serves `wss://` with that certificate, which the test process must
  * trust (`NODE_EXTRA_CA_CERTS`); `support/test-gateway.mjs --tls` sets all of
  * it up.
@@ -33,7 +33,7 @@ export async function startWsRelay(): Promise<WsRelay> {
      pg_hba.conf lets the MD5 and SCRAM test users in over IPv4 only. */
   const host = process.env.PGHOST || '127.0.0.1';
   const port = process.env.PGPORT ? parseInt(process.env.PGPORT, 10) : 5432;
-  const gateway = process.env.POSTGREJS_GATEWAY_BIN;
+  const gateway = process.env.PGGATEWAY_BIN;
   return gateway
     ? startGateway(gateway, host, port)
     : startNodeRelay(host, port);
@@ -50,8 +50,7 @@ async function startGateway(
   port: number,
 ): Promise<WsRelay> {
   const args = ['--listen', '127.0.0.1:0', '--upstream', `${host}:${port}`];
-  const { POSTGREJS_GATEWAY_TLS_CERT: cert, POSTGREJS_GATEWAY_TLS_KEY: key } =
-    process.env;
+  const { PGGATEWAY_TLS_CERT: cert, PGGATEWAY_TLS_KEY: key } = process.env;
   if (cert && key) args.push('--tls-cert', cert, '--tls-key', key);
   const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
   const exited = new Promise<void>(resolve =>
@@ -72,7 +71,7 @@ async function startGateway(
     if (/^connection \d+ opened/.test(line)) relay.sessions++;
     else {
       if (line.startsWith('connection ')) relay.log.push(line);
-      if (process.env.POSTGREJS_GATEWAY_LOG) console.error(line);
+      if (process.env.PGGATEWAY_LOG) console.error(line);
     }
   });
   relay.url = await new Promise<string>((resolve, reject) => {

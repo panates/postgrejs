@@ -1,4 +1,4 @@
-//! The role monitor against the PostgreSQL that `POSTGREJS_GATEWAY_TEST_PG` names as `host:port`
+//! The role monitor against the PostgreSQL that `PGGATEWAY_TEST_PG` names as `host:port`
 //! (the `postgres` role must get in without a password and may create roles). Each test makes a
 //! role of its own and drops it after. The logins themselves go to a fake PostgreSQL, so the role
 //! only has to exist where the monitor looks. Without the variable the tests pass without doing
@@ -27,8 +27,8 @@ struct TestRole {
 
 impl TestRole {
     async fn create() -> Option<Self> {
-        let Ok(server) = std::env::var("POSTGREJS_GATEWAY_TEST_PG") else {
-            eprintln!("skipped: POSTGREJS_GATEWAY_TEST_PG is not set");
+        let Ok(server) = std::env::var("PGGATEWAY_TEST_PG") else {
+            eprintln!("skipped: PGGATEWAY_TEST_PG is not set");
             return None;
         };
         let name = format!(
