@@ -124,7 +124,7 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
         if let Some(url) = &u.monitor_url {
             let scope = upstreams.scope(u.database.as_deref());
             monitor::spawn(url.clone(), &sessions, watched.clone(), scope)
-                .map_err(|e| format!("monitor URL {}: {e}", config::mask(url)))?;
+                .map_err(|e| format!("monitor URL {}: {e}", postgrejs_gateway_core::secret::mask(url)))?;
         }
     }
     let live = Live::new(&config);
@@ -315,7 +315,7 @@ fn agent_key(databases: &[String]) -> ExitCode {
         }
         return ExitCode::FAILURE;
     }
-    eprintln!("The key, for the agent (PGAGENT_REGISTRATION_KEY); keep it secret:");
+    eprintln!("The key, for the agent (PGAGENT_KEY or its key_file); keep it secret:");
     println!("{key}");
     eprintln!("The line for the proxy's registration key file:");
     println!("{line}");

@@ -486,3 +486,14 @@ jobs:
           INIT_PG: true
           LOGIN_MD5: postgrejs_test_md5
           LOGIN_SCRAM: postgrejs_test_scram
+
+      # Again with no upstream: postgrejs-agent dials the proxy and relays every session.
+      - name: Run the suite through the proxy and the agent
+        run: pnpm run test:gateway:agent
+        env:
+          PGUSER: postgres
+          PGSOCKET: /var/run/postgresql
+          PGDATABASE: postgrejs_test
+          INIT_PG: true
+          LOGIN_MD5: postgrejs_test_md5
+          LOGIN_SCRAM: postgrejs_test_scram

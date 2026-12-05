@@ -21,6 +21,7 @@
     "test": "mocha",
     "test:gateway": "node support/test-gateway.mjs",
     "test:gateway:tls": "node support/test-gateway.mjs --tls",
+    "test:gateway:agent": "node support/test-gateway.mjs --agent",
     "precover": "rman clean",
     "precitest": "rman clean",
     "citest": "c8 mocha",

@@ -25,12 +25,15 @@ instrumentation. All packages are released together under one version. Run
 every command below from the repository root: the test, lint and build
 configuration lives there and covers all packages at once.
 
-`gateway/` is a Rust workspace with the WebSocket proxy. Working on it needs a
-Rust toolchain with `clippy` and `rustfmt` ([rustup](https://rustup.rs)).
-`rman run lint` runs clippy and `cargo fmt --check` there, and
-`pnpm run test:gateway` builds the proxy and runs the test suite with the
-WebSocket tests going through it. `pnpm run test:gateway:tls` does the same
-over `wss://`, with a self-signed certificate it makes with `openssl`.
+`gateway/` is a Rust workspace with the WebSocket proxy and its agent. Working
+on it needs a Rust toolchain with `clippy` and `rustfmt`
+([rustup](https://rustup.rs)). `rman run lint` runs clippy and
+`cargo fmt --check` there, and `pnpm run test:gateway` builds the proxy and
+runs the test suite with the WebSocket tests going through it.
+`pnpm run test:gateway:tls` does the same over `wss://`, with a self-signed
+certificate it makes with `openssl`, and `pnpm run test:gateway:agent` with no
+upstream, `postgrejs-agent` relaying every session to the server. The Rust
+tests that need a server read its `host:port` from `PGGATEWAY_TEST_PG`.
 
 ## Development Workflow
 

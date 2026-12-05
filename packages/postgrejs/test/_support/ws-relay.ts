@@ -1,5 +1,8 @@
-import { spawn } from 'node:child_process';
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import readline from 'node:readline';
 import { WebSocketServer } from 'ws';
 
@@ -24,7 +27,9 @@ export interface WsRelay {
  * With `PGGATEWAY_TLS_CERT` and `PGGATEWAY_TLS_KEY` as well,
  * it serves `wss://` with that certificate, which the test process must
  * trust (`NODE_EXTRA_CA_CERTS`); `support/test-gateway.mjs --tls` sets all of
- * it up.
+ * it up. With `PGAGENT_BIN` as well, the proxy has no upstream and a built
+ * `postgrejs-agent` relays every session to the server through its tunnel
+ * (`support/test-gateway.mjs --agent`).
  * Without it, the relay is the simplest kind there is, in Node: one TCP
  * connection to PostgreSQL per WebSocket, bytes copied both ways unchanged.
  */
@@ -49,42 +54,130 @@ async function startGateway(
   host: string,
   port: number,
 ): Promise<WsRelay> {
-  const args = ['--listen', '127.0.0.1:0', '--upstream', `${host}:${port}`];
-  const { PGGATEWAY_TLS_CERT: cert, PGGATEWAY_TLS_KEY: key } = process.env;
-  if (cert && key) args.push('--tls-cert', cert, '--tls-key', key);
+  const agentBin = process.env.PGAGENT_BIN;
+  const args = ['--listen', '127.0.0.1:0'];
+  let key = '';
+  if (agentBin) {
+    // `agent-key` prints the key, then the line of the key file that admits it.
+    const [newKey, line] = execFileSync(bin, ['agent-key', '*'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+      .trim()
+      .split('\n');
+    key = newKey;
+    const keys = path.join(
+      mkdtempSync(path.join(os.tmpdir(), 'postgrejs-agent-')),
+      'keys',
+    );
+    writeFileSync(keys, line + '\n', { mode: 0o600 });
+    args.push(
+      '--agents-listen',
+      '127.0.0.1:0',
+      '--registration-keys-file',
+      keys,
+    );
+  } else args.push('--upstream', `${host}:${port}`);
+  const { PGGATEWAY_TLS_CERT: cert, PGGATEWAY_TLS_KEY: tlsKey } = process.env;
+  if (cert && tlsKey) args.push('--tls-cert', cert, '--tls-key', tlsKey);
   const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  const exited = new Promise<void>(resolve =>
-    child.once('exit', () => resolve()),
-  );
+  let agent: ChildProcess | undefined;
+  const exited = (proc: ChildProcess) =>
+    new Promise<void>(resolve => {
+      if (proc.exitCode !== null || proc.signalCode !== null) resolve();
+      else proc.once('exit', () => resolve());
+    });
+  const stop = async (proc: ChildProcess) => {
+    if (proc.exitCode === null && proc.signalCode === null)
+      proc.kill('SIGTERM');
+    await exited(proc);
+  };
   const relay: WsRelay = {
     url: '',
     sessions: 0,
     gateway: true,
     log: [],
     close: async () => {
-      if (child.exitCode === null && child.signalCode === null)
-        child.kill('SIGTERM');
-      await exited;
+      if (agent) await stop(agent);
+      await stop(child);
     },
   };
+  let registered: () => void = () => undefined;
+  const registration = new Promise<void>(resolve => (registered = resolve));
   readline.createInterface({ input: child.stderr! }).on('line', line => {
     if (/^connection \d+ opened/.test(line)) relay.sessions++;
     else {
       if (line.startsWith('connection ')) relay.log.push(line);
+      if (/^agent .* registered /.test(line)) registered();
       if (process.env.PGGATEWAY_LOG) console.error(line);
     }
   });
-  relay.url = await new Promise<string>((resolve, reject) => {
+  /* Every line is queued as it comes: readline emits a line whether or not
+     anyone listens, and both of the proxy's lines can arrive at once. */
+  const lines: string[] = [];
+  const waiting: ((line: string) => void)[] = [];
+  readline.createInterface({ input: child.stdout! }).on('line', line => {
+    const waiter = waiting.shift();
+    if (waiter) waiter(line);
+    else lines.push(line);
+  });
+  const ended = new Promise<never>((_, reject) => {
     child.once('error', reject);
     child.once('exit', code =>
       reject(new Error(`postgrejs-gateway exited with code ${code}`)),
     );
-    readline.createInterface({ input: child.stdout! }).once('line', line => {
-      const m = /^listening on (wss?:\/\/\S+)$/.exec(line);
-      if (m) resolve(m[1]);
-      else reject(new Error(`Unexpected postgrejs-gateway output: ${line}`));
-    });
   });
+  ended.catch(() => undefined);
+  const nextLine = () =>
+    Promise.race([
+      lines.length
+        ? Promise.resolve(lines.shift()!)
+        : new Promise<string>(resolve => waiting.push(resolve)),
+      ended,
+    ]);
+  const listening = /^listening on (wss?:\/\/\S+)$/.exec(await nextLine());
+  if (!listening) throw new Error('Unexpected postgrejs-gateway output');
+  relay.url = listening[1];
+  if (agentBin) {
+    const agents = /^agents listening on (ws:\/\/\S+)$/.exec(await nextLine());
+    if (!agents) throw new Error('Unexpected postgrejs-gateway output');
+    const user = encodeURIComponent(process.env.PGUSER || 'postgres');
+    const password = process.env.PGPASSWORD
+      ? ':' + encodeURIComponent(process.env.PGPASSWORD)
+      : '';
+    const database = encodeURIComponent(process.env.PGDATABASE || 'postgres');
+    agent = spawn(
+      agentBin,
+      [
+        '--gateway',
+        agents[1],
+        '--backend-address',
+        `${host}:${port}`,
+        '--database',
+        '*',
+      ],
+      {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        env: {
+          ...process.env,
+          // Kept out of the command line, where any user could read them.
+          PGAGENT_KEY: key,
+          PGAGENT_MONITOR_URL: `postgres://${user}${password}@${host}:${port}/${database}`,
+        },
+      },
+    );
+    readline.createInterface({ input: agent.stderr! }).on('line', line => {
+      if (process.env.PGGATEWAY_LOG) console.error(line);
+    });
+    const failed = new Promise<never>((_, reject) =>
+      agent!.once('exit', code =>
+        reject(new Error(`postgrejs-agent exited with code ${code}`)),
+      ),
+    );
+    // Once registered, the agent exits only when close() stops it.
+    failed.catch(() => undefined);
+    await Promise.race([registration, failed]);
+  }
   return relay;
 }
 

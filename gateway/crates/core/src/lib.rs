@@ -26,6 +26,7 @@ pub mod agents;
 pub mod log;
 pub mod monitor;
 mod origin;
+pub mod secret;
 pub mod session;
 pub mod state;
 pub mod tls;
@@ -916,7 +917,7 @@ impl<W: AsyncWrite + Unpin> Outbound<W> {
 }
 
 /// A fatal `ErrorResponse` with SQLSTATE `code`, as PostgreSQL sends when it refuses a login.
-fn error_response(code: &str, message: &str) -> Vec<u8> {
+pub fn error_response(code: &str, message: &str) -> Vec<u8> {
     let mut body = Vec::new();
     for (field, value) in [(b'S', "FATAL"), (b'V', "FATAL"), (b'C', code), (b'M', message)] {
         body.push(field);

@@ -2,13 +2,17 @@
  * Runs the test suite with the WebSocket tests going through the Rust proxy,
  * `postgrejs-gateway`, instead of the Node relay. Builds the proxy first.
  *
+ * With `--agent` the proxy has no upstream: `postgrejs-agent` dials its
+ * agents' listener and relays every session to the server, so the suite runs
+ * through proxy, tunnel and agent.
+ *
  * With `--tls` the proxy serves `wss://` with a self-signed certificate for
  * 127.0.0.1, made here with the `openssl` command, and the suite runs with
  * that certificate in `NODE_EXTRA_CA_CERTS`. Node reads that variable only at
  * startup, which is why this is a script and not something the relay can set
  * up for itself. Any other arguments go to mocha.
  *
- *   node support/test-gateway.mjs [--tls] [mocha arguments...]
+ *   node support/test-gateway.mjs [--tls] [--agent] [mocha arguments...]
  */
 import { spawnSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
@@ -19,7 +23,9 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const target = path.join(root, 'gateway', 'target');
 const args = process.argv.slice(2);
 const tls = args.includes('--tls');
-const mochaArgs = args.filter(a => a !== '--tls');
+const agent = args.includes('--agent');
+const mochaArgs = args.filter(a => a !== '--tls' && a !== '--agent');
+const exe = process.platform === 'win32' ? '.exe' : '';
 
 /** Runs a command in the repository root and exits with its code if it fails. */
 function run(command, commandArgs, env = process.env) {
@@ -42,14 +48,10 @@ run('cargo', [
 
 const env = {
   ...process.env,
-  PGGATEWAY_BIN: path.join(
-    target,
-    'debug',
-    process.platform === 'win32'
-      ? 'postgrejs-gateway.exe'
-      : 'postgrejs-gateway',
-  ),
+  PGGATEWAY_BIN: path.join(target, 'debug', `postgrejs-gateway${exe}`),
 };
+if (agent)
+  env.PGAGENT_BIN = path.join(target, 'debug', `postgrejs-agent${exe}`);
 
 if (tls) {
   const dir = path.join(target, 'test-tls');

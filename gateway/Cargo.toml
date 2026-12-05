@@ -33,6 +33,8 @@ hyper-util = { version = "0.1.21", features = ["tokio"] }
 # rustls through tokio-rustls, on ring: see crates/core/src/tls.rs.
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
 rcgen = "0.14.11"
+# The roots the agent checks a proxy's certificate against, from the operating system's store.
+rustls-native-certs = "0.8.5"
 # Ed25519 for the session tokens, and the random session ids and key ids. Already in the tree
 # under rustls, so the tokens add no second crypto library.
 ring = "0.17.14"

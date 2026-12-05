@@ -264,6 +264,37 @@ settled:
   to the agent, the line to the proxy's file; the key never belongs in that file, which would
   refuse it as a line that is not a hash.
 
+Step 3 is `postgrejs-agent`, in `gateway/crates/agent`: a library that dials, registers and
+relays, and a binary around it, so the tests can run an agent in the same process as a proxy.
+What it settled:
+
+- **Settings.** The file is the one under "Configuration" above. The flags and variables are
+  `--gateway`, `--key-file`, `--ca-file`, `--backend-socket`, `--backend-address`, `--database`
+  (repeated, or `*`), `--monitor-url`, `--log-format` and `--log-level`, each with its
+  `PGAGENT_*` variable. The key itself has no flag, which would show it in the process list: it
+  comes from `PGAGENT_KEY` or `key_file`, and must start with `pgak_`. The helpers both binaries
+  need for secrets (masking a URL's password, `_file` twins, files other users can read) moved to
+  `core::secret`.
+- **When the databases are read.** Before every dial, through the monitor URL. A reconnect after
+  a failover therefore registers the new role. The check every minute, and the `update` it
+  sends, are still step 5. A database named in the settings that the server does not have, or that
+  does not allow connections, is left out of the `hello` with a warning.
+- **The socket.** `socket` names PostgreSQL's socket directory, for port 5432, or the socket
+  file itself. There is no separate port setting.
+- **A server that cannot be reached** gets the client the `ErrorResponse` PostgreSQL sends when
+  it cannot take a connection, `08006`, rather than a closed stream.
+- **Dialling again.** The wait starts at one second, doubles to a minute, and is drawn between
+  half the wait and all of it. A tunnel that got as far as a `welcome` resets it, so an agent
+  dropped by a restarted proxy comes back within a second or two.
+- **The handshake.** The agent checks that the answer names the `postgrejs.tunnel` subprotocol,
+  which tells a proxy's browser listener, given by mistake, from its agents' listener. A 401 is
+  reported as the proxy not knowing the key. A `ws://` gateway that is not a loopback address
+  is warned about at startup.
+- **Reload.** `SIGHUP` takes a new key for the next tunnel and a new log level. Everything else
+  is logged as needing a restart.
+- **Testing.** `pnpm run test:gateway:agent` runs the driver's whole suite through a proxy with no
+  upstream and an agent registered for every database, and CI runs it after the TLS run.
+
 ## Decided
 
 The user accepted every proposal on this page on 2026-12-05:

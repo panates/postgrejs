@@ -1,0 +1,705 @@
+//! The agent's settings, from flags, `PGAGENT_*` variables and the TOML file `--config` names. A
+//! flag wins over its variable, a variable over the file, and the file over the built-in default,
+//! as in the proxy. The file's shape is in docs/decisions/gateway-phase4.md, "Configuration".
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use clap::Parser;
+use hyper::Uri;
+use postgrejs_gateway_core::log::{Format, Level};
+use postgrejs_gateway_core::secret::{has_password, mask, readable_by_others, secret};
+use postgrejs_gateway_protocol::keys::{Grant, KEY_PREFIX};
+use serde::{Deserialize, Serialize};
+
+/// Runs next to PostgreSQL, dials out to postgrejs-gateway, and relays the sessions it sends to
+/// the local server.
+///
+/// Every option can also be given as an environment variable, named in brackets after it, or in
+/// the file --config names. A flag wins over its variable, and a variable over the file. The
+/// registration key itself has no flag, which would show it in the process list: give it in
+/// PGAGENT_KEY or in the file --key-file names.
+#[derive(Parser, Debug, Clone, Default)]
+#[command(name = "postgrejs-agent", version)]
+pub struct Args {
+    /// A TOML configuration file. Only the file named here is read; the agent searches nowhere.
+    #[arg(long, value_name = "FILE", env = "PGAGENT_CONFIG")]
+    pub config: Option<PathBuf>,
+
+    /// Reads the configuration, reports every error in it, and exits without connecting.
+    #[arg(long, conflicts_with = "print_config")]
+    pub check: bool,
+
+    /// Prints the configuration in effect as TOML, with passwords replaced by ***, and exits.
+    #[arg(long)]
+    pub print_config: bool,
+
+    /// The proxy's agents' listener, such as wss://gateway.example.com:9443.
+    #[arg(long, value_name = "URL", env = "PGAGENT_GATEWAY")]
+    pub gateway: Option<String>,
+
+    /// A file holding the registration key, which `postgrejs-gateway agent-key` makes.
+    #[arg(long, value_name = "FILE", env = "PGAGENT_KEY_FILE")]
+    pub key_file: Option<PathBuf>,
+
+    /// The registration key, from PGAGENT_KEY only.
+    #[arg(skip = std::env::var("PGAGENT_KEY").ok())]
+    pub key: Option<String>,
+
+    /// PEM file with the certificates to check the proxy's against, in place of the operating
+    /// system's. For wss:// only.
+    #[arg(long, value_name = "FILE", env = "PGAGENT_CA_FILE")]
+    pub ca_file: Option<PathBuf>,
+
+    /// The local server's Unix socket: the directory PostgreSQL puts it in, such as
+    /// /var/run/postgresql, for port 5432, or the socket file itself.
+    #[arg(long, value_name = "PATH", env = "PGAGENT_BACKEND_SOCKET")]
+    pub backend_socket: Option<PathBuf>,
+
+    /// The local server's address as host:port, such as 127.0.0.1:5432, in place of a socket.
+    #[arg(long, value_name = "ADDRESS", env = "PGAGENT_BACKEND_ADDRESS")]
+    pub backend_address: Option<String>,
+
+    /// A database to relay to. Repeat it for more than one, or give `*` for every database that
+    /// allows connections. The environment variable takes a comma-separated list.
+    #[arg(
+        long = "database",
+        value_name = "NAME",
+        env = "PGAGENT_DATABASES",
+        value_delimiter = ','
+    )]
+    pub databases: Option<Vec<String>>,
+
+    /// A postgres:// URL for the local server, as any role. The agent reads the names of its
+    /// databases, the server's version and whether it is a replica through it.
+    #[arg(long, value_name = "URL", env = "PGAGENT_MONITOR_URL", hide_env_values = true)]
+    pub monitor_url: Option<String>,
+
+    /// How each log line is written: text, a sentence per line, or json, an object per line.
+    /// Default: text.
+    #[arg(long, value_name = "FORMAT", value_parser = format, env = "PGAGENT_LOG_FORMAT")]
+    pub log_format: Option<Format>,
+
+    /// The least severe events written: error, warn, info or debug. Default: info.
+    #[arg(long, value_name = "LEVEL", value_parser = level, env = "PGAGENT_LOG_LEVEL")]
+    pub log_level: Option<Level>,
+}
+
+/// The agent's settings, once the flags, the variables and the file are merged and checked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub gateway: Gateway,
+    pub key: Key,
+    /// Where the key came from, when it was a file: a reload reads it again.
+    pub key_file: Option<PathBuf>,
+    pub ca_file: Option<PathBuf>,
+    pub backend: Backend,
+    pub databases: Grant,
+    pub monitor_url: String,
+    pub log_format: Format,
+    pub log_level: Level,
+}
+
+/// The proxy's agents' listener.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gateway {
+    /// As it was given.
+    pub url: String,
+    /// `wss://`.
+    pub tls: bool,
+    pub host: String,
+    pub port: u16,
+    /// The request path, `/` when the URL has none.
+    pub path: String,
+}
+
+/// A registration key, kept out of `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Key(pub String);
+
+impl fmt::Debug for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Key(***)")
+    }
+}
+
+/// How the agent reaches the local server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Backend {
+    /// A Unix socket: its directory, for port 5432, or the socket file.
+    Socket(PathBuf),
+    /// `host:port` over TCP.
+    Address(String),
+}
+
+impl fmt::Display for Backend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Backend::Socket(path) => write!(f, "{}", path.display()),
+            Backend::Address(address) => f.write_str(address),
+        }
+    }
+}
+
+impl Settings {
+    /// The settings as a configuration file, with the monitor URL's password replaced by `***`.
+    /// A key given in `PGAGENT_KEY` is left out.
+    pub fn to_toml(&self) -> String {
+        let (socket, address) = match &self.backend {
+            Backend::Socket(path) => (Some(path.display().to_string()), None),
+            Backend::Address(address) => (None, Some(address.clone())),
+        };
+        let printed = Printed {
+            version: 1,
+            gateway: self.gateway.url.clone(),
+            key_file: self.key_file.as_ref().map(|p| p.display().to_string()),
+            ca_file: self.ca_file.as_ref().map(|p| p.display().to_string()),
+            backend: PrintedBackend {
+                socket,
+                address,
+                databases: match &self.databases {
+                    Grant::All => vec!["*".to_string()],
+                    Grant::Only(names) => names.clone(),
+                },
+                monitor_url: mask(&self.monitor_url),
+            },
+            log: PrintedLog {
+                format: self.log_format.as_str(),
+                level: self.log_level.as_str(),
+            },
+        };
+        toml::to_string(&printed).expect("the settings always serialize")
+    }
+
+    /// The settings in `self` that differ from `old` and that a running agent cannot take: all
+    /// but the key and the log level.
+    pub fn needs_restart(&self, old: &Settings) -> Vec<&'static str> {
+        let mut changed = Vec::new();
+        for (name, differs) in [
+            ("gateway", self.gateway != old.gateway),
+            ("ca_file", self.ca_file != old.ca_file),
+            ("backend", self.backend != old.backend),
+            ("backend.databases", self.databases != old.databases),
+            ("backend.monitor_url", self.monitor_url != old.monitor_url),
+            ("log.format", self.log_format != old.log_format),
+        ] {
+            if differs {
+                changed.push(name);
+            }
+        }
+        changed
+    }
+}
+
+/// Merges the flags and variables in `args` with the file `args.config` names, and checks the
+/// result.
+///
+/// # Errors
+///
+/// Every problem found, each as a line for the operator. A file that cannot be read or parsed
+/// stops the check there.
+pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
+    let mut errors = Vec::new();
+    let file = match &args.config {
+        Some(path) => read_file(path, &mut errors)?,
+        None => File::default(),
+    };
+    let at = |key: &str| match &args.config {
+        Some(path) => format!("{key} in {}", path.display()),
+        None => key.to_string(),
+    };
+
+    let gateway = match args.gateway.as_ref().or(file.gateway.as_ref()) {
+        Some(url) => match parse_gateway(url) {
+            Ok(gateway) => Some(gateway),
+            Err(e) => {
+                errors.push(format!("{}: {e}", at("gateway")));
+                None
+            }
+        },
+        None => {
+            errors.push("no gateway: pass --gateway, or set gateway in the configuration file".to_string());
+            None
+        }
+    };
+
+    let key_file = args.key_file.clone().or(file.key_file.clone());
+    let key = match secret(args.key.as_ref(), key_file.as_deref(), "key", &mut errors) {
+        Some(key) if key.starts_with(KEY_PREFIX) => Some(Key(key)),
+        Some(_) => {
+            let from = key_file
+                .as_ref()
+                .map_or("PGAGENT_KEY".to_string(), |p| p.display().to_string());
+            errors.push(format!(
+                "{from} does not hold a registration key, which starts with {KEY_PREFIX}"
+            ));
+            None
+        }
+        None if args.key.is_none() && key_file.is_none() => {
+            errors.push("no registration key: set PGAGENT_KEY, or pass --key-file".to_string());
+            None
+        }
+        None => None,
+    };
+
+    let ca_file = args.ca_file.clone().or(file.ca_file.clone());
+    if let Some(path) = &ca_file {
+        if gateway.as_ref().is_some_and(|g| !g.tls) {
+            errors.push("ca_file is for a wss:// gateway; this one is ws://".to_string());
+        } else if let Err(e) = crate::dial::ca_roots(path) {
+            errors.push(e);
+        }
+    }
+
+    let socket = args.backend_socket.clone().or(file.backend.socket.clone());
+    let address = args.backend_address.clone().or(file.backend.address.clone());
+    let backend = match (socket, address) {
+        (Some(_), Some(_)) => {
+            errors.push("give the backend a socket or an address, not both".to_string());
+            None
+        }
+        (Some(path), None) if cfg!(not(unix)) => {
+            errors.push(format!(
+                "{}: Unix sockets need a Unix system; give the backend an address",
+                path.display()
+            ));
+            None
+        }
+        (Some(path), None) => Some(Backend::Socket(path)),
+        (None, Some(address)) => Some(Backend::Address(address)),
+        (None, None) => {
+            errors.push(
+                "no backend: pass --backend-socket or --backend-address, or set [backend] socket or address"
+                    .to_string(),
+            );
+            None
+        }
+    };
+
+    let databases = match args.databases.as_ref().or(file.backend.databases.as_ref()) {
+        Some(names) => match names.as_slice() {
+            [] => {
+                errors.push(format!(
+                    "{}: name a database, or * for every one",
+                    at("backend.databases")
+                ));
+                None
+            }
+            [all] if all == "*" => Some(Grant::All),
+            names if names.iter().any(|n| n == "*") => {
+                errors.push(format!(
+                    "{}: * stands alone, without other databases",
+                    at("backend.databases")
+                ));
+                None
+            }
+            names => Some(Grant::Only(names.to_vec())),
+        },
+        None => {
+            errors.push("no databases: pass --database, or set [backend] databases; * relays to every one".to_string());
+            None
+        }
+    };
+
+    let monitor_url = match &args.monitor_url {
+        Some(url) => Some(url.clone()),
+        None => secret(
+            file.backend.monitor_url.as_ref(),
+            file.backend.monitor_url_file.as_deref(),
+            &at("backend.monitor_url"),
+            &mut errors,
+        ),
+    };
+    match &monitor_url {
+        Some(url) => {
+            if let Err(e) = url.parse::<tokio_postgres::Config>() {
+                errors.push(format!("monitor URL {}: {e}", mask(url)));
+            }
+        }
+        None if args.monitor_url.is_none() && file.backend.monitor_url_file.is_none() => errors.push(
+            "no monitor URL: pass --monitor-url, or set [backend] monitor_url; the agent reads its databases through it"
+                .to_string(),
+        ),
+        None => {}
+    }
+
+    let log_format = match args.log_format {
+        Some(format) => format,
+        None => match &file.log.format {
+            Some(text) => text.parse().unwrap_or_else(|e| {
+                errors.push(format!("{}: {e}", at("log.format")));
+                Format::Text
+            }),
+            None => Format::Text,
+        },
+    };
+    let log_level = match args.log_level {
+        Some(level) => level,
+        None => match &file.log.level {
+            Some(text) => text.parse().unwrap_or_else(|e| {
+                errors.push(format!("{}: {e}", at("log.level")));
+                Level::Info
+            }),
+            None => Level::Info,
+        },
+    };
+
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    Ok(Settings {
+        gateway: gateway.expect("checked above"),
+        key: key.expect("checked above"),
+        key_file,
+        ca_file,
+        backend: backend.expect("checked above"),
+        databases: databases.expect("checked above"),
+        monitor_url: monitor_url.expect("checked above"),
+        log_format,
+        log_level,
+    })
+}
+
+/// Reads `ws://` or `wss://`, a host, and a port that defaults to the scheme's.
+fn parse_gateway(url: &str) -> Result<Gateway, String> {
+    let uri: Uri = url
+        .parse()
+        .map_err(|e| format!("{url} is not a URL such as wss://gateway.example.com:9443: {e}"))?;
+    let tls = match uri.scheme_str() {
+        Some("wss") => true,
+        Some("ws") => false,
+        _ => return Err(format!("{url}: use wss://, or ws:// on a network nobody else reaches")),
+    };
+    let host = uri
+        .host()
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| format!("{url} names no host"))?;
+    // An IPv6 address arrives in brackets, which neither a socket address nor a TLS name wants.
+    let host = host.trim_start_matches('[').trim_end_matches(']').to_string();
+    Ok(Gateway {
+        url: url.to_string(),
+        tls,
+        port: uri.port_u16().unwrap_or(if tls { 443 } else { 80 }),
+        host,
+        path: uri.path_and_query().map_or("/".to_string(), |p| p.as_str().to_string()),
+    })
+}
+
+fn format(text: &str) -> Result<Format, String> {
+    text.parse()
+}
+
+fn level(text: &str) -> Result<Level, String> {
+    text.parse()
+}
+
+/// Reads the configuration file, adding to `errors` what is wrong with it beyond its syntax.
+///
+/// # Errors
+///
+/// When it cannot be read or is not TOML of the expected shape: nothing more can be checked then.
+fn read_file(path: &Path, errors: &mut Vec<String>) -> Result<File, Vec<String>> {
+    let text = std::fs::read_to_string(path).map_err(|e| vec![format!("cannot read {}: {e}", path.display())])?;
+    let file: File = toml::from_str(&text).map_err(|e| vec![format!("{}: {e}", path.display())])?;
+    match file.version {
+        Some(1) => {}
+        Some(v) => errors.push(format!(
+            "{}: version {v} is newer than this agent reads; it reads version 1",
+            path.display()
+        )),
+        None => errors.push(format!("{}: version = 1 is missing", path.display())),
+    }
+    if file.backend.monitor_url.as_deref().is_some_and(has_password) && readable_by_others(path) {
+        errors.push(format!(
+            "{} holds a password and other users can read it: chmod 600 it, or move the URL to monitor_url_file",
+            path.display()
+        ));
+    }
+    Ok(file)
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(deny_unknown_fields)]
+struct File {
+    version: Option<i64>,
+    gateway: Option<String>,
+    key_file: Option<PathBuf>,
+    ca_file: Option<PathBuf>,
+    #[serde(default)]
+    backend: BackendSection,
+    #[serde(default)]
+    log: LogSection,
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(deny_unknown_fields)]
+struct BackendSection {
+    socket: Option<PathBuf>,
+    address: Option<String>,
+    databases: Option<Vec<String>>,
+    monitor_url: Option<String>,
+    monitor_url_file: Option<PathBuf>,
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(deny_unknown_fields)]
+struct LogSection {
+    format: Option<String>,
+    level: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Printed {
+    version: i64,
+    gateway: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ca_file: Option<String>,
+    backend: PrintedBackend,
+    log: PrintedLog,
+}
+
+#[derive(Serialize)]
+struct PrintedBackend {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    socket: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    address: Option<String>,
+    databases: Vec<String>,
+    monitor_url: String,
+}
+
+#[derive(Serialize)]
+struct PrintedLog {
+    format: &'static str,
+    level: &'static str,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: &str = "pgak_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+    fn file(name: &str, text: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("postgrejs-agent-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        path
+    }
+
+    fn flags() -> Args {
+        Args {
+            gateway: Some("wss://gw.example.com".into()),
+            key: Some(KEY.into()),
+            backend_address: Some("127.0.0.1:5432".into()),
+            databases: Some(vec!["shop".into(), "accounting".into()]),
+            monitor_url: Some("postgres://monitor:s3cret@127.0.0.1/postgres".into()),
+            ..Args::default()
+        }
+    }
+
+    #[test]
+    fn reads_flags_alone() {
+        let s = load(&flags()).unwrap();
+        assert_eq!(
+            s.gateway,
+            Gateway {
+                url: "wss://gw.example.com".into(),
+                tls: true,
+                host: "gw.example.com".into(),
+                port: 443,
+                path: "/".into(),
+            }
+        );
+        assert_eq!(s.key, Key(KEY.into()));
+        assert_eq!(format!("{:?}", s.key), "Key(***)");
+        assert_eq!(s.backend, Backend::Address("127.0.0.1:5432".into()));
+        assert_eq!(s.databases, Grant::Only(vec!["shop".into(), "accounting".into()]));
+        assert_eq!((s.log_format, s.log_level), (Format::Text, Level::Info));
+    }
+
+    #[test]
+    fn reads_the_file_under_the_flags() {
+        let key = file("agent.key", &format!("{KEY}\n"));
+        let monitor = file("monitor.url", "postgres://monitor:s3cret@127.0.0.1/postgres\n");
+        let path = file(
+            "agent.toml",
+            &format!(
+                "version = 1\ngateway = \"ws://10.0.0.7:9443/tunnel\"\nkey_file = \"{}\"\n\
+                 [backend]\nsocket = \"/var/run/postgresql\"\ndatabases = [\"*\"]\nmonitor_url_file = \"{}\"\n\
+                 [log]\nformat = \"json\"\nlevel = \"debug\"\n",
+                key.display(),
+                monitor.display()
+            ),
+        );
+        let s = load(&Args {
+            config: Some(path.clone()),
+            log_level: Some(Level::Warn),
+            ..Args::default()
+        })
+        .unwrap();
+        assert_eq!(s.gateway.host, "10.0.0.7");
+        assert_eq!((s.gateway.tls, s.gateway.port), (false, 9443));
+        assert_eq!(s.gateway.path, "/tunnel");
+        assert_eq!(s.key, Key(KEY.into()));
+        assert_eq!(s.key_file, Some(key));
+        assert_eq!(s.backend, Backend::Socket("/var/run/postgresql".into()));
+        assert_eq!(s.databases, Grant::All);
+        assert_eq!(s.monitor_url, "postgres://monitor:s3cret@127.0.0.1/postgres");
+        assert_eq!((s.log_format, s.log_level), (Format::Json, Level::Warn));
+
+        let printed = s.to_toml();
+        assert!(
+            printed.contains("monitor_url = \"postgres://monitor:***@127.0.0.1/postgres\""),
+            "{printed}"
+        );
+        assert!(!printed.contains(KEY));
+        let reread = file("printed.toml", &printed.replace("monitor:***@", "monitor:s3cret@"));
+        let again = load(&Args {
+            config: Some(reread),
+            log_level: Some(Level::Warn),
+            ..Args::default()
+        })
+        .unwrap();
+        assert_eq!(again, s);
+    }
+
+    #[test]
+    fn reports_every_error() {
+        let errors = load(&Args::default()).unwrap_err();
+        for expected in [
+            "no gateway",
+            "no registration key",
+            "no backend",
+            "no databases",
+            "no monitor URL",
+        ] {
+            assert!(errors.iter().any(|e| e.starts_with(expected)), "{expected}: {errors:?}");
+        }
+
+        let errors = load(&Args {
+            gateway: Some("https://gw".into()),
+            key: Some("not-a-key".into()),
+            backend_socket: Some("/tmp".into()),
+            databases: Some(vec!["*".into(), "shop".into()]),
+            monitor_url: Some("postgres://u:s3cret@db:x/".into()),
+            ..flags()
+        })
+        .unwrap_err();
+        assert!(errors[0].contains("use wss://"), "{errors:?}");
+        assert_eq!(
+            errors[1],
+            "PGAGENT_KEY does not hold a registration key, which starts with pgak_"
+        );
+        assert_eq!(errors[2], "give the backend a socket or an address, not both");
+        assert_eq!(errors[3], "backend.databases: * stands alone, without other databases");
+        assert!(
+            errors[4].starts_with("monitor URL postgres://u:***@db:x/"),
+            "{errors:?}"
+        );
+        assert_eq!(errors.len(), 5);
+
+        let errors = load(&Args {
+            gateway: Some("ws://gw:9443".into()),
+            ca_file: Some("/nowhere.pem".into()),
+            databases: Some(vec![]),
+            ..flags()
+        })
+        .unwrap_err();
+        assert_eq!(
+            errors,
+            [
+                "ca_file is for a wss:// gateway; this one is ws://",
+                "backend.databases: name a database, or * for every one"
+            ]
+        );
+        let errors = load(&Args {
+            ca_file: Some("/nowhere.pem".into()),
+            key_file: Some("/nowhere.key".into()),
+            ..flags()
+        })
+        .unwrap_err();
+        assert_eq!(errors[0], "key: give it or its _file, not both");
+        assert!(errors[1].contains("/nowhere.pem"), "{errors:?}");
+    }
+
+    #[test]
+    fn checks_the_file() {
+        let path = file("newer.toml", "version = 2\n[backend]\nport = 1\n");
+        assert!(
+            load(&Args {
+                config: Some(path),
+                ..flags()
+            })
+            .unwrap_err()[0]
+                .contains("unknown field `port`")
+        );
+        let path = file("versionless.toml", "gateway = \"wss://gw\"\n");
+        assert_eq!(
+            load(&Args {
+                config: Some(path.clone()),
+                ..flags()
+            })
+            .unwrap_err(),
+            [format!("{}: version = 1 is missing", path.display())]
+        );
+        let path = file("newer.toml", "version = 2\n");
+        assert!(
+            load(&Args {
+                config: Some(path),
+                ..flags()
+            })
+            .unwrap_err()[0]
+                .contains("newer than this agent reads")
+        );
+        let path = file(
+            "bad-log.toml",
+            "version = 1\n[log]\nformat = \"xml\"\nlevel = \"loud\"\n",
+        );
+        let errors = load(&Args {
+            config: Some(path),
+            ..flags()
+        })
+        .unwrap_err();
+        assert!(
+            errors[0].starts_with("log.format in") && errors[1].starts_with("log.level in"),
+            "{errors:?}"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = file(
+                "open.toml",
+                "version = 1\n[backend]\nmonitor_url = \"postgres://u:s3cret@db/postgres\"\n",
+            );
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let errors = load(&Args {
+                config: Some(path),
+                monitor_url: None,
+                ..flags()
+            })
+            .unwrap_err();
+            assert!(errors[0].contains("other users can read it"), "{errors:?}");
+        }
+    }
+
+    #[test]
+    fn says_what_needs_a_restart() {
+        let old = load(&flags()).unwrap();
+        let mut new = old.clone();
+        new.key = Key(format!("{KEY}B"));
+        new.log_level = Level::Debug;
+        assert!(new.needs_restart(&old).is_empty());
+        new.gateway.port = 1;
+        new.databases = Grant::All;
+        assert_eq!(new.needs_restart(&old), ["gateway", "backend.databases"]);
+    }
+}
