@@ -262,9 +262,79 @@ pub fn login_outcome(kind: u8) -> Option<Login> {
     }
 }
 
+/// What the server's first answer to a `StartupMessage` says about the password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstAuthentication {
+    /// `AuthenticationOk` came before any request for a password or other credential: the
+    /// server trusts the connection.
+    Passwordless,
+    /// The server asked for a credential first, or refused the login with an `ErrorResponse`.
+    Asked,
+}
+
+/// Reads `buf`, the server's bytes after a `StartupMessage`, up to its first authentication
+/// message or `ErrorResponse`. `None` while that message has not arrived far enough to tell. A
+/// `NegotiateProtocolVersion` may come first; it is passed over.
+///
+/// # Errors
+///
+/// When a message's length is shorter than the protocol allows.
+pub fn first_authentication(buf: &[u8]) -> Result<Option<FirstAuthentication>, ProtocolError> {
+    let mut pos = 0;
+    loop {
+        let Some(head) = buf.get(pos..pos + 5) else {
+            return Ok(None);
+        };
+        let len = u32::from_be_bytes(head[1..5].try_into().expect("four bytes")) as usize;
+        match head[0] {
+            b'R' => {
+                if len < 8 {
+                    return Err(ProtocolError("an authentication message too short for its code"));
+                }
+                let Some(code) = buf.get(pos + 5..pos + 9) else {
+                    return Ok(None);
+                };
+                let passwordless = code == [0, 0, 0, 0];
+                return Ok(Some(if passwordless {
+                    FirstAuthentication::Passwordless
+                } else {
+                    FirstAuthentication::Asked
+                }));
+            }
+            b'E' => return Ok(Some(FirstAuthentication::Asked)),
+            _ if len < 4 => return Err(ProtocolError("a message length below 4")),
+            _ => pos += 1 + len,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tells_a_server_that_asks_for_a_password_from_one_that_does_not() {
+        let ok = message(b'R', &0u32.to_be_bytes());
+        let sasl = message(b'R', b"\0\0\0\x0aSCRAM-SHA-256\0\0");
+        let error = message(b'E', b"SFATAL\0\0");
+        let negotiate = message(b'v', &[0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(first_authentication(&ok), Ok(Some(FirstAuthentication::Passwordless)));
+        assert_eq!(first_authentication(&sasl), Ok(Some(FirstAuthentication::Asked)));
+        assert_eq!(first_authentication(&error[..1]), Ok(None));
+        assert_eq!(first_authentication(&error[..5]), Ok(Some(FirstAuthentication::Asked)));
+        // The code decides, so it has to have arrived.
+        assert_eq!(first_authentication(&ok[..8]), Ok(None));
+        assert_eq!(first_authentication(&[]), Ok(None));
+        let after = [negotiate.clone(), ok.clone()].concat();
+        assert_eq!(
+            first_authentication(&after),
+            Ok(Some(FirstAuthentication::Passwordless))
+        );
+        assert_eq!(first_authentication(&after[..negotiate.len() + 3]), Ok(None));
+        assert_eq!(first_authentication(&negotiate), Ok(None));
+        assert!(first_authentication(&[b'R', 0, 0, 0, 4]).is_err());
+        assert!(first_authentication(&[b'v', 0, 0, 0, 3]).is_err());
+    }
 
     fn startup(params: &[(&str, &str)], version: u32) -> Vec<u8> {
         let mut body = version.to_be_bytes().to_vec();

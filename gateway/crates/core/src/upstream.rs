@@ -87,13 +87,15 @@ impl Upstreams {
     }
 }
 
-/// A set of databases: the ones one upstream takes.
+/// A set of databases: the ones one upstream takes, or one agent serves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scope {
     /// This database only.
     Only(String),
     /// Every database but these.
     AllBut(Vec<String>),
+    /// These databases.
+    Among(Vec<String>),
 }
 
 impl Scope {
@@ -107,6 +109,7 @@ impl Scope {
         match self {
             Scope::Only(db) => db == database,
             Scope::AllBut(named) => !named.iter().any(|n| n == database),
+            Scope::Among(named) => named.iter().any(|n| n == database),
         }
     }
 }
@@ -186,6 +189,8 @@ mod tests {
         let rest = up.scope(None);
         assert!(rest.contains("shop") && !rest.contains("accounting"));
         assert!(Scope::all().contains("anything"));
+        let among = Scope::Among(vec!["shop".into(), "hr".into()]);
+        assert!(among.contains("hr") && !among.contains("accounting"));
     }
 
     #[test]

@@ -84,11 +84,6 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
         Some(a) => config::read_keys(&a.registration_keys_file).map_err(|errors| errors.join("; "))?,
         None => Keys::default(),
     });
-    let agents_live = match &settings.agents {
-        Some(a) => Some(listen_for_agents(a, &agents).await?),
-        None => None,
-    };
-
     let config = Config {
         agents: agents.clone(),
         upstreams: upstreams.clone(),
@@ -100,7 +95,17 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
             idle_timeout: settings.session_idle,
             max_lifetime: settings.session_lifetime,
         },
+        allow_passwordless: settings.allow_passwordless,
     };
+    if settings.allow_passwordless {
+        event!(
+            Warn,
+            "passwordless_allowed",
+            {},
+            "logins a server lets in without a password are allowed (allow_passwordless): anyone who \
+             reaches this proxy can log in as any role such a server trusts"
+        );
+    }
     let (sessions, state) = match &settings.state_url {
         None => {
             event!(
@@ -143,6 +148,11 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
         _ => None,
     };
     let (interval, watched) = watch::channel(settings.monitor_interval);
+    // The agents answer for the roles of their databases what the monitors read for an upstream's.
+    let agents_live = match &settings.agents {
+        Some(a) => Some(listen_for_agents(a, &agents, &sessions, watched.clone()).await?),
+        None => None,
+    };
     for u in &settings.upstreams {
         if let Some(url) = &u.monitor_url {
             let scope = upstreams.scope(u.database.as_deref());
@@ -322,6 +332,8 @@ struct Running {
 async fn listen_for_agents(
     settings: &config::AgentsSettings,
     agents: &Arc<Agents>,
+    sessions: &Arc<Sessions>,
+    role_checks: watch::Receiver<std::time::Duration>,
 ) -> Result<Live, postgrejs_gateway_core::Error> {
     let tls = match &settings.tls {
         Some(files) => Some(tls::server_config(&files.cert, &files.key)?),
@@ -344,8 +356,18 @@ async fn listen_for_agents(
     let live = Live::with(Origins::any(), tls);
     let serving = live.clone();
     let agents = agents.clone();
+    let sessions = sessions.clone();
     tokio::spawn(async move {
-        if let Err(e) = serve_agents(listener, serving, agents, TunnelSettings::default()).await {
+        if let Err(e) = serve_agents(
+            listener,
+            serving,
+            agents,
+            sessions,
+            role_checks,
+            TunnelSettings::default(),
+        )
+        .await
+        {
             event!(Error, "agents_listener_failed", { error: e.to_string() }, "agents' listener: {e}");
         }
     });

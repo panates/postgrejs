@@ -93,8 +93,13 @@ pub fn spawn(
     Ok(())
 }
 
-/// Which of `roles` could not log in now: gone, `NOLOGIN`, or past `VALID UNTIL`.
-async fn locked_out(client: &Client, roles: &[String]) -> Result<Vec<String>, Error> {
+/// Which of `roles` could not log in now: gone, `NOLOGIN`, or past `VALID UNTIL`. An agent runs
+/// the same query for the roles a proxy asks about.
+///
+/// # Errors
+///
+/// When the query fails.
+pub async fn locked_out(client: &Client, roles: &[String]) -> Result<Vec<String>, Error> {
     let rows = client
         .query(
             "select r.name from unnest($1::text[]) as r(name)

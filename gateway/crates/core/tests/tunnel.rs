@@ -8,22 +8,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{
-    WAIT, accept, cancel_request, config, connect, connect_with_protocols, fake_upstream, handshake_with,
-    read_messages, send, server_message, start_relay, startup_message, status_line, stays_unconnected,
+    WAIT, accept, cancel_request, close_code, config, connect, connect_with_protocols, fake_upstream, handshake_with,
+    read_messages, send, server_message, startup_message, status_line, stays_unconnected,
 };
 use fastwebsockets::{Frame, OpCode};
 use futures_util::StreamExt;
 use postgrejs_gateway_core::agents::Agents;
+use postgrejs_gateway_core::session::Sessions;
 use postgrejs_gateway_core::tunnel::{
     TunnelSettings, byte_stream, receive, send as send_message, serve_agents, yamux_config,
 };
-use postgrejs_gateway_core::{Config, Live, Origins, Upstreams};
+use postgrejs_gateway_core::{CLOSE_SESSION_ENDED, Config, Live, Origins, Upstreams, serve_with};
 use postgrejs_gateway_protocol::TUNNEL_SUBPROTOCOL;
 use postgrejs_gateway_protocol::control::{Database, Decoder, Message, ServerRole};
 use postgrejs_gateway_protocol::keys::{Keys, file_line, generate};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::time::timeout;
 use tokio_yamux::{Session, StreamHandle};
 
@@ -34,6 +35,8 @@ struct Proxy {
     tunnel: SocketAddr,
     agents: Arc<Agents>,
     key: String,
+    /// How often the agents are asked about roles.
+    role_checks: watch::Sender<Duration>,
 }
 
 async fn proxy(upstreams: Upstreams, settings: TunnelSettings) -> Proxy {
@@ -42,23 +45,30 @@ async fn proxy(upstreams: Upstreams, settings: TunnelSettings) -> Proxy {
     let agents = Agents::new(keys);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let tunnel = listener.local_addr().unwrap();
+    let sessions = Sessions::new(Default::default());
+    let (role_checks, watched) = watch::channel(Duration::from_secs(60));
     tokio::spawn(serve_agents(
         listener,
         Live::with(Origins::any(), None),
         agents.clone(),
+        sessions.clone(),
+        watched,
         settings,
     ));
-    let relay = start_relay(Config {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = listener.local_addr().unwrap();
+    let config = Config {
         upstreams,
         agents: agents.clone(),
         ..config(String::new())
-    })
-    .await;
+    };
+    tokio::spawn(serve_with(listener, config, sessions));
     Proxy {
         relay,
         tunnel,
         agents,
         key,
+        role_checks,
     }
 }
 
@@ -416,4 +426,45 @@ async fn tells_its_agents_about_the_other_proxies_and_its_departure() {
     let mut late = FakeAgent::connect(&proxy).await;
     assert!(matches!(late.hello(1, &["shop"]).await, Message::Welcome { .. }));
     assert_eq!(late.hear().await, Some(Message::Goaway));
+}
+
+/// The agent stands in for the monitor: the proxy asks it about the roles of the sessions on its
+/// databases, and ends those it says can no longer log in.
+#[tokio::test]
+async fn ends_the_sessions_of_roles_an_agent_reports_locked() {
+    let proxy = proxy(Upstreams::new(), TunnelSettings::default()).await;
+    let mut agent = FakeAgent::connect(&proxy).await;
+    agent.hello(1, &["shop"]).await;
+
+    let mut client = connect(proxy.relay).await;
+    let startup = startup_message("alice", Some("shop"));
+    send(&mut client, &startup).await;
+    let mut stream = agent.next_stream().await;
+    let mut got = vec![0u8; startup.len()];
+    timeout(WAIT, stream.read_exact(&mut got)).await.unwrap().unwrap();
+    stream.write_all(&common::login_ok()).await.unwrap();
+    stream.flush().await.unwrap();
+    // AuthenticationOk, ParameterStatus, BackendKeyData, the token, ReadyForQuery.
+    read_messages(&mut client, 5).await;
+
+    proxy.role_checks.send_replace(Duration::from_millis(50));
+    let asked = loop {
+        match agent.hear().await.unwrap() {
+            Message::Ping { id } => agent.say(Message::Pong { id }).await,
+            other => break other,
+        }
+    };
+    assert_eq!(
+        asked,
+        Message::CheckRoles {
+            roles: vec!["alice".into()]
+        }
+    );
+    agent
+        .say(Message::Locked {
+            roles: vec!["alice".into()],
+        })
+        .await;
+    let frame = timeout(WAIT, client.read_frame()).await.unwrap().unwrap();
+    assert_eq!(close_code(&frame), CLOSE_SESSION_ENDED);
 }

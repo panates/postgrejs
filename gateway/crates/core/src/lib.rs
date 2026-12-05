@@ -62,7 +62,10 @@ use tokio::time::Instant;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig;
 use upstream::{BackendKeys, Registered};
-use wire::{BackendKey, FirstMessage, Login, Splitter, Startup, first_message_len, login_outcome, parse_first_message};
+use wire::{
+    BackendKey, FirstAuthentication, FirstMessage, Login, Splitter, Startup, first_authentication, first_message_len,
+    login_outcome, parse_first_message,
+};
 
 /// Any error a connection ends with. Connections log it; nothing above them handles it.
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -81,6 +84,10 @@ pub struct Config {
     pub tls: Option<Arc<ServerConfig>>,
     /// How long tokens and sessions live.
     pub sessions: session::Settings,
+    /// Lets a login go on when the server lets it in without asking for a password. Off, such a
+    /// login gets `28000`: through an agent on the database host, or to a server that trusts the
+    /// proxy's address, it would admit anyone from the internet as any role.
+    pub allow_passwordless: bool,
 }
 
 /// The subprotocol a client asks for to speak to this relay, and the one the relay chooses.
@@ -325,6 +332,7 @@ async fn handle(
                     upstreams: &shared.config.upstreams,
                     agents: &shared.config.agents,
                     keys: &shared.keys,
+                    allow_passwordless: shared.config.allow_passwordless,
                 };
                 relay(ws, route, id, shared.sessions.clone(), token).await
             }
@@ -372,6 +380,9 @@ pub struct Route<'a> {
     pub upstreams: &'a Upstreams,
     pub agents: &'a Arc<Agents>,
     pub keys: &'a Arc<BackendKeys>,
+    /// Whether a login the server lets in without a password may go on (see
+    /// [`Config::allow_passwordless`]).
+    pub allow_passwordless: bool,
 }
 
 impl Route<'_> {
@@ -533,6 +544,7 @@ where
         keys: route.keys.clone(),
         upstream,
         registered: None,
+        allow_passwordless: route.allow_passwordless,
     }
     .run(tcp_read)
     .await;
@@ -731,6 +743,8 @@ struct Outbound<W> {
     upstream: Target,
     /// This connection's backend in `keys`, once the server has sent `BackendKeyData`.
     registered: Option<Registered>,
+    /// Whether a login the server lets in without a password may go on.
+    allow_passwordless: bool,
 }
 
 /// How a chunk of PostgreSQL's bytes left the connection.
@@ -750,38 +764,52 @@ impl<W: AsyncWrite + Unpin> Outbound<W> {
         let mut buf = vec![0u8; READ_BUFFER];
         // A cancel request gets no answer, so there is nothing to split.
         let mut splitter = self.pending.is_some().then(|| Splitter::capturing(b'K'));
+        // The server's first answer is held back until it says whether it wants a password.
+        let mut held = None;
+        if self.pending.is_some() && !self.allow_passwordless {
+            let (bytes, first) = read_first_authentication(&mut tcp).await?;
+            if first == Some(FirstAuthentication::Passwordless) {
+                return self.refuse_passwordless().await;
+            }
+            held = Some(bytes).filter(|b| !b.is_empty());
+        }
         let mut ended = None;
         loop {
-            let session_ended = async {
-                match ended.as_mut() {
-                    Some(rx) => {
-                        let _ = tokio::sync::watch::Receiver::changed(rx).await;
-                    }
-                    None => std::future::pending().await,
-                }
-            };
-            let renew = async {
-                match self.renew_at {
-                    Some(at) => tokio::time::sleep_until(at).await,
-                    None => std::future::pending().await,
-                }
-            };
-            let n = tokio::select! {
-                read = tcp.read(&mut buf) => read?,
-                () = session_ended => return self.end_of_session().await,
-                () = renew => {
-                    self.renew_at = None;
-                    self.renew_due = true;
-                    // Between two of the server's messages already: no need to wait for the next.
-                    if splitter.as_ref().is_some_and(Splitter::at_boundary) {
-                        let shared = self.writer.clone();
-                        let mut writer = shared.lock().await;
-                        if let Next::SessionEnded = self.at_boundary(&mut writer, None).await? {
-                            drop(writer);
-                            return self.end_of_session().await;
+            let n = if let Some(bytes) = held.take() {
+                buf[..bytes.len()].copy_from_slice(&bytes);
+                bytes.len()
+            } else {
+                let session_ended = async {
+                    match ended.as_mut() {
+                        Some(rx) => {
+                            let _ = tokio::sync::watch::Receiver::changed(rx).await;
                         }
+                        None => std::future::pending().await,
                     }
-                    continue;
+                };
+                let renew = async {
+                    match self.renew_at {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                };
+                tokio::select! {
+                    read = tcp.read(&mut buf) => read?,
+                    () = session_ended => return self.end_of_session().await,
+                    () = renew => {
+                        self.renew_at = None;
+                        self.renew_due = true;
+                        // Between two of the server's messages already: no need to wait for the next.
+                        if splitter.as_ref().is_some_and(Splitter::at_boundary) {
+                            let shared = self.writer.clone();
+                            let mut writer = shared.lock().await;
+                            if let Next::SessionEnded = self.at_boundary(&mut writer, None).await? {
+                                drop(writer);
+                                return self.end_of_session().await;
+                            }
+                        }
+                        continue;
+                    }
                 }
             };
             let shared = self.writer.clone();
@@ -905,6 +933,29 @@ impl<W: AsyncWrite + Unpin> Outbound<W> {
         Ok(())
     }
 
+    /// Ends a login the server let in without asking for a password, as a failed one: the client
+    /// gets `28000`, and the log says why.
+    async fn refuse_passwordless(self) -> Result<(), Error> {
+        let id = self.id;
+        let (user, database) = match &self.pending {
+            Some(Pending { startup, .. }) => (startup.user.clone(), startup.database.clone()),
+            None => unreachable!("only a login is checked"),
+        };
+        let upstream = self.upstream.to_string();
+        event!(
+            Warn, "passwordless_refused", { connection: id, role: user, database: database, upstream: upstream },
+            "connection {id} refused: {upstream} let {user} log in to {database} without a password \
+             (allow_passwordless is off)"
+        );
+        let message = format!("login refused for role \"{user}\"");
+        let mut writer = self.writer.lock().await;
+        writer
+            .send(Frame::binary(Payload::Owned(error_response("28000", &message))))
+            .await?;
+        writer.send(Frame::close(1000, b"")).await?;
+        Ok(())
+    }
+
     async fn end_of_session(self) -> Result<(), Error> {
         let id = self.id;
         event!(
@@ -914,6 +965,27 @@ impl<W: AsyncWrite + Unpin> Outbound<W> {
         let close = Frame::close(CLOSE_SESSION_ENDED, b"session ended");
         self.writer.lock().await.send(close).await?;
         Ok(())
+    }
+}
+
+/// Reads the server's bytes until its first authentication message, or its first error, has
+/// arrived far enough to tell whether it wants a password. Returns the bytes, to be relayed as if
+/// just read, and what they say: `None` when the server hung up first.
+async fn read_first_authentication(tcp: &mut ConnRead) -> Result<(Vec<u8>, Option<FirstAuthentication>), Error> {
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; 1024];
+    loop {
+        if let Some(first) = first_authentication(&bytes)? {
+            return Ok((bytes, Some(first)));
+        }
+        if bytes.len() + buf.len() > READ_BUFFER {
+            return Err("the server's answer to the login is too long to be its first messages".into());
+        }
+        let n = tcp.read(&mut buf).await?;
+        if n == 0 {
+            return Ok((bytes, None));
+        }
+        bytes.extend_from_slice(&buf[..n]);
     }
 }
 

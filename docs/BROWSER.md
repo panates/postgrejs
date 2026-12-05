@@ -109,6 +109,9 @@ postgrejs-gateway --listen 0.0.0.0:8443 --upstream 10.0.0.5:5432 \
   facts as fields (`event`, `connection`, `role`, `database`, `session`) and the sentence in
   `msg`. `--log-level` (`error`, `warn`, `info` or `debug`, default `info`) sets the least severe
   event written.
+- `--allow-passwordless` lets a login go on when the server lets it in without asking for a
+  password. By default the proxy refuses such a login: the client gets the error a failed login
+  gets (`28000`), and the log says why. See "Security" below.
 - `--token-lifetime`, `--token-renewal`, `--session-idle` and `--session-lifetime` set how long
   sessions and their tokens live (below). They take a number with `s`, `m` or `h`, and default to
   `10m`, `6m`, `30m` and `12h`.
@@ -285,6 +288,13 @@ and the pool emits `reconnect` too. The hook works the same with an ordinary TCP
 **A relay reachable from the internet makes the database reachable from the internet.** Anyone who
 can open the WebSocket can try to log in. PostgreSQL's own authentication still applies to every
 connection, but the server is now exposed to whoever finds the address.
+
+**A server that trusts the proxy would let anyone in.** If `pg_hba.conf` says `trust` for the
+address the proxy connects from, every login through the proxy gets in as any role it names,
+without a password. The proxy watches for this: when the server says `AuthenticationOk` before it
+has asked for anything, the login is refused. A test setup whose server trusts everyone, on a
+network nobody else reaches, can pass `--allow-passwordless`; the proxy then warns once at
+startup.
 
 **Credentials in a browser belong to whoever runs the browser.** A password compiled into a page
 is visible to every visitor. This fits when each user signs in with their own PostgreSQL role and

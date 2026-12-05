@@ -1,11 +1,18 @@
-//! What the agent registers: the databases of the local server it is told to relay to, the
-//! server's version, and whether it is a primary, read through the monitor URL.
+//! What the agent reads from the local server: the databases it is told to relay to, the
+//! server's version and whether it is a primary, which roles can no longer log in, all through
+//! the monitor URL; and whether the server lets a login in without a password, the way a relayed
+//! login reaches it.
 
 use std::time::Duration;
 
+use postgrejs_gateway_core::monitor::locked_out;
+use postgrejs_gateway_core::wire::{FirstAuthentication, first_authentication};
 use postgrejs_gateway_protocol::control::{Database, ServerRole};
 use postgrejs_gateway_protocol::keys::Grant;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_postgres::NoTls;
+
+use crate::config::Backend;
 
 /// How long the connection and its three queries may take.
 pub const DISCOVER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -72,4 +79,82 @@ async fn read(url: &str, wanted: &Grant) -> Result<Found, String> {
             missing: only.iter().filter(|n| !names.contains(n)).cloned().collect(),
         },
     })
+}
+
+/// Which of `roles` can no longer log in to the server at `url`: gone, `NOLOGIN`, or past
+/// `VALID UNTIL`. A proxy asks this in place of reading `pg_roles` itself.
+///
+/// # Errors
+///
+/// When the server cannot be reached or the query fails, with the reason.
+pub async fn locked_roles(url: &str, roles: &[String]) -> Result<Vec<String>, String> {
+    let read = async {
+        let (client, connection) = tokio_postgres::connect(url, NoTls)
+            .await
+            .map_err(|e| format!("cannot connect through the monitor URL: {e}"))?;
+        let connection = tokio::spawn(connection);
+        let result = locked_out(&client, roles).await;
+        drop(client);
+        let _ = connection.await;
+        result.map_err(|e| format!("reading pg_roles: {e}"))
+    };
+    tokio::time::timeout(DISCOVER_TIMEOUT, read)
+        .await
+        .map_err(|_| "the monitor URL's server did not answer in time".to_string())?
+}
+
+/// Whether the server at `backend` lets the monitor URL's role into its database without asking
+/// for a password. The agent connects the way a relayed login arrives, which is not always the
+/// way the monitor URL does: over the Unix socket, `pg_hba.conf` often says `trust` or `peer`.
+///
+/// # Errors
+///
+/// When `url` is not a connection string, the server cannot be reached, or it does not answer in
+/// time.
+pub async fn lets_in_without_a_password(backend: &Backend, url: &str) -> Result<bool, String> {
+    let config: tokio_postgres::Config = url.parse().map_err(|e| format!("the monitor URL: {e}"))?;
+    let user = config.get_user().unwrap_or("postgres").to_string();
+    let database = config.get_dbname().unwrap_or(&user).to_string();
+    let ask = async {
+        let mut server = backend.connect().await.map_err(|e| e.to_string())?;
+        server
+            .write_all(&startup_message(&user, &database))
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut bytes = Vec::new();
+        let mut buf = [0u8; 1024];
+        let first = loop {
+            if let Some(first) = first_authentication(&bytes).map_err(|e| e.to_string())? {
+                break first;
+            }
+            let n = server.read(&mut buf).await.map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("the server closed the connection before it answered the login".to_string());
+            }
+            bytes.extend_from_slice(&buf[..n]);
+        };
+        if first == FirstAuthentication::Passwordless {
+            // A Terminate, so the server does not log the session as lost.
+            let _ = server.write_all(b"X\0\0\0\x04").await;
+        }
+        Ok(first == FirstAuthentication::Passwordless)
+    };
+    tokio::time::timeout(DISCOVER_TIMEOUT, ask)
+        .await
+        .map_err(|_| "the server did not answer the login in time".to_string())?
+}
+
+/// A `StartupMessage` of protocol 3.0 for `user` and `database`.
+fn startup_message(user: &str, database: &str) -> Vec<u8> {
+    let mut body = 196_608u32.to_be_bytes().to_vec();
+    for (name, value) in [("user", user), ("database", database)] {
+        body.extend_from_slice(name.as_bytes());
+        body.push(0);
+        body.extend_from_slice(value.as_bytes());
+        body.push(0);
+    }
+    body.push(0);
+    let mut message = ((body.len() + 4) as u32).to_be_bytes().to_vec();
+    message.extend(body);
+    message
 }

@@ -32,6 +32,7 @@ fn quick() -> Options {
         timeout: Duration::from_millis(300),
         backoff_min: Duration::from_millis(50),
         backoff_max: Duration::from_millis(200),
+        recheck: Duration::from_secs(60),
     }
 }
 

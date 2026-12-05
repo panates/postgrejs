@@ -15,6 +15,8 @@ use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio_yamux::{Control, StreamHandle};
 
+use crate::upstream::Scope;
+
 /// The agents with a tunnel to this proxy, and the registration keys they are checked against.
 #[derive(Debug)]
 pub struct Agents {
@@ -256,6 +258,11 @@ impl AgentLink {
     /// Ends the tunnel, and with it every connection through it.
     pub fn close(&self) {
         self.closed.send_replace(true);
+    }
+
+    /// The databases the agent registered last, as a set of sessions to check the roles of.
+    pub fn scope(&self) -> Scope {
+        Scope::Among(self.databases().into_iter().map(|d| d.name).collect())
     }
 
     pub(crate) fn key_hash(&self) -> [u8; 32] {

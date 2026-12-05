@@ -1,17 +1,17 @@
 //! The agent at work: it keeps a tunnel open to every proxy, opens a connection to the local
 //! server for each stream a proxy sends, and dials again, with a growing wait, whenever a tunnel
-//! ends.
+//! ends. On each tunnel it reads the server's databases again every [`Options::recheck`] and sends
+//! an `update` when they changed, which is how a failover reaches the proxies, and answers a
+//! proxy's `check_roles` from `pg_roles`.
 
 use std::collections::HashMap;
-#[cfg(not(unix))]
-use std::io;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use postgrejs_gateway_core::error_response;
 use postgrejs_gateway_core::event;
 use postgrejs_gateway_core::tunnel::send;
-use postgrejs_gateway_protocol::control::Message;
+use postgrejs_gateway_protocol::control::{Database, Message, ServerRole};
 use postgrejs_gateway_protocol::keys::Grant;
 use postgrejs_gateway_protocol::version::{NEWEST, OLDEST};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -24,7 +24,7 @@ use tokio_yamux::StreamHandle;
 
 use crate::config::{Backend, Gateway, Settings};
 use crate::dial::{DialError, Tunnel, client_config, dial};
-use crate::discover::discover;
+use crate::discover::{Found, discover, lets_in_without_a_password, locked_roles};
 
 /// The agent's timings.
 #[derive(Debug, Clone, Copy)]
@@ -37,17 +37,20 @@ pub struct Options {
     pub backoff_min: Duration,
     /// The longest wait before dialling again.
     pub backoff_max: Duration,
+    /// How often the agent reads the server's databases again.
+    pub recheck: Duration,
 }
 
 impl Default for Options {
-    /// The design's: a ping every 15 seconds, 45 seconds of silence, and waits from one second
-    /// to one minute.
+    /// The design's: a ping every 15 seconds, 45 seconds of silence, waits from one second to
+    /// one minute, and the databases read again every minute.
     fn default() -> Self {
         Self {
             heartbeat: Duration::from_secs(15),
             timeout: Duration::from_secs(45),
             backoff_min: Duration::from_secs(1),
             backoff_max: Duration::from_secs(60),
+            recheck: Duration::from_secs(60),
         }
     }
 }
@@ -107,6 +110,14 @@ enum Role {
     Direct(String),
 }
 
+/// What a task a tunnel started on the side has found.
+enum Done {
+    /// The server's databases, read again.
+    Found(Result<Found, String>),
+    /// The roles, among those a proxy asked about, that can no longer log in.
+    Locked(Result<Vec<String>, String>),
+}
+
 /// What a dialler tells the agent about its tunnel.
 #[derive(Debug)]
 enum News {
@@ -128,6 +139,7 @@ enum News {
 /// the agent dials each of those directly, all but the one the first tunnel already reached, and
 /// stops dialling one once it is off the list.
 pub async fn run(agent: Arc<Agent>) {
+    tokio::spawn(warn_if_passwordless(agent.clone()));
     let (news, mut heard) = mpsc::unbounded_channel();
     let seed = tokio::spawn(keep_dialling(
         agent.clone(),
@@ -223,6 +235,7 @@ async fn once(
         );
     }
     let names: Vec<String> = found.databases.iter().map(|d| d.name.clone()).collect();
+    let registered = found.databases.clone();
     let hello = Message::Hello {
         v: NEWEST,
         min_v: (OLDEST != NEWEST).then_some(OLDEST),
@@ -245,15 +258,26 @@ async fn once(
         address: tunnel.address.clone(),
         proxies: tunnel.proxies.clone(),
     });
-    Ok(keep(agent, gateway, tunnel, news).await)
+    Ok(keep(agent, gateway, tunnel, registered, news).await)
 }
 
 /// Answers the proxy's control messages, pings it, and relays every stream it opens, until the
 /// tunnel ends. Returns why it ended.
-async fn keep(agent: &Agent, gateway: &Gateway, mut tunnel: Tunnel, news: &mpsc::UnboundedSender<News>) -> String {
+async fn keep(
+    agent: &Agent,
+    gateway: &Gateway,
+    mut tunnel: Tunnel,
+    mut registered: Vec<Database>,
+    news: &mpsc::UnboundedSender<News>,
+) -> String {
     let options = agent.options;
     let mut heartbeat = tokio::time::interval(options.heartbeat);
     heartbeat.tick().await;
+    let mut recheck = tokio::time::interval(options.recheck);
+    recheck.tick().await;
+    // One reading at a time: a server slow to answer does not pile them up.
+    let mut rechecking = false;
+    let (finished, mut done) = mpsc::unbounded_channel();
     let mut heard = Instant::now();
     let mut ping = 0u64;
     let mut leaving = false;
@@ -284,7 +308,13 @@ async fn keep(agent: &Agent, gateway: &Gateway, mut tunnel: Tunnel, news: &mpsc:
                         "the proxy at {} is shutting down", gateway.url
                     );
                 }
-                // The role checks come with step 5.
+                Message::CheckRoles { roles } => {
+                    let url = agent.monitor_url.clone();
+                    let finished = finished.clone();
+                    tokio::spawn(async move {
+                        let _ = finished.send(Done::Locked(locked_roles(&url, &roles).await));
+                    });
+                }
                 _ => {}
             }
         }
@@ -319,7 +349,82 @@ async fn keep(agent: &Agent, gateway: &Gateway, mut tunnel: Tunnel, news: &mpsc:
                     return ended(&e.to_string());
                 }
             }
+            _ = recheck.tick(), if !rechecking => {
+                rechecking = true;
+                let (url, wanted) = (agent.monitor_url.clone(), agent.databases.clone());
+                let finished = finished.clone();
+                tokio::spawn(async move {
+                    let _ = finished.send(Done::Found(discover(&url, &wanted).await));
+                });
+            }
+            Some(result) = done.recv() => {
+                let answer = match result {
+                    Done::Found(found) => {
+                        rechecking = false;
+                        changed(gateway, &mut registered, found).map(|databases| Message::Update { databases })
+                    }
+                    Done::Locked(Ok(roles)) if !roles.is_empty() => Some(Message::Locked { roles }),
+                    Done::Locked(Ok(_)) => None,
+                    Done::Locked(Err(e)) => {
+                        event!(Error, "role_check_failed", { error: e.clone() }, "cannot check the roles a proxy asked about: {e}");
+                        None
+                    }
+                };
+                if let Some(answer) = answer
+                    && let Err(e) = send(&mut tunnel.control, &answer).await
+                {
+                    return ended(&e.to_string());
+                }
+            }
         }
+    }
+}
+
+/// The databases to send in an `update`, when `found` differs from what the agent `registered`
+/// with the proxy at `gateway`. A reading that failed changes nothing.
+fn changed(gateway: &Gateway, registered: &mut Vec<Database>, found: Result<Found, String>) -> Option<Vec<Database>> {
+    let found = match found {
+        Ok(found) => found,
+        Err(e) => {
+            event!(Warn, "discover_failed", { error: e.clone() }, "cannot read the server's databases again: {e}");
+            return None;
+        }
+    };
+    if found.databases == *registered {
+        return None;
+    }
+    let list: Vec<String> = found
+        .databases
+        .iter()
+        .map(|d| match d.role {
+            ServerRole::Primary => d.name.clone(),
+            ServerRole::Replica => format!("{} (replica)", d.name),
+        })
+        .collect();
+    event!(
+        Info, "databases_changed", { gateway: gateway.url.clone(), databases: list.clone() },
+        "the server's databases changed; telling {}: {}", gateway.url,
+        if list.is_empty() { "no database".to_string() } else { list.join(", ") }
+    );
+    registered.clone_from(&found.databases);
+    Some(found.databases)
+}
+
+/// Warns when the server lets a login in without a password, which the proxies refuse unless they
+/// allow it.
+async fn warn_if_passwordless(agent: Arc<Agent>) {
+    let backend = agent.backend.to_string();
+    match lets_in_without_a_password(&agent.backend, &agent.monitor_url).await {
+        Ok(true) => event!(
+            Warn, "passwordless_server", { backend: backend },
+            "the server at {backend} lets the monitor URL's role in without a password; the proxies \
+             refuse logins it lets in so unless they set allow_passwordless = true"
+        ),
+        Ok(false) => {}
+        Err(e) => event!(
+            Warn, "passwordless_check_failed", { backend: backend, error: e.clone() },
+            "cannot check whether the server at {backend} asks for a password: {e}"
+        ),
     }
 }
 
@@ -327,35 +432,12 @@ async fn keep(agent: &Agent, gateway: &Gateway, mut tunnel: Tunnel, news: &mpsc:
 /// either side closes. When the server cannot be reached the client gets the `ErrorResponse`
 /// PostgreSQL itself sends when it cannot accept a connection.
 async fn relay(mut stream: StreamHandle, backend: Backend) {
-    let result = match &backend {
-        Backend::Address(address) => match tokio::net::TcpStream::connect(address).await {
-            Ok(server) => {
-                let _ = server.set_nodelay(true);
-                copy(&mut stream, server).await;
-                Ok(())
-            }
-            Err(e) => Err(e),
-        },
-        #[cfg(unix)]
-        Backend::Socket(path) => {
-            let path = if path.is_dir() {
-                path.join(".s.PGSQL.5432")
-            } else {
-                path.clone()
-            };
-            match tokio::net::UnixStream::connect(&path).await {
-                Ok(server) => {
-                    copy(&mut stream, server).await;
-                    Ok(())
-                }
-                Err(e) => Err(e),
-            }
+    let result = match backend.connect().await {
+        Ok(server) => {
+            copy(&mut stream, server).await;
+            Ok(())
         }
-        #[cfg(not(unix))]
-        Backend::Socket(_) => Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "Unix sockets need a Unix system",
-        )),
+        Err(e) => Err(e),
     };
     if let Err(e) = result {
         event!(
@@ -390,6 +472,45 @@ fn jitter(wait: Duration) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn database(role: ServerRole) -> Database {
+        Database {
+            name: "shop".into(),
+            server_version: "18.1".into(),
+            role,
+        }
+    }
+
+    /// A failover turns the primary into a replica: the proxies are told, and route no login to it.
+    #[test]
+    fn sends_a_failover_and_nothing_when_nothing_changed() {
+        let gateway = Gateway {
+            url: "ws://127.0.0.1:9443".into(),
+            tls: false,
+            host: "127.0.0.1".into(),
+            port: 9443,
+            name: "127.0.0.1".into(),
+            path: "/".into(),
+        };
+        let mut registered = vec![database(ServerRole::Primary)];
+        let found = |role| {
+            Ok(Found {
+                databases: vec![database(role)],
+                missing: Vec::new(),
+            })
+        };
+        assert_eq!(changed(&gateway, &mut registered, found(ServerRole::Primary)), None);
+        let update = changed(&gateway, &mut registered, found(ServerRole::Replica));
+        assert_eq!(update, Some(vec![database(ServerRole::Replica)]));
+        assert_eq!(registered, [database(ServerRole::Replica)]);
+        assert_eq!(changed(&gateway, &mut registered, Err("down".into())), None);
+        assert_eq!(registered, [database(ServerRole::Replica)]);
+        let gone = Ok(Found {
+            databases: Vec::new(),
+            missing: vec!["shop".into()],
+        });
+        assert_eq!(changed(&gateway, &mut registered, gone), Some(Vec::new()));
+    }
 
     #[test]
     fn waits_between_half_and_all() {

@@ -11,6 +11,11 @@
 //! The proxy sends a `ping` every [`TunnelSettings::heartbeat`] and ends a tunnel it has heard
 //! nothing on for [`TunnelSettings::timeout`]. A tunnel that ends closes every connection through
 //! it.
+//!
+//! In place of the monitor an `[[upstream]]` has, the proxy asks each agent, every monitor
+//! interval, which roles of its sessions on the agent's databases can no longer log in
+//! (`check_roles`). The agent reads `pg_roles` through its own connection to the server and
+//! answers `locked`, and the proxy ends those roles' sessions on those databases.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -32,11 +37,12 @@ use postgrejs_gateway_protocol::keys::{Grant, hash};
 use postgrejs_gateway_protocol::version;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
 use tokio::net::TcpListener;
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::{Mutex, oneshot, watch};
 use tokio::time::Instant;
 use tokio_yamux::{Session, StreamHandle};
 
 use crate::agents::{AgentLink, Agents, refused};
+use crate::session::Sessions;
 use crate::{CLOSE_UNSUPPORTED_DATA, Error, Live, Writer, event};
 
 /// How a proxy keeps its tunnels alive.
@@ -70,18 +76,30 @@ const REFUSAL_GRACE: Duration = Duration::from_secs(1);
 struct Shared {
     live: Live,
     agents: Arc<Agents>,
+    sessions: Arc<Sessions>,
+    role_checks: watch::Receiver<Duration>,
     settings: TunnelSettings,
 }
 
 /// Accepts agents' tunnels on `listener` until it fails, serving `wss://` when `live` holds a
-/// certificate. Each registered agent joins `agents`, where the relay finds it.
+/// certificate. Each registered agent joins `agents`, where the relay finds it. Every
+/// `role_checks`, each agent is asked which roles of the `sessions` on its databases can no longer
+/// log in, and their sessions are ended; a new value starts the wait over.
 pub async fn serve_agents(
     listener: TcpListener,
     live: Live,
     agents: Arc<Agents>,
+    sessions: Arc<Sessions>,
+    role_checks: watch::Receiver<Duration>,
     settings: TunnelSettings,
 ) -> std::io::Result<()> {
-    let shared = Arc::new(Shared { live, agents, settings });
+    let shared = Arc::new(Shared {
+        live,
+        agents,
+        sessions,
+        role_checks,
+        settings,
+    });
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
@@ -418,6 +436,8 @@ async fn keep(
     {
         return e.to_string();
     }
+    let mut role_checks = shared.role_checks.clone();
+    let mut check_at = Instant::now() + *role_checks.borrow_and_update();
     let mut heartbeat = tokio::time::interval(settings.heartbeat);
     heartbeat.tick().await;
     let mut heard = Instant::now();
@@ -442,9 +462,20 @@ async fn keep(
                     link.set_databases(databases);
                     None
                 }
+                Message::Locked { roles } => {
+                    let scope = link.scope();
+                    for role in roles {
+                        let n = shared.sessions.end_role(&role, &scope).await;
+                        let agent = &link.name;
+                        event!(
+                            Info, "role_locked_out", { role: role, sessions: n, agent: agent },
+                            "agent {agent}: role {role} can no longer log in; ended {n} session(s)"
+                        );
+                    }
+                    None
+                }
                 Message::Hello { .. } => return "a second hello".to_string(),
-                // Locked roles arrive with the role checks (phase 4, step 5); anything else is
-                // for a later version.
+                // Anything else is for a later version.
                 _ => None,
             };
             if let Some(answer) = answer
@@ -488,6 +519,18 @@ async fn keep(
                 {
                     return e.to_string();
                 }
+            }
+            () = tokio::time::sleep_until(check_at) => {
+                check_at = Instant::now() + *role_checks.borrow();
+                let roles = shared.sessions.roles(&link.scope());
+                if !roles.is_empty()
+                    && let Err(e) = send(stream, &Message::CheckRoles { roles }).await
+                {
+                    return e.to_string();
+                }
+            }
+            Ok(()) = role_checks.changed() => {
+                check_at = Instant::now() + *role_checks.borrow_and_update();
             }
             _ = &mut *driver => return "the tunnel ended".to_string(),
         }

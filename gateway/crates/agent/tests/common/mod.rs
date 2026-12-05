@@ -21,10 +21,12 @@ use hyper_util::rt::TokioIo;
 use postgrejs_agent::config::{Backend, Gateway, Key, Settings};
 use postgrejs_gateway_core::agents::Agents;
 use postgrejs_gateway_core::log::{Format, Level};
+use postgrejs_gateway_core::session::Sessions;
 use postgrejs_gateway_core::tunnel::{TunnelSettings, serve_agents};
-use postgrejs_gateway_core::{Config, Live, Origins, Upstreams, serve};
+use postgrejs_gateway_core::{Config, Live, Origins, Upstreams, serve_with};
 use postgrejs_gateway_protocol::keys::{Grant, Keys, file_line, generate};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 use tokio::time::timeout;
 use tokio_rustls::rustls::ServerConfig;
 
@@ -55,12 +57,23 @@ pub struct Proxy {
     pub tunnel: SocketAddr,
     pub agents: Arc<Agents>,
     pub key: String,
+    /// How often the agents are asked which roles can no longer log in.
+    pub role_checks: watch::Sender<Duration>,
 }
 
 impl Proxy {
-    /// A proxy with no upstream, pinging its agents every `heartbeat`.
+    /// A proxy with no upstream, pinging its agents every `heartbeat`. It lets in a login the
+    /// server does not ask a password of, as the test server does not.
     pub async fn start(heartbeat: Duration, tls: Option<Arc<ServerConfig>>) -> Self {
+        Self::start_with(heartbeat, tls, true).await
+    }
+
+    /// [`Self::start`], refusing a login the server lets in without a password unless
+    /// `allow_passwordless`.
+    pub async fn start_with(heartbeat: Duration, tls: Option<Arc<ServerConfig>>, allow_passwordless: bool) -> Self {
         let key = generate();
+        let sessions = Sessions::new(Default::default());
+        let (role_checks, watched) = watch::channel(Duration::from_secs(60));
         let agents = Agents::new(Keys::parse(&file_line(&key, &["*"])).unwrap());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let tunnel = listener.local_addr().unwrap();
@@ -68,6 +81,8 @@ impl Proxy {
             listener,
             Live::with(Origins::any(), tls),
             agents.clone(),
+            sessions.clone(),
+            watched,
             TunnelSettings {
                 heartbeat,
                 timeout: heartbeat * 3,
@@ -76,7 +91,7 @@ impl Proxy {
         ));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let relay = listener.local_addr().unwrap();
-        tokio::spawn(serve(
+        tokio::spawn(serve_with(
             listener,
             Config {
                 upstreams: Upstreams::new(),
@@ -84,13 +99,16 @@ impl Proxy {
                 origins: Origins::any(),
                 tls: None,
                 sessions: Default::default(),
+                allow_passwordless,
             },
+            sessions,
         ));
         Proxy {
             relay,
             tunnel,
             agents,
             key,
+            role_checks,
         }
     }
 

@@ -3,6 +3,7 @@
 mod common;
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use common::{
     WAIT, config, connect_tls, fake_upstream, read_n, self_signed, send, server_message, start_relay, startup_message,
@@ -105,6 +106,8 @@ async fn serves_the_agents_listener_over_tls() {
         listener,
         live.clone(),
         Agents::new(Keys::default()),
+        Sessions::new(Default::default()),
+        tokio::sync::watch::channel(Duration::from_secs(60)).1,
         TunnelSettings::default(),
     ));
 

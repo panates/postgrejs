@@ -40,6 +40,7 @@ fn quick() -> Options {
         timeout: Duration::from_millis(300),
         backoff_min: Duration::from_millis(50),
         backoff_max: Duration::from_millis(200),
+        recheck: Duration::from_secs(60),
     }
 }
 
@@ -154,10 +155,14 @@ async fn relays_a_login_to_its_server() {
     let mut client = proxy.connect().await;
     let startup = startup_message("alice", "postgres");
     send(&mut client, &startup).await;
-    let (mut pg, _) = timeout(WAIT, fake.accept()).await.unwrap().unwrap();
-    let mut received = vec![0u8; startup.len()];
-    pg.read_exact(&mut received).await.unwrap();
-    assert_eq!(received, startup);
+    // The agent's own check of whether the server asks for a password may come first.
+    let mut pg = loop {
+        let (mut pg, _) = timeout(WAIT, fake.accept()).await.unwrap().unwrap();
+        let mut received = vec![0u8; startup.len()];
+        if pg.read_exact(&mut received).await.is_ok() && received == startup {
+            break pg;
+        }
+    };
     let ok = server_message(b'R', &0u32.to_be_bytes());
     pg.write_all(&ok).await.unwrap();
     assert_eq!(receive(&mut client).await, ok);
@@ -202,10 +207,14 @@ async fn relays_through_a_unix_socket() {
     let mut client = proxy.connect().await;
     let startup = startup_message("alice", "postgres");
     send(&mut client, &startup).await;
-    let (mut pg, _) = timeout(WAIT, fake.accept()).await.unwrap().unwrap();
-    let mut received = vec![0u8; startup.len()];
-    pg.read_exact(&mut received).await.unwrap();
-    assert_eq!(received, startup);
+    // The agent's own check of whether the server asks for a password may come first.
+    loop {
+        let (mut pg, _) = timeout(WAIT, fake.accept()).await.unwrap().unwrap();
+        let mut received = vec![0u8; startup.len()];
+        if pg.read_exact(&mut received).await.is_ok() && received == startup {
+            break;
+        }
+    }
 }
 
 /// The proxy pings, the agent answers and pings back, so a quiet tunnel stays up; one the proxy

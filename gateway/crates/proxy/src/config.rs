@@ -133,6 +133,12 @@ pub struct Args {
     /// PEM file with the private key for the agents' listener.
     #[arg(long, value_name = "FILE", env = "PGGATEWAY_AGENTS_TLS_KEY")]
     pub agents_tls_key: Option<PathBuf>,
+
+    /// Lets a login go on when the server lets it in without asking for a password. Without it
+    /// such a login is refused with 28000, through an agent and to an upstream alike: a server
+    /// that trusts the connection would let anyone in as any role.
+    #[arg(long, env = "PGGATEWAY_ALLOW_PASSWORDLESS")]
+    pub allow_passwordless: bool,
 }
 
 /// What the proxy can do besides relaying.
@@ -163,6 +169,9 @@ pub struct Settings {
     pub log_format: Format,
     pub log_level: Level,
     pub agents: Option<AgentsSettings>,
+    /// Whether a login the server lets in without a password may go on, for every upstream and
+    /// agent. It is read from `[agents]`, where the risk is greatest.
+    pub allow_passwordless: bool,
 }
 
 /// The agents' listener.
@@ -240,14 +249,18 @@ impl Settings {
                 format: self.log_format.as_str(),
                 level: self.log_level.as_str(),
             },
-            agents: self.agents.as_ref().map(|a| PrintedAgents {
-                listen: a.listen.clone(),
-                advertise: a.advertise.clone(),
-                registration_keys_file: a.registration_keys_file.display().to_string(),
-                tls: a.tls.as_ref().map(|t| PrintedTls {
-                    cert: t.cert.display().to_string(),
-                    key: t.key.display().to_string(),
-                }),
+            agents: (self.agents.is_some() || self.allow_passwordless).then(|| {
+                let a = self.agents.as_ref();
+                PrintedAgents {
+                    listen: a.map(|a| a.listen.clone()),
+                    advertise: a.and_then(|a| a.advertise.clone()),
+                    registration_keys_file: a.map(|a| a.registration_keys_file.display().to_string()),
+                    allow_passwordless: self.allow_passwordless.then_some(true),
+                    tls: a.and_then(|a| a.tls.as_ref()).map(|t| PrintedTls {
+                        cert: t.cert.display().to_string(),
+                        key: t.key.display().to_string(),
+                    }),
+                }
             }),
         };
         toml::to_string(&printed).expect("plain strings and tables serialize")
@@ -292,6 +305,9 @@ impl Settings {
         let advertise = |s: &Settings| s.agents.as_ref().and_then(|a| a.advertise.clone());
         if advertise(self) != advertise(old) {
             changed.push("agents.advertise");
+        }
+        if self.allow_passwordless != old.allow_passwordless {
+            changed.push("agents.allow_passwordless");
         }
         changed
     }
@@ -543,6 +559,7 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
         log_format: log_format.unwrap_or(Format::Text),
         log_level: log_level.unwrap_or(Level::Info),
         agents,
+        allow_passwordless: args.allow_passwordless || file_agents.and_then(|a| a.allow_passwordless).unwrap_or(false),
     };
     if let Err(e) = settings.routes() {
         errors.push(e);
@@ -731,6 +748,7 @@ struct AgentsSection {
     listen: Option<String>,
     advertise: Option<String>,
     registration_keys_file: Option<PathBuf>,
+    allow_passwordless: Option<bool>,
     tls: Option<TlsSection>,
 }
 
@@ -757,10 +775,14 @@ struct Printed {
 
 #[derive(Serialize)]
 struct PrintedAgents {
-    listen: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    listen: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     advertise: Option<String>,
-    registration_keys_file: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    registration_keys_file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    allow_passwordless: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tls: Option<PrintedTls>,
 }
@@ -1196,6 +1218,36 @@ listen = "127.0.0.1:9090"
         })
         .unwrap();
         assert_eq!(flag.needs_restart(&advertised), ["agents.advertise"]);
+    }
+
+    #[test]
+    fn reads_allow_passwordless_without_an_agents_listener() {
+        let plain = file("plain.toml", "version = 1\n[[upstream]]\naddress = \"db:5432\"\n");
+        let refused = load(&with_file(plain.clone())).unwrap();
+        assert!(!refused.allow_passwordless);
+        assert!(!refused.to_toml().contains("[agents]"));
+
+        // It applies to the upstreams as well, so it needs no listener.
+        let path = file(
+            "passwordless.toml",
+            "version = 1\n[[upstream]]\naddress = \"db:5432\"\n[agents]\nallow_passwordless = true\n",
+        );
+        let allowed = load(&with_file(path)).unwrap();
+        assert!(allowed.allow_passwordless && allowed.agents.is_none());
+        let printed = allowed.to_toml();
+        assert!(printed.contains("[agents]\nallow_passwordless = true"), "{printed}");
+        assert_eq!(
+            load(&with_file(file("passwordless-printed.toml", &printed))).unwrap(),
+            allowed
+        );
+        assert_eq!(allowed.needs_restart(&refused), ["agents.allow_passwordless"]);
+
+        let flag = load(&Args {
+            allow_passwordless: true,
+            ..with_file(plain)
+        })
+        .unwrap();
+        assert_eq!(flag, allowed);
     }
 
     #[test]

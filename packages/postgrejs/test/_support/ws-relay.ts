@@ -55,7 +55,9 @@ async function startGateway(
   port: number,
 ): Promise<WsRelay> {
   const agentBin = process.env.PGAGENT_BIN;
-  const args = ['--listen', '127.0.0.1:0'];
+  /* The test servers trust local connections (`POSTGRES_HOST_AUTH_METHOD:
+     trust`), which the proxy refuses by default. */
+  const args = ['--listen', '127.0.0.1:0', '--allow-passwordless'];
   let key = '';
   if (agentBin) {
     // `agent-key` prints the key, then the line of the key file that admits it.

@@ -3,6 +3,7 @@
 //! as in the proxy. The file's shape is in docs/decisions/gateway-phase4.md, "Configuration".
 
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
@@ -11,6 +12,7 @@ use postgrejs_gateway_core::log::{Format, Level};
 use postgrejs_gateway_core::secret::{has_password, mask, readable_by_others, secret};
 use postgrejs_gateway_protocol::keys::{Grant, KEY_PREFIX};
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 /// Runs next to PostgreSQL, dials out to postgrejs-gateway, and relays the sessions it sends to
 /// the local server.
@@ -169,6 +171,43 @@ impl fmt::Display for Backend {
         match self {
             Backend::Socket(path) => write!(f, "{}", path.display()),
             Backend::Address(address) => f.write_str(address),
+        }
+    }
+}
+
+/// A connection to the local server, over either kind of [`Backend`].
+pub trait ServerIo: AsyncRead + AsyncWrite + Unpin + Send {}
+
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> ServerIo for T {}
+
+impl Backend {
+    /// Opens a connection to the server, the way every relayed login reaches it.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached, or the backend is a Unix socket on a system without
+    /// them.
+    pub async fn connect(&self) -> io::Result<Box<dyn ServerIo>> {
+        match self {
+            Backend::Address(address) => {
+                let server = tokio::net::TcpStream::connect(address).await?;
+                let _ = server.set_nodelay(true);
+                Ok(Box::new(server))
+            }
+            #[cfg(unix)]
+            Backend::Socket(path) => {
+                let path = if path.is_dir() {
+                    path.join(".s.PGSQL.5432")
+                } else {
+                    path.clone()
+                };
+                Ok(Box::new(tokio::net::UnixStream::connect(&path).await?))
+            }
+            #[cfg(not(unix))]
+            Backend::Socket(_) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Unix sockets need a Unix system",
+            )),
         }
     }
 }

@@ -277,7 +277,7 @@ What it settled:
   `core::secret`.
 - **When the databases are read.** Before every dial, through the monitor URL. A reconnect after
   a failover therefore registers the new role. The check every minute, and the `update` it
-  sends, are still step 5. A database named in the settings that the server does not have, or that
+  sends, came with step 5. A database named in the settings that the server does not have, or that
   does not allow connections, is left out of the `hello` with a warning.
 - **The socket.** `socket` names PostgreSQL's socket directory, for port 5432, or the socket
   file itself. There is no separate port setting.
@@ -324,6 +324,34 @@ Step 4 lets an agent serve several proxies: `[agents] advertise`, the `gateway.p
   tunnel, routes no new login to an agent, deletes its row and, when it has agents, waits half a
   second for the message to arrive before it closes. The agent logs the `goaway` and keeps the
   tunnel until the proxy closes it; its end is then reported as the proxy shutting down.
+
+Step 5 is the refusal of passwordless logins, failovers through `update`, and the role checks
+through the agent. What it settled:
+
+- **How the proxy tells.** After a `StartupMessage` it holds the server's answer back until the
+  first authentication message or `ErrorResponse` has arrived, passing over a
+  `NegotiateProtocolVersion`. If that message is `AuthenticationOk`, the client gets none of the
+  server's bytes, only `28000` with "login refused for role", and the log names the server and
+  the reason. Any other answer goes to the client as it came. `wire::first_authentication` reads
+  the bytes; it has no socket, so its unit test covers every cut.
+- **Where the setting lives.** The file has it under `[agents]`, as the design shows, but it is
+  a setting of the whole proxy: it needs no agents' listener and applies to `[[upstream]]` logins
+  too. The flag is `--allow-passwordless`, the variable `PGGATEWAY_ALLOW_PASSWORDLESS`. Changing
+  it needs a restart, and a proxy that allows it warns once at startup. The test setups set it,
+  since their servers trust every connection.
+- **The agent's own check** runs once, when the agent starts. It connects through `[backend]`,
+  as a relayed login does, sends a `StartupMessage` for the monitor URL's role and database, and
+  warns (`passwordless_server`) if the server lets it in. It does not refuse to start: whether
+  such logins may go on is the proxy's setting.
+- **Failover.** Each tunnel reads the databases again every minute, one reading at a time, and
+  sends `update` only when the list differs: a primary turned replica, a database created or
+  dropped. The proxy routes logins only to primaries, so a demoted server gets no new ones. A
+  reading that fails is logged and leaves the list as it was.
+- **Role checks.** Every `monitor.interval`, which a reload can change, the proxy sends each agent
+  `check_roles` with the roles of its own sessions on that agent's databases, and nothing when
+  there are none. The agent connects through the monitor URL, runs the monitor's `pg_roles`
+  query and answers `locked` when any role cannot log in. The proxy then ends those roles'
+  sessions on that agent's databases. Two agents that serve one database are both asked.
 
 ## Decided
 

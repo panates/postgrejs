@@ -59,7 +59,8 @@ async fn logs_a_login_the_server_refuses() {
 /// PostgreSQL checks the database, `NOLOGIN` and `VALID UNTIL` only after `AuthenticationOk`.
 #[tokio::test]
 async fn logs_a_login_refused_after_authentication() {
-    let mut reply = server_message(b'R', &0u32.to_be_bytes());
+    let mut reply = server_message(b'R', &10u32.to_be_bytes());
+    reply.extend(server_message(b'R', &0u32.to_be_bytes()));
     reply.extend(server_message(b'E', b"SFATAL\x00C3D000\x00\x00"));
     let event = login_against_fake("alice", "shop", &reply).await;
     assert_eq!(event, "connection 1 login as alice to shop failed");
@@ -80,14 +81,16 @@ async fn logs_a_cancel_request() {
     assert_eq!(proxy.next_event().await, "connection 1 is a cancel request");
 }
 
-/// The same two outcomes from a real PostgreSQL.
+/// The same two outcomes from a real PostgreSQL, which lets the test role in without a password.
 #[tokio::test]
 async fn logs_logins_against_a_real_server() {
     let Ok(pg) = std::env::var("PGGATEWAY_TEST_PG") else {
         eprintln!("skipped: PGGATEWAY_TEST_PG is not set");
         return;
     };
-    let mut proxy = Proxy::start(&pg).await;
+    let mut command = gateway();
+    command.args(["--listen", "127.0.0.1:0", "--upstream", &pg, "--allow-passwordless"]);
+    let mut proxy = Proxy::spawn(command).await;
 
     let mut client = proxy.connect().await;
     let startup = startup_message("postgres", "postgres");
@@ -232,4 +235,51 @@ async fn keeps_database_urls_out_of_its_help() {
     assert!(help.contains("PGGATEWAY_STATE_URL"), "{help}");
     assert!(help.contains("PGGATEWAY_MONITOR_URL"), "{help}");
     assert!(!help.contains("s3cret"), "{help}");
+}
+
+/// Allowing what a trusting server lets in is said once, at startup, as a warning.
+#[tokio::test]
+async fn warns_when_passwordless_logins_are_allowed() {
+    let mut command = gateway();
+    command.args([
+        "--listen",
+        "127.0.0.1:0",
+        "--upstream",
+        "127.0.0.1:1",
+        "--allow-passwordless",
+        "--log-format",
+        "json",
+    ]);
+    let mut proxy = Proxy::spawn(command).await;
+    loop {
+        let line = timeout(WAIT, proxy.stderr.next_line()).await.unwrap().unwrap().unwrap();
+        if line.contains("\"passwordless_allowed\"") {
+            assert!(line.contains("\"level\":\"warn\""), "{line}");
+            break;
+        }
+    }
+}
+
+/// Without `--allow-passwordless`, the same login to a server that trusts the proxy is refused.
+#[tokio::test]
+async fn refuses_a_login_a_real_server_lets_in_without_a_password() {
+    let Ok(pg) = std::env::var("PGGATEWAY_TEST_PG") else {
+        eprintln!("skipped: PGGATEWAY_TEST_PG is not set");
+        return;
+    };
+    let mut proxy = Proxy::start(&pg).await;
+    let mut client = proxy.connect().await;
+    let startup = startup_message("postgres", "postgres");
+    client
+        .write_frame(Frame::binary(Payload::Borrowed(&startup)))
+        .await
+        .unwrap();
+    let event = proxy.next_event().await;
+    assert!(
+        event.starts_with("connection 1 refused: ")
+            && event.contains("let postgres log in to postgres without a password"),
+        "{event}"
+    );
+    let frame = timeout(WAIT, client.read_frame()).await.unwrap().unwrap();
+    assert!(frame.payload.windows(6).any(|w| w == b"C28000"));
 }
