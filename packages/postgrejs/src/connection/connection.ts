@@ -8,6 +8,7 @@ import type {
 import type { ConnectionConfiguration } from '../interfaces/database-connection-params.js';
 import type { FunctionCallOptions } from '../interfaces/function-call-options.js';
 import type { FunctionCallResult } from '../interfaces/function-call-result.js';
+import type { CloseOptions, ReconnectHook } from '../interfaces/gateway.js';
 import type { PipelineRequest } from '../interfaces/pipeline-request.js';
 import type { QueryOptions } from '../interfaces/query-options.js';
 import type { QueryResult } from '../interfaces/query-result.js';
@@ -15,6 +16,7 @@ import type { ScriptExecuteOptions } from '../interfaces/script-execute-options.
 import type { ScriptResult } from '../interfaces/script-result.js';
 import type { StatementPrepareOptions } from '../interfaces/statement-prepare-options.js';
 import type { TransactionOptions } from '../interfaces/transaction-options.js';
+import type { ConnectionLostError } from '../protocol/connection-lost-error.js';
 import type { DatabaseError } from '../protocol/database-error.js';
 import type { Protocol } from '../protocol/protocol.js';
 import { SafeEventEmitter } from '../safe-event-emitter.js';
@@ -101,6 +103,8 @@ export class Connection
   protected _intlCon: IntlConnection;
   protected _notificationListeners?: SafeEventEmitter;
   protected _closing = false;
+  /** The reconnect under way after a loss, if one is. */
+  protected _reconnecting?: ReconnectRun;
 
   /**
    * Used by `Pool` to hand out its connections. Application code does not
@@ -128,6 +132,11 @@ export class Connection
       this._intlCon = arg1;
     } else {
       this._intlCon = new IntlConnection(arg0);
+      // 'error' rather than 'close': it fires only for a connection that
+      // was up, so a connect() that failed is not taken for a loss.
+      this._intlCon.on('error', (reason: ConnectionLostError) =>
+        this._handleLost(reason),
+      );
     }
     this._intlCon.owner = this;
   }
@@ -249,12 +258,32 @@ export class Connection
    *   up to that long for them. If they are still running then, it emits
    *   `terminate` and closes anyway. Without `terminateWait` it does not
    *   wait.
+   * - It stops a reconnect that the `reconnect` hook started.
+   * - With `logout`, a connection through postgrejs-gateway ends its
+   *   gateway session, so the other connections of the session close and
+   *   the token stops working. A pooled connection is then closed rather
+   *   than returned. On a connection that is already closed, `logout`
+   *   only forgets the token, and the gateway ends the session once it
+   *   has been idle for its timeout.
    *
-   * @param terminateWait - How long to wait for running queries, in ms.
+   * @example
+   * ```ts
+   * await connection.close({ logout: true });
+   * ```
+   *
+   * @param options - `terminateWait` and `logout`; a number is
+   *   `terminateWait`, how long to wait for running queries, in ms.
    */
-  async close(terminateWait?: number): Promise<void> {
+  async close(options?: number | CloseOptions): Promise<void> {
+    const { terminateWait, logout } =
+      typeof options === 'number' ? { terminateWait: options } : options || {};
     this._notificationListeners?.removeAllListeners();
-    if (this.state === ConnectionState.CLOSED || this._closing) return;
+    this._stopReconnect();
+    if (this.state === ConnectionState.CLOSED) {
+      if (logout) await this._intlCon.close(true);
+      return;
+    }
+    if (this._closing) return;
     /* c8 ignore start */
     if (this.listenerCount('debug')) {
       this.emit('debug', {
@@ -301,13 +330,13 @@ export class Connection
                 /* c8 ignore stop */
                 this.emit('terminate');
               }
-              this._close().then(resolve).catch(reject);
+              this._close(logout).then(resolve).catch(reject);
             }
           }, 50);
         }),
       );
     }
-    await this._close();
+    await this._close(logout);
   }
 
   /**
@@ -1581,11 +1610,15 @@ export class Connection
     this._notificationListeners?.emit(msg.channel, msg);
   }
 
-  protected async _close(): Promise<void> {
+  protected async _close(logout?: boolean): Promise<void> {
     if (this._notificationListeners?.eventNames().length)
       await this.unListenAll();
     if (this.inTransaction) await this.rollback();
-    if (this._pool) {
+    if (logout) {
+      // A pooled connection closes too: the pool sees the socket go and
+      // drops it, and the session it would be returned to has ended.
+      await this._captureErrorStack(this._intlCon.close(true));
+    } else if (this._pool) {
       await this._captureErrorStack(this._pool.release(this));
       this.emit('release');
     } else await this._captureErrorStack(this._intlCon.close());
@@ -1718,4 +1751,94 @@ export class Connection
   [Symbol.asyncDispose](): Promise<void> {
     return this.close();
   }
+
+  /**
+   * A standalone connection that was up lost its socket. The loss is handed
+   * to the `reconnect` hook, when the configuration has one.
+   */
+  protected _handleLost(reason: ConnectionLostError): void {
+    const hook = this.config.reconnect;
+    if (!hook || reason.sessionEnded || this._closing || this._reconnecting)
+      return;
+    const run: ReconnectRun = { cancelled: false };
+    this._reconnecting = run;
+    this._reconnect(hook, run, reason, this._intlCon.inTransaction).finally(
+      () => {
+        if (this._reconnecting === run) this._reconnecting = undefined;
+      },
+    );
+  }
+
+  /**
+   * Asks the hook, waits, and opens the connection again, until the hook
+   * returns `false`, a try succeeds or `close()` stops it.
+   */
+  /* `listen()` subscriptions are sent again before `reconnect` fires,
+     since a listener waiting for notifications is the main thing a long
+     lived connection is kept for. The callbacks stay registered across the
+     loss; only the server forgot them. */
+  protected async _reconnect(
+    hook: ReconnectHook,
+    run: ReconnectRun,
+    error: Error,
+    inTransaction: boolean,
+  ): Promise<void> {
+    // The loss is reported on 'error' and then on 'close'; the hook runs
+    // after both.
+    await Promise.resolve();
+    let attempt = 0;
+    for (;;) {
+      attempt++;
+      let delay: number | false;
+      try {
+        delay = await hook({ attempt, error, inTransaction });
+      } catch {
+        // A hook that throws leaves the connection closed, as false does.
+        return;
+      }
+      if (delay === false || run.cancelled) return;
+      const ms = delay;
+      await new Promise<void>(resolve => {
+        run.wake = resolve;
+        run.timer = setTimeout(resolve, ms);
+      });
+      if (run.cancelled || this.state !== ConnectionState.CLOSED) return;
+      try {
+        await this._intlCon.connect();
+        /* A close() during the try leaves that connect() pending, and the
+           next connect() of the caller's own settles it: this run is over
+           by then. */
+        if (run.cancelled) return;
+        const channels = this._notificationListeners?.eventNames() || [];
+        for (const channel of channels)
+          await this.query('LISTEN ' + escapeIdentifier(channel as string));
+      } catch (e) {
+        error = e as Error;
+        // LISTEN failed on a connection that is up: close it and try anew.
+        if (this.state !== ConnectionState.CLOSED)
+          await this._intlCon.close().catch(() => undefined);
+        if (run.cancelled) return;
+        continue;
+      }
+      this.emit('reconnect', { attempt });
+      return;
+    }
+  }
+
+  /** Stops a reconnect under way, including the wait before a try. */
+  protected _stopReconnect(): void {
+    const run = this._reconnecting;
+    if (!run) return;
+    this._reconnecting = undefined;
+    run.cancelled = true;
+    if (run.timer) clearTimeout(run.timer);
+    run.wake?.();
+  }
+}
+
+/** A reconnect under way, and how `close()` stops it. */
+interface ReconnectRun {
+  cancelled: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+  wake?: () => void;
 }

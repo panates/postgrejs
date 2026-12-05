@@ -50,6 +50,15 @@ export class ConnectionLostError extends Error {
   readonly code: string = '08006';
   /** The backend's process id, as it was before the connection reset. */
   readonly processID?: number;
+  /**
+   * True when postgrejs-gateway ended the session this connection belonged
+   * to: a `close({ logout: true })` on another connection of the session,
+   * or the session was revoked. The token is forgotten, and the connection
+   * does not reconnect; the next connection logs in again.
+   *
+   * Added in 3.18.0.
+   */
+  readonly sessionEnded: boolean;
 
   /**
    * Creates the error. The client calls this; you do not. The message is
@@ -57,11 +66,13 @@ export class ConnectionLostError extends Error {
    *
    * @param processID - The backend's process id.
    * @param cause - The socket error that closed the connection, if any.
+   * @param sessionEnded - Whether a gateway ended the session.
    */
-  constructor(processID?: number, cause?: unknown) {
+  constructor(processID?: number, cause?: unknown, sessionEnded = false) {
     super('Connection terminated unexpectedly');
     this.name = 'ConnectionLostError';
     this.processID = processID;
+    this.sessionEnded = sessionEnded;
     // Assigned rather than passed to the constructor, as abortError()
     // does - same reason, the option is newer than this package's floor.
     if (cause !== undefined) {

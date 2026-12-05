@@ -1,5 +1,5 @@
 import { expect } from 'expect';
-import { Connection, DataTypeOIDs, Pool } from 'postgrejs';
+import { Connection, ConnectionLostError, DataTypeOIDs, Pool } from 'postgrejs';
 import { startWsRelay, type WsRelay } from '../_support/ws-relay.js';
 
 /**
@@ -144,5 +144,75 @@ describe('Connecting through a WebSocket relay', function () {
       connectTimeoutMs: 2000,
     });
     await expect(connection.connect()).rejects.toThrow(/WebSocket/);
+  });
+
+  describe('postgrejs-gateway sessions', () => {
+    /** The session each login landed in, in order, from the gateway's log. */
+    const sessions = () =>
+      relay.log
+        .map(line => / logged in as \S+ to \S+, session (\S+)$/.exec(line))
+        .filter(m => m)
+        .map(m => m![1]);
+
+    beforeEach(function () {
+      // The Node relay has no sessions and hands out no token.
+      if (!relay.gateway) this.skip();
+      relay.log.length = 0;
+    });
+
+    it('should put the connections of a pool in one session', async () => {
+      const pool = new Pool({ ...viaRelay(), max: 2 });
+      try {
+        const first = await pool.acquire();
+        const second = await pool.acquire();
+        expect(pool.config.gatewayTokenStore!.get()).toMatch(/^[\w-]+\./);
+        await first.close();
+        await second.close();
+        const [a, b] = sessions();
+        expect(b).toStrictEqual(a);
+      } finally {
+        await pool.close(0);
+      }
+    });
+
+    it('should end the session for every connection on logout', async () => {
+      connection = new Connection(viaRelay());
+      await connection.connect();
+      const other = new Connection({
+        ...viaRelay(),
+        gatewayTokenStore: connection.config.gatewayTokenStore,
+      });
+      await other.connect();
+      const [a, b] = sessions();
+      expect(b).toStrictEqual(a);
+      const closed = new Promise<any>(resolve => other.once('close', resolve));
+      await connection.close({ logout: true });
+      const reason = await closed;
+      expect(reason).toBeInstanceOf(ConnectionLostError);
+      expect(reason.sessionEnded).toStrictEqual(true);
+      expect(other.config.gatewayTokenStore!.get()).toBeUndefined();
+    });
+
+    it('should reconnect into the same session', async () => {
+      connection = new Connection({ ...viaRelay(), reconnect: () => 0 });
+      await connection.connect();
+      const killer = new Connection();
+      await killer.connect();
+      try {
+        const reconnected = new Promise(resolve =>
+          connection.once('reconnect', resolve),
+        );
+        await killer.query(
+          `select pg_terminate_backend(${connection.processID})`,
+        );
+        expect(await reconnected).toStrictEqual({ attempt: 1 });
+      } finally {
+        await killer.close(0);
+      }
+      const r = await connection.query('select 1');
+      expect(r.rows?.[0][0]).toStrictEqual(1);
+      const [a, b] = sessions();
+      expect(b).toStrictEqual(a);
+    });
   });
 });

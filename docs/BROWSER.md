@@ -111,9 +111,9 @@ postgrejs-gateway --listen 0.0.0.0:8443 --upstream 10.0.0.5:5432 \
 ### Sessions
 
 Every login through the proxy opens a session. Just before the first `ReadyForQuery`, the proxy
-hands the client a token for it as a `ParameterStatus` named `postgrejs.gateway_token`, so postgrejs
-finds it in `connection.sessionParameters`. While the connection is open, a fresh token follows
-every `--token-renewal`. A login that fails gets no token.
+hands the client a token for it as a `ParameterStatus` named `postgrejs.gateway_token`. While the
+connection is open, a fresh token follows every `--token-renewal`. A login that fails gets no
+token.
 
 A client that opens another WebSocket with the subprotocols `postgrejs.v1` and
 `postgrejs.token.<token>` joins the same session. It still logs in to PostgreSQL as usual. The
@@ -145,7 +145,64 @@ its sessions are ended. A changed password is not seen either way: reading it ta
 An application that changes a password and wants the old sessions gone deletes them from the state
 database.
 
-postgrejs does not use the token yet.
+### Sessions in postgrejs
+
+postgrejs keeps the token and presents it by itself; it does not show up in
+`connection.sessionParameters`. A `Connection` keeps its token in memory, and so does a `Pool`,
+with one token for all of its connections, so they share one session. A connection that presents a
+token the proxy refuses, because the session ended while nothing was connected, forgets it and logs
+in again without one.
+
+A reloaded page starts with no token and so opens a new session. To keep the session across a
+reload, keep the token somewhere that outlives the page, with `gatewayTokenStore`:
+
+```ts
+const db = new Connection({
+  host: 'wss://gateway.example.com',
+  user: 'alice',
+  password,
+  gatewayTokenStore: {
+    get: () => sessionStorage.getItem('pg-token') ?? undefined,
+    set: token =>
+      token
+        ? sessionStorage.setItem('pg-token', token)
+        : sessionStorage.removeItem('pg-token'),
+  },
+});
+```
+
+Any script that runs in the page can then read the token, an injected one included. Whether that
+is acceptable is the application's call.
+
+`close({ logout: true })` on a `Connection` or a `Pool` closes with `4001`, so the proxy ends the
+session, and forgets the token. The other connections of the session then close with a
+`ConnectionLostError` whose `sessionEnded` is `true`; an application can take that as a sign to
+show its login screen again.
+
+A connection that drops stays closed unless the configuration has a `reconnect` hook. The hook is
+told the attempt number, the error, and whether a transaction was open, and returns a delay in
+milliseconds or `false`:
+
+```ts
+const db = new Connection({
+  host: 'wss://gateway.example.com',
+  user: 'alice',
+  password,
+  reconnect: ({ attempt, inTransaction }) =>
+    inTransaction || attempt > 5 ? false : attempt * 1000,
+});
+db.on('reconnect', ({ attempt }) => {
+  // A new PostgreSQL session: temporary tables, prepared statements and
+  // SET values are gone. listen() subscriptions were sent again.
+});
+```
+
+The connection then logs in again with the token, into the same gateway session, and emits
+`reconnect`. Queries that were running when the connection dropped have already failed, and an
+open transaction is lost; postgrejs never replays either. The hook is not called after `close()`,
+for a `connect()` that failed, or when the gateway ended the session. Connections handed out by a
+`Pool` do not use it, since the pool replaces a lost one; the pool's `listen()` connection does,
+and the pool emits `reconnect` too. The hook works the same with an ordinary TCP host.
 
 ## Security
 

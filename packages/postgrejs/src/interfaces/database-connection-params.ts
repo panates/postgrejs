@@ -3,6 +3,7 @@ import type { ConnectionOptions as TlsConnectionOptions } from 'tls';
 import type { SmartBufferConfig } from '../protocol/smart-buffer.js';
 import type { DebugLogger } from '../types.js';
 import type { DataMappingOptions } from './data-mapping-options.js';
+import type { GatewayTokenStore, ReconnectHook } from './gateway.js';
 import type { QueryOptions } from './query-options.js';
 
 /**
@@ -264,6 +265,47 @@ export interface ConnectionConfiguration
    * `PGMAX_BUFFER_SIZE` sets `maxLength` when not given.
    */
   buffer?: SmartBufferConfig;
+  /**
+   * Where a connection through postgrejs-gateway keeps its session token.
+   * See `GatewayTokenStore`.
+   *
+   * Added in 3.18.0.
+   *
+   * @defaultValue a store in memory: one per `Connection`, one per `Pool`
+   */
+  gatewayTokenStore?: GatewayTokenStore;
+  /**
+   * Called when a `Connection` that was open closes on its own, to decide
+   * whether it opens again. Without it the connection stays closed, as it
+   * always has.
+   *
+   * Things to know:
+   *
+   * - It is not called after `close()`, for a `connect()` that failed, or
+   *   when a postgrejs-gateway ended the session (`sessionEnded` on the
+   *   `ConnectionLostError`).
+   * - A failed try calls it again, with `attempt` one higher.
+   * - The new connection is a new PostgreSQL session: temporary tables,
+   *   prepared statements, `SET` values and an open transaction are gone,
+   *   and the queries that were running have failed. `listen()`
+   *   subscriptions are sent again. The connection emits `reconnect` once
+   *   it is ready.
+   * - Connections a `Pool` hands out do not use it: the pool replaces a
+   *   lost one. The pool's `listen()` connection does, and tries again
+   *   every 500 ms without it.
+   *
+   * @example
+   * ```ts
+   * const connection = new Connection({
+   *   host: 'wss://gateway.example.com',
+   *   reconnect: ({ attempt, inTransaction }) =>
+   *     inTransaction || attempt > 5 ? false : attempt * 1000,
+   * });
+   * ```
+   *
+   * Added in 3.18.0.
+   */
+  reconnect?: ReconnectHook;
   /**
    * The default `QueryOptions.pipeline` for every call: whether statements
    * may be sent while others are still running on the same connection.

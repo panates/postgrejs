@@ -65,6 +65,7 @@ import {
   validateFetchAsString,
 } from '../util/fetch-as-string.js';
 import { getParsers } from '../util/get-parsers.js';
+import { MemoryTokenStore } from '../util/memory-token-store.js';
 import { resolveColumnFormats } from '../util/resolve-column-formats.js';
 import { resolvedBindTypes } from '../util/resolved-bind-type.js';
 import {
@@ -376,7 +377,9 @@ export class IntlConnection extends SafeEventEmitter {
 
   constructor(config?: ConnectionConfiguration | string) {
     super();
-    this._config = Object.freeze(getConnectionConfig(config));
+    const cfg = getConnectionConfig(config);
+    cfg.gatewayTokenStore ||= new MemoryTokenStore();
+    this._config = Object.freeze(cfg);
     this._mappingDefaults = pickMappingDefaults(this._config);
     // Built here rather than at the first statement, so that a Temporal
     // this runtime does not have, or an OID that is not one of the five,
@@ -486,8 +489,17 @@ export class IntlConnection extends SafeEventEmitter {
     return this._connect();
   }
 
-  async close(): Promise<void> {
-    if (this.state === ConnectionState.CLOSED) return;
+  /**
+   * Closes the connection.
+   *
+   * @param logout - Ends the postgrejs-gateway session as well, and forgets
+   *   the token.
+   */
+  async close(logout?: boolean): Promise<void> {
+    if (this.state === ConnectionState.CLOSED) {
+      if (logout) this._config.gatewayTokenStore!.set(undefined);
+      return;
+    }
     return new Promise(resolve => {
       if (this.socket.state === ConnectionState.CLOSED) return;
       // 'close' is not emitted here - the constructor's own
@@ -500,7 +512,7 @@ export class IntlConnection extends SafeEventEmitter {
       // NOTIFY deliveries after Pool's reconnect re-subscribed twice).
       this.socket.once('close', () => resolve());
       this.socket.sendTerminateMessage(() => {
-        this.socket.close();
+        this.socket.close(logout);
       });
     });
   }

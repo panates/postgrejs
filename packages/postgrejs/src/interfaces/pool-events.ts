@@ -2,6 +2,7 @@ import type { Connection } from '../connection/connection.js';
 import type { ConnectionLostError } from '../protocol/connection-lost-error.js';
 import type { DatabaseError } from '../protocol/database-error.js';
 import type { DebugEvent } from './connection-events.js';
+import type { ReconnectEvent } from './gateway.js';
 import type { QueryOptions } from './query-options.js';
 import type { ScriptExecuteOptions } from './script-execute-options.js';
 
@@ -52,6 +53,13 @@ export interface PoolEvents {
   execute: [sql: string, options?: ScriptExecuteOptions];
   /** Forwarded from the connection's `query` event. */
   query: [sql: string, options?: QueryOptions];
+  /**
+   * The connection `listen()` uses opened again after a loss and
+   * subscribed to every channel again.
+   *
+   * Added in 3.18.0.
+   */
+  reconnect: [event: ReconnectEvent];
   /** Internal tracing, from the pool and its connections. */
   debug: [event: DebugEvent];
 }

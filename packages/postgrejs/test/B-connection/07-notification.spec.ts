@@ -232,9 +232,15 @@ describe('notification', () => {
         count++;
       });
       const notifConn = (pool as any)._notificationConnection as Connection;
-      await notifConn.close(0);
-      // > the 500ms reconnect delay, plus room for connect() + registerEvents().
-      await new Promise(resolve => setTimeout(resolve, 1200));
+      const reconnected = new Promise(resolve =>
+        pool.once('reconnect', resolve),
+      );
+      // A real loss: a close() asked for does not reconnect.
+      await connection.query(
+        `select pg_terminate_backend(${notifConn.processID})`,
+      );
+      // After the 500 ms default delay, connect() and LISTEN again.
+      expect(await reconnected).toStrictEqual({ attempt: 1 });
       await connection.query(`NOTIFY event1`);
       await new Promise(resolve => setTimeout(resolve, 300));
       expect(count).toStrictEqual(1);

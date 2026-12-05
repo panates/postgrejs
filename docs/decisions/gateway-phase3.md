@@ -45,7 +45,8 @@ authentication never gets a token.
 
 - The protocol allows the server to send `ParameterStatus` at any time, and clients keep the
   names they do not know. postgrejs stores every one in `sessionParameters`
-  (`PgSocket._handleParameterStatus`). A client that does not care about the token ignores it.
+  (`PgSocket._handleParameterStatus`), except this one, which goes to its token store. A client
+  that does not care about the token ignores it.
 - Renewal works the same way. Before the token expires, the proxy inserts a fresh one between
   two of the server's messages, and the connection never has to stop for it.
 - The alternatives are worse. A WebSocket text frame is treated as a broken relay by every

@@ -8,6 +8,10 @@ export interface WsRelay {
   url: string;
   /** Sessions the relay has carried so far. */
   sessions: number;
+  /** Whether it is `postgrejs-gateway`, which has sessions and tokens. */
+  gateway: boolean;
+  /** The gateway's lines about connections, other than their opening. */
+  log: string[];
   close(): Promise<void>;
 }
 
@@ -56,6 +60,8 @@ async function startGateway(
   const relay: WsRelay = {
     url: '',
     sessions: 0,
+    gateway: true,
+    log: [],
     close: async () => {
       if (child.exitCode === null && child.signalCode === null)
         child.kill('SIGTERM');
@@ -64,7 +70,10 @@ async function startGateway(
   };
   readline.createInterface({ input: child.stderr! }).on('line', line => {
     if (/^connection \d+ opened/.test(line)) relay.sessions++;
-    else if (process.env.POSTGREJS_GATEWAY_LOG) console.error(line);
+    else {
+      if (line.startsWith('connection ')) relay.log.push(line);
+      if (process.env.POSTGREJS_GATEWAY_LOG) console.error(line);
+    }
   });
   relay.url = await new Promise<string>((resolve, reject) => {
     child.once('error', reject);
@@ -87,6 +96,8 @@ async function startNodeRelay(host: string, port: number): Promise<WsRelay> {
   const relay: WsRelay = {
     url: `ws://127.0.0.1:${(wss.address() as net.AddressInfo).port}`,
     sessions: 0,
+    gateway: false,
+    log: [],
     close: () =>
       new Promise<void>(resolve => {
         for (const client of wss.clients) client.terminate();

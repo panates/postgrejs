@@ -1,6 +1,7 @@
 import type { NotificationMessage } from '../connection/connection.js';
 import type { ConnectionLostError } from '../protocol/connection-lost-error.js';
 import type { DatabaseError } from '../protocol/database-error.js';
+import type { ReconnectEvent } from './gateway.js';
 import type { QueryOptions } from './query-options.js';
 import type { ScriptExecuteOptions } from './script-execute-options.js';
 
@@ -47,6 +48,14 @@ export interface ConnectionEvents {
    * queries did not finish in time.
    */
   terminate: [];
+  /**
+   * The connection opened again after a loss, because the `reconnect` hook
+   * asked for it. It is a new PostgreSQL session, with its `listen()`
+   * subscriptions sent again.
+   *
+   * Added in 3.18.0.
+   */
+  reconnect: [event: ReconnectEvent];
   /** A pooled connection went back to its `Pool` on `close()`. */
   release: [];
   /**

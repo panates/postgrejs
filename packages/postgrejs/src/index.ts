@@ -24,6 +24,7 @@ export * from './interfaces/database-connection-params.js';
 export * from './interfaces/field-info.js';
 export * from './interfaces/function-call-options.js';
 export * from './interfaces/function-call-result.js';
+export * from './interfaces/gateway.js';
 export * from './interfaces/pipeline-request.js';
 export * from './interfaces/pool-events.js';
 export * from './interfaces/prepared-statement-events.js';

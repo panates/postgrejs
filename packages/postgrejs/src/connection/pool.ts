@@ -6,6 +6,7 @@ import {
 import { coerceToBoolean, coerceToInt } from 'putil-varhelpers';
 import { ConnectionState } from '../constants.js';
 import type { PoolConfiguration } from '../interfaces/database-connection-params.js';
+import type { CloseOptions } from '../interfaces/gateway.js';
 import type { PoolEvents } from '../interfaces/pool-events.js';
 import type { QueryOptions } from '../interfaces/query-options.js';
 import type { QueryResult } from '../interfaces/query-result.js';
@@ -22,6 +23,7 @@ import {
 } from '../tracing.js';
 import { normalizeChannelName } from '../util/channel-name.js';
 import { getConnectionConfig } from '../util/connection-config.js';
+import { MemoryTokenStore } from '../util/memory-token-store.js';
 import { QueryRequest } from '../util/sql-tag.js';
 import { startsCopy, startsTransaction } from '../util/starts-transaction.js';
 import { Connection, type NotificationCallback } from './connection.js';
@@ -101,6 +103,8 @@ export class Pool extends SafeEventEmitter<PoolEvents> {
   protected _notificationConnection?: Connection;
   protected readonly _pipelineSlots: PipelineSlot[] = [];
   protected _closePublished = false;
+  /** Set by `close({ logout: true })`, read as each connection closes. */
+  protected _loggingOut = false;
   /**
    * Why a connection is about to be destroyed, for the ones that were not
    * destroyed on purpose. lightning-pool's own 'destroy' carries the
@@ -124,6 +128,8 @@ export class Pool extends SafeEventEmitter<PoolEvents> {
   constructor(config?: PoolConfiguration | string) {
     super();
     const cfg = getConnectionConfig(config) as PoolConfiguration;
+    // One store for every connection, so they all join one gateway session.
+    cfg.gatewayTokenStore ||= new MemoryTokenStore();
     this.config = Object.freeze(cfg);
     /* Every lightning-pool option has to be copied here by name.
        PoolConfiguration extends lightning-pool's own type, so one left out
@@ -188,7 +194,7 @@ export class Pool extends SafeEventEmitter<PoolEvents> {
           });
         }
         /* c8 ignore stop */
-        return intlCon.close();
+        return intlCon.close(this._loggingOut);
       },
       reset: (intlCon: IntlConnection) => {
         /* c8 ignore start */
@@ -332,14 +338,28 @@ export class Pool extends SafeEventEmitter<PoolEvents> {
    * Closes every connection of the pool, and the notification connection
    * if `listen()` opened one.
    *
-   * @param terminateWait - How long, in ms, to wait for running queries
-   * to finish before a connection is closed anyway. Defaults to 10000.
+   * With `logout`, a pool that reaches PostgreSQL through postgrejs-gateway
+   * ends its gateway session as well and forgets the token.
+   *
+   * @example
+   * ```ts
+   * await pool.close({ logout: true });
+   * ```
+   *
+   * @param options - `terminateWait` and `logout`; a number is
+   *   `terminateWait`. `terminateWait` is how long, in ms, to wait for
+   *   running queries to finish before a connection is closed anyway, 10000
+   *   by default.
    */
-  async close(terminateWait?: number): Promise<void> {
+  async close(options?: number | CloseOptions): Promise<void> {
+    const { terminateWait, logout } =
+      typeof options === 'number' ? { terminateWait: options } : options || {};
+    if (logout) this._loggingOut = true;
     this._notificationListeners.removeAllListeners();
-    await this._notificationConnection?.close(terminateWait);
+    await this._notificationConnection?.close({ terminateWait, logout });
     const ms = terminateWait == null ? 10000 : terminateWait;
     await this._pool.closeAsync(ms);
+    if (logout) this.config.gatewayTokenStore!.set(undefined);
     if (!this._closePublished && poolChannels.close.hasSubscribers) {
       this._closePublished = true;
       poolChannels.close.publish({ pool: this });
@@ -628,8 +648,9 @@ export class Pool extends SafeEventEmitter<PoolEvents> {
    *
    * - `unListen()` of the last channel, or `unListenAll()`, closes the
    *   extra connection. So does `close()`.
-   * - If that connection drops, the pool reconnects every 500 ms and
-   *   subscribes to every channel again.
+   * - If that connection drops, the pool reconnects and subscribes to
+   *   every channel again, then emits `reconnect`. The `reconnect` hook of
+   *   the configuration decides when, every 500 ms without one.
    * - Notifications sent while it was down are lost.
    *
    * @example
@@ -868,37 +889,21 @@ export class Pool extends SafeEventEmitter<PoolEvents> {
 
   protected async _initNotificationConnection() {
     if (this._notificationConnection) return;
-
-    const conn = (this._notificationConnection = new Connection(this.config));
-    // Reconnect on connection lost
-    conn.on('close', () => reConnect());
-
-    const registerEvents = async () => {
-      const channels = this._notificationListeners.eventNames();
-      for (const channel of channels) {
-        const fns = this._notificationListeners.listeners(channel);
-        for (const fn of fns) {
-          await conn.listen(channel as string, fn as any);
-        }
-      }
-    };
-
-    const reConnect = async () => {
-      setTimeout(() => {
-        if (!this._notificationListeners.eventNames().length) return;
-        // Bug: a successful reconnect never re-issued LISTEN for anything -
-        // Connection.close() clears `conn`'s own _notificationListeners,
-        // and registerEvents() (which reads the Pool's, a separate
-        // instance) was only ever called once, right after the first
-        // connect(). A connection drop silently ended every subscription.
-        conn
-          .connect()
-          .then(registerEvents)
-          .catch(() => reConnect());
-      }, 500).unref();
-    };
-
+    /* The connection reconnects and subscribes again by itself, with the
+       pool's reconnect hook when it has one and every 500 ms when not,
+       which is what the pool did before the hook existed. */
+    const conn = (this._notificationConnection = new Connection({
+      ...this.config,
+      reconnect: this.config.reconnect || (() => 500),
+    }));
+    conn.on('reconnect', event => this.emit('reconnect', event));
     await conn.connect();
-    await registerEvents();
+    const channels = this._notificationListeners.eventNames();
+    for (const channel of channels) {
+      const fns = this._notificationListeners.listeners(channel);
+      for (const fn of fns) {
+        await conn.listen(channel as string, fn as any);
+      }
+    }
   }
 }

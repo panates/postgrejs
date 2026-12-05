@@ -349,6 +349,23 @@ the state database. A session with no connections is not checked: it can only be
 through a new login, and PostgreSQL refuses that for such a role. A bad `--monitor-url` stops the
 proxy at startup; a server that cannot be reached later is retried on the next round.
 
+The fifth step is the driver. `PgSocket` takes the token out of the `ParameterStatus` stream into a
+store, so it never lands in `sessionParameters`, which applications log, and presents it as a
+subprotocol on the next WebSocket it opens; a cancel request goes without it. A `Connection` keeps
+its token in memory, a `Pool` one for all its connections, and `gatewayTokenStore` replaces either.
+The subprotocols are sent only when there is a token, because Chrome fails a handshake that asked
+for subprotocols when the server picks none, and a relay without sessions never picks one. Three
+things were settled in the code. A token refused at login (4003 or 1008) is forgotten and the
+connection logs in again without it at once, since that is what a page reloaded after the idle
+timeout needs, and what the connection would have done with no token. A 4003 on a connection that
+was up is reported as `ConnectionLostError` with `sessionEnded` set, and nothing reconnects after
+it. Reconnecting is opt-in through a `reconnect` hook that returns a delay or `false`, as the user
+decided on 2026-12-05: the default stays what it was, a connection that drops stays closed, and
+neither `pg` nor `postgres.js` reconnects a single connection by itself either. A reconnect sends
+the `listen()` subscriptions again and then emits `reconnect`; the pool's `listen()` connection
+now uses the same mechanism, with a 500 ms delay when there is no hook, as before. Logging out is
+`close({ logout: true })`, which closes with 4001.
+
 ## Still open
 
 The state database, the token's lifetime and where the browser keeps the token were settled for
