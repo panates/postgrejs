@@ -293,7 +293,7 @@ esbuild does, can come later and needs nothing new from rman.
    connections. Designed in [gateway-phase3.md](gateway-phase3.md).
 4. The agent binary and the tunnel protocol, with a tunnel to every proxy. Designed in
    [gateway-phase4.md](gateway-phase4.md). Done, on `dev`.
-5. The PostgreSQL 18 `oauth` validator.
+5. The PostgreSQL 18 `oauth` validator. Designed in [gateway-phase5.md](gateway-phase5.md).
 6. The agent as a pgrx extension.
 
 Phase 2 has started. Its first slice is on `dev`: `postgrejs-gateway` relays plain `ws://`
