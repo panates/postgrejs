@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use fastwebsockets::{Frame, OpCode, WebSocket, handshake};
+use fastwebsockets::{Frame, OpCode, Payload, WebSocket, handshake};
 use http_body_util::Empty;
 use hyper::Request;
 use hyper::header::{CONNECTION, HOST, ORIGIN, UPGRADE};
@@ -116,6 +116,65 @@ pub async fn status_line(relay: SocketAddr, head: &str) -> String {
         .unwrap()
         .unwrap();
     response.lines().next().unwrap_or_default().to_string()
+}
+
+/// A `StartupMessage` for protocol 3.0 naming `user` and, when given, `database`.
+pub fn startup_message(user: &str, database: Option<&str>) -> Vec<u8> {
+    let mut body = 196_608u32.to_be_bytes().to_vec();
+    let mut params = vec![("user", user)];
+    params.extend(database.map(|d| ("database", d)));
+    for (k, v) in params {
+        body.extend_from_slice(k.as_bytes());
+        body.push(0);
+        body.extend_from_slice(v.as_bytes());
+        body.push(0);
+    }
+    body.push(0);
+    let mut msg = ((body.len() + 4) as u32).to_be_bytes().to_vec();
+    msg.extend(body);
+    msg
+}
+
+/// A `CancelRequest` for backend `pid` with secret `key`.
+pub fn cancel_request(pid: u32, key: u32) -> Vec<u8> {
+    let mut msg = 16u32.to_be_bytes().to_vec();
+    msg.extend_from_slice(&80_877_102u32.to_be_bytes());
+    msg.extend_from_slice(&pid.to_be_bytes());
+    msg.extend_from_slice(&key.to_be_bytes());
+    msg
+}
+
+/// A message from the server: its type, its length and `body`.
+pub fn server_message(kind: u8, body: &[u8]) -> Vec<u8> {
+    let mut msg = vec![kind];
+    msg.extend_from_slice(&((body.len() + 4) as u32).to_be_bytes());
+    msg.extend_from_slice(body);
+    msg
+}
+
+/// Sends `bytes` to the relay as one binary frame.
+pub async fn send(client: &mut Client, bytes: &[u8]) {
+    client
+        .write_frame(Frame::binary(Payload::Borrowed(bytes)))
+        .await
+        .unwrap();
+}
+
+/// Reads exactly `n` bytes from the fake PostgreSQL's side of a session.
+pub async fn read_n(pg: &mut TcpStream, n: usize) -> Vec<u8> {
+    let mut got = vec![0u8; n];
+    tokio::time::timeout(WAIT, pg.read_exact(&mut got))
+        .await
+        .unwrap()
+        .unwrap();
+    got
+}
+
+/// Whether `upstream` stays without a connection for a moment: the relay did not reach it.
+pub async fn stays_unconnected(upstream: &TcpListener) -> bool {
+    tokio::time::timeout(Duration::from_millis(300), upstream.accept())
+        .await
+        .is_err()
 }
 
 /// The close code of a close frame.

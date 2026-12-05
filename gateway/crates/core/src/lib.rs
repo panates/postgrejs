@@ -3,14 +3,17 @@
 //!
 //! One WebSocket is one PostgreSQL session. Bytes from the client arrive as binary frames and are
 //! written to PostgreSQL as they are; bytes from PostgreSQL go back as binary frames. The relay
-//! does not parse the protocol, so authentication, transactions, `COPY` and `LISTEN/NOTIFY` work
-//! as they do over TCP. A cancel request is a session of its own, as it is over TCP.
+//! reads only the client's first message, to learn the role and database of a login, and the
+//! headers of the server's messages, to learn how the login ended (see [`wire`]). Everything else
+//! passes through unread, so authentication, transactions, `COPY` and `LISTEN/NOTIFY` work as they
+//! do over TCP. A cancel request is a session of its own, as it is over TCP.
 //!
 //! Before a session starts, the handshake's `Origin` is checked against [`Origins`]. With a TLS
 //! configuration the relay serves `wss://` (see [`tls`]).
 
 mod origin;
 pub mod tls;
+pub mod wire;
 
 pub use origin::Origins;
 
@@ -33,6 +36,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig;
+use wire::{FirstMessage, Login, Splitter, Startup, first_message_len, login_outcome, parse_first_message};
 
 /// Any error a session ends with. Sessions log it; nothing above them handles it.
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -48,6 +52,8 @@ pub struct Config {
     pub tls: Option<Arc<ServerConfig>>,
 }
 
+/// Close code sent when the client's first message is not one PostgreSQL would accept.
+pub const CLOSE_PROTOCOL_ERROR: u16 = 1002;
 /// Close code sent when the client sends a text frame: the protocol is binary.
 pub const CLOSE_UNSUPPORTED_DATA: u16 = 1003;
 /// Close code sent when PostgreSQL cannot be reached, or the connection to it fails.
@@ -152,7 +158,7 @@ async fn handle(
     eprintln!("session {id} opened from {peer}");
     tokio::spawn(async move {
         let result = match upgraded.await {
-            Ok(ws) => relay(ws, &config.upstream).await,
+            Ok(ws) => relay(ws, &config.upstream, id).await,
             Err(e) => Err(e.into()),
         };
         match result {
@@ -163,7 +169,15 @@ async fn handle(
     Ok(response)
 }
 
-/// Relays one WebSocket to a new TCP connection to `upstream` until either side ends.
+/// Relays one WebSocket, session number `id`, to a new TCP connection to `upstream` until either
+/// side ends.
+///
+/// The connection to PostgreSQL opens only once the client's first message has arrived, so a
+/// client that sends nothing, or something PostgreSQL would refuse, never reaches it. An
+/// `SSLRequest` or `GSSENCRequest` is declined with `N`, as a server without encryption does: the
+/// WebSocket's own TLS is what protects the client's side. A malformed first message closes the
+/// session with code 1002. A login is logged as `session <id> logged in as <role> to <database>`
+/// or `session <id> login as <role> to <database> failed` when the server settles it.
 ///
 /// When the client closes the WebSocket, everything it sent before is written to PostgreSQL
 /// first, and only then is the TCP connection shut down. When PostgreSQL hangs up, the client
@@ -171,14 +185,17 @@ async fn handle(
 ///
 /// # Errors
 ///
-/// When PostgreSQL cannot be reached (the client gets close code 1011 first), or when either
-/// connection fails.
-pub async fn relay<S>(mut ws: WebSocket<S>, upstream: &str) -> Result<(), Error>
+/// When PostgreSQL cannot be reached (the client gets close code 1011 first), when the first
+/// message is malformed, or when either connection fails.
+pub async fn relay<S>(mut ws: WebSocket<S>, upstream: &str, id: u64) -> Result<(), Error>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     ws.set_auto_close(true);
     ws.set_auto_pong(true);
+    let Some((first, received)) = read_first_message(&mut ws).await? else {
+        return Ok(());
+    };
     // Frames the client sends while this connects wait in the WebSocket's socket and are read
     // afterwards, so a cancel request - one frame followed at once by a close - still reaches
     // PostgreSQL. The Node test relay lost it in three runs of five by dropping queued bytes.
@@ -192,7 +209,15 @@ where
         }
     };
     tcp.set_nodelay(true)?;
-    let (tcp_read, tcp_write) = tcp.into_split();
+    let (tcp_read, mut tcp_write) = tcp.into_split();
+    tcp_write.write_all(&received).await?;
+    let login = match first {
+        FirstMessage::Startup(startup) => Some(startup),
+        _ => {
+            eprintln!("session {id} is a cancel request");
+            None
+        }
+    };
     let (ws_read, ws_write) = ws.split(tokio::io::split);
     let writer = Arc::new(Mutex::new(Writer {
         ws: ws_write,
@@ -200,7 +225,7 @@ where
     }));
 
     let mut inbound = tokio::spawn(client_to_upstream(ws_read, writer.clone(), tcp_write));
-    let outbound = upstream_to_client(tcp_read, writer.clone()).await;
+    let outbound = upstream_to_client(tcp_read, writer.clone(), id, login).await;
     if outbound.is_err() {
         let _ = writer.lock().await.send(Frame::close(CLOSE_INTERNAL_ERROR, b"")).await;
     }
@@ -214,6 +239,47 @@ where
         }
     };
     outbound.and(inbound)
+}
+
+/// Reads the client's binary frames until its first message is complete, and returns that
+/// message with every byte received so far, the message first. Declines encryption requests on
+/// the way. `None` when the client closes the WebSocket first, or sends a text frame (the client
+/// is then sent close code 1003).
+async fn read_first_message<S>(ws: &mut WebSocket<S>) -> Result<Option<(FirstMessage, Vec<u8>)>, Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut buf = Vec::new();
+    loop {
+        let parsed = first_message_len(&buf).and_then(|len| match len {
+            Some(len) if buf.len() >= len => parse_first_message(&buf[..len]).map(|m| Some((m, len))),
+            _ => Ok(None),
+        });
+        match parsed {
+            Ok(Some((FirstMessage::EncryptionRequest, len))) => {
+                buf.drain(..len);
+                ws.write_frame(Frame::binary(Payload::Borrowed(b"N"))).await?;
+                continue;
+            }
+            Ok(Some((first, _))) => return Ok(Some((first, buf))),
+            Ok(None) => {}
+            Err(e) => {
+                let _ = ws.write_frame(Frame::close(CLOSE_PROTOCOL_ERROR, e.0.as_bytes())).await;
+                return Err(e.into());
+            }
+        }
+        let frame = ws.read_frame().await?;
+        match frame.opcode {
+            OpCode::Binary | OpCode::Continuation => buf.extend_from_slice(&frame.payload),
+            OpCode::Text => {
+                let close = Frame::close(CLOSE_UNSUPPORTED_DATA, b"binary frames only");
+                let _ = ws.write_frame(close).await;
+                return Ok(None);
+            }
+            OpCode::Close => return Ok(None),
+            OpCode::Ping | OpCode::Pong => {}
+        }
+    }
 }
 
 /// The writing half of a session's WebSocket, shared by both directions: PostgreSQL's bytes go
@@ -282,13 +348,35 @@ where
 
 /// Copies PostgreSQL's bytes to the client as binary frames until PostgreSQL hangs up, then sends
 /// the client a close frame.
-async fn upstream_to_client<W>(mut tcp: OwnedReadHalf, writer: Arc<Mutex<Writer<W>>>) -> Result<(), Error>
+///
+/// After a `StartupMessage`, given as `login`, it also finds where each of the server's messages
+/// ends, and logs the login once the server has settled it.
+async fn upstream_to_client<W>(
+    mut tcp: OwnedReadHalf,
+    writer: Arc<Mutex<Writer<W>>>,
+    id: u64,
+    mut login: Option<Startup>,
+) -> Result<(), Error>
 where
     W: AsyncWrite + Unpin,
 {
     let mut buf = vec![0u8; READ_BUFFER];
+    // A cancel request gets no answer, so there is nothing to split.
+    let mut splitter = login.is_some().then(Splitter::new);
     loop {
         let n = tcp.read(&mut buf).await?;
+        if let Some(splitter) = splitter.as_mut() {
+            let mut pos = 0;
+            while let Some(header) = splitter.next(&buf[..n], &mut pos)? {
+                if let Some(outcome) = login.as_ref().and_then(|_| login_outcome(&header)) {
+                    let Startup { user, database } = login.take().expect("checked above");
+                    match outcome {
+                        Login::Succeeded => eprintln!("session {id} logged in as {user} to {database}"),
+                        Login::Failed => eprintln!("session {id} login as {user} to {database} failed"),
+                    }
+                }
+            }
+        }
         let mut writer = writer.lock().await;
         if n == 0 {
             writer.send(Frame::close(1000, b"")).await?;

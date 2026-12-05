@@ -21,9 +21,15 @@ the login.
 The proxy reads the startup phase. A client's first message on a new WebSocket is either a
 `StartupMessage`, which carries `user` and `database`, or a `CancelRequest`. A `CancelRequest`
 passes through untouched and needs no token: its secret key is its authorization. After a
-`StartupMessage` the proxy splits the server's bytes into messages and watches for
-`AuthenticationOk` or `ErrorResponse`. Splitting is cheap, because each message starts with a
+`StartupMessage` the proxy splits the server's bytes into messages and watches for the first
+`ReadyForQuery` or an `ErrorResponse`. Splitting is cheap, because each message starts with a
 1-byte type and a 4-byte length.
+
+`AuthenticationOk` does not settle the login. PostgreSQL sends it once the password checks out,
+and only then checks that the database exists, that the role may log in (`NOLOGIN`,
+`VALID UNTIL`) and the connection limits. Any of these can still end the login with an
+`ErrorResponse`. The first implementation showed it: a login to a missing database got
+`AuthenticationOk` and then failed. So the session is open only at the first `ReadyForQuery`.
 
 The proxy keeps splitting messages for the whole session, not only the startup, because it
 writes messages of its own into the stream (below) and can do that only between two of the
@@ -33,7 +39,9 @@ server's messages. It parses only the 5-byte header of each message.
 
 The WebSocket carries the PostgreSQL protocol and nothing else, so the token has to reach the
 client inside that protocol or beside it. Recommended: inside it, as a `ParameterStatus` message
-named `postgrejs.gateway_token`, which the proxy inserts right after `AuthenticationOk`.
+named `postgrejs.gateway_token`, which the proxy inserts right before the first `ReadyForQuery`,
+among the `ParameterStatus` messages the server sends there itself. A login that fails after
+authentication never gets a token.
 
 - The protocol allows the server to send `ParameterStatus` at any time, and clients keep the
   names they do not know. postgrejs stores every one in `sessionParameters`

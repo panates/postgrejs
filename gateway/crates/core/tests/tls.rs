@@ -4,10 +4,13 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{WAIT, config, connect_tls, fake_upstream, self_signed, start_relay, status_line};
-use fastwebsockets::{Frame, OpCode, Payload};
+use common::{
+    WAIT, config, connect_tls, fake_upstream, read_n, self_signed, send, server_message, start_relay, startup_message,
+    status_line,
+};
+use fastwebsockets::OpCode;
 use postgrejs_gateway_core::{Config, tls};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::time::timeout;
 
 /// A fresh directory for one test's files.
@@ -28,18 +31,15 @@ async fn relays_over_wss() {
     .await;
     let mut client = connect_tls(relay, certs.client.clone()).await;
 
-    client
-        .write_frame(Frame::binary(Payload::Borrowed(b"hello")))
-        .await
-        .unwrap();
+    let startup = startup_message("alice", None);
+    send(&mut client, &startup).await;
     let (mut pg, _) = timeout(WAIT, upstream.accept()).await.unwrap().unwrap();
-    let mut got = [0u8; 5];
-    pg.read_exact(&mut got).await.unwrap();
-    assert_eq!(&got, b"hello");
-    pg.write_all(b"world").await.unwrap();
+    assert_eq!(read_n(&mut pg, startup.len()).await, startup);
+    let ok = server_message(b'R', &0u32.to_be_bytes());
+    pg.write_all(&ok).await.unwrap();
     let frame = timeout(WAIT, client.read_frame()).await.unwrap().unwrap();
     assert!(matches!(frame.opcode, OpCode::Binary));
-    assert_eq!(&frame.payload[..], b"world");
+    assert_eq!(&frame.payload[..], &ok[..]);
 }
 
 #[tokio::test]

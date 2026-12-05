@@ -1,14 +1,17 @@
 //! The relay against a fake PostgreSQL: a TCP listener the test drives by hand, so every edge -
-//! a close right behind the last frame, a hang-up, a text frame - happens when the test says,
-//! not when a real server's timing allows.
+//! a first message cut across frames, a close right behind the last frame, a hang-up, a text
+//! frame - happens when the test says, not when a real server's timing allows.
 
 mod common;
 
 use std::time::Duration;
 
-use common::{WAIT, close_code, config, connect, fake_upstream, start_relay, status_line};
+use common::{
+    WAIT, cancel_request, close_code, config, connect, fake_upstream, read_n, send, server_message, start_relay,
+    startup_message, status_line, stays_unconnected,
+};
 use fastwebsockets::{Frame, OpCode, Payload};
-use postgrejs_gateway_core::{CLOSE_INTERNAL_ERROR, CLOSE_UNSUPPORTED_DATA};
+use postgrejs_gateway_core::{CLOSE_INTERNAL_ERROR, CLOSE_PROTOCOL_ERROR, CLOSE_UNSUPPORTED_DATA};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 
@@ -18,39 +21,118 @@ async fn relays_bytes_both_ways_as_binary_frames() {
     let relay = start_relay(config(addr)).await;
     let mut client = connect(relay).await;
 
-    client
-        .write_frame(Frame::binary(Payload::Borrowed(b"hello")))
-        .await
-        .unwrap();
+    let startup = startup_message("alice", Some("shop"));
+    send(&mut client, &startup).await;
     let (mut pg, _) = timeout(WAIT, upstream.accept()).await.unwrap().unwrap();
-    let mut got = [0u8; 5];
-    pg.read_exact(&mut got).await.unwrap();
-    assert_eq!(&got, b"hello");
+    assert_eq!(read_n(&mut pg, startup.len()).await, startup);
 
-    pg.write_all(b"world").await.unwrap();
+    let ok = server_message(b'R', &0u32.to_be_bytes());
+    pg.write_all(&ok).await.unwrap();
     let frame = timeout(WAIT, client.read_frame()).await.unwrap().unwrap();
     assert!(matches!(frame.opcode, OpCode::Binary));
-    assert_eq!(&frame.payload[..], b"world");
+    assert_eq!(&frame.payload[..], &ok[..]);
 }
 
-/// A cancel request is one frame and a close right behind it. Everything sent before the close
-/// must reach PostgreSQL, and only then the end of the stream.
+/// The relay waits for the whole first message, however the client cuts it into frames, and
+/// passes it on unchanged together with whatever came behind it in the same frame.
+#[tokio::test]
+async fn reassembles_the_first_message_from_any_frames() {
+    let (upstream, addr) = fake_upstream().await;
+    let relay = start_relay(config(addr)).await;
+    let mut client = connect(relay).await;
+
+    let mut stream = startup_message("alice", None);
+    stream.extend_from_slice(b"Q\0\0\0\rselect 1\0");
+    send(&mut client, &stream[..3]).await;
+    send(&mut client, &stream[3..10]).await;
+    assert!(stays_unconnected(&upstream).await);
+    send(&mut client, &stream[10..]).await;
+
+    let (mut pg, _) = timeout(WAIT, upstream.accept()).await.unwrap().unwrap();
+    assert_eq!(read_n(&mut pg, stream.len()).await, stream);
+}
+
+/// PostgreSQL never sees an `SSLRequest`: the relay answers `N` itself and waits for the
+/// `StartupMessage` that follows.
+#[tokio::test]
+async fn declines_an_ssl_request_itself() {
+    let (upstream, addr) = fake_upstream().await;
+    let relay = start_relay(config(addr)).await;
+    let mut client = connect(relay).await;
+
+    let mut ssl_request = 8u32.to_be_bytes().to_vec();
+    ssl_request.extend_from_slice(&80_877_103u32.to_be_bytes());
+    send(&mut client, &ssl_request).await;
+    let frame = timeout(WAIT, client.read_frame()).await.unwrap().unwrap();
+    assert_eq!(&frame.payload[..], b"N");
+    assert!(stays_unconnected(&upstream).await);
+
+    let startup = startup_message("alice", None);
+    send(&mut client, &startup).await;
+    let (mut pg, _) = timeout(WAIT, upstream.accept()).await.unwrap().unwrap();
+    assert_eq!(read_n(&mut pg, startup.len()).await, startup);
+}
+
+#[tokio::test]
+async fn closes_with_1002_on_a_malformed_first_message() {
+    let (upstream, addr) = fake_upstream().await;
+    let relay = start_relay(config(addr)).await;
+    let mut client = connect(relay).await;
+
+    // Protocol 2.0, which PostgreSQL has not spoken since version 14.
+    let mut old = 8u32.to_be_bytes().to_vec();
+    old.extend_from_slice(&131_072u32.to_be_bytes());
+    send(&mut client, &old).await;
+    let frame = timeout(WAIT, client.read_frame()).await.unwrap().unwrap();
+    assert_eq!(close_code(&frame), CLOSE_PROTOCOL_ERROR);
+    assert!(stays_unconnected(&upstream).await);
+}
+
+#[tokio::test]
+async fn never_connects_for_a_client_that_closes_first() {
+    let (upstream, addr) = fake_upstream().await;
+    let relay = start_relay(config(addr)).await;
+    let mut client = connect(relay).await;
+
+    client.write_frame(Frame::close(1000, b"")).await.unwrap();
+    let frame = timeout(WAIT, client.read_frame()).await.unwrap().unwrap();
+    assert_eq!(close_code(&frame), 1000);
+    assert!(stays_unconnected(&upstream).await);
+}
+
+/// A cancel request is one frame and a close right behind it. It reaches PostgreSQL untouched,
+/// and only then the end of the stream.
+#[tokio::test]
+async fn passes_a_cancel_request_through() {
+    let (upstream, addr) = fake_upstream().await;
+    let relay = start_relay(config(addr)).await;
+    let mut client = connect(relay).await;
+
+    let cancel = cancel_request(4242, 0xdead_beef);
+    send(&mut client, &cancel).await;
+    client.write_frame(Frame::close(1000, b"")).await.unwrap();
+
+    let (mut pg, _) = timeout(WAIT, upstream.accept()).await.unwrap().unwrap();
+    let mut got = Vec::new();
+    timeout(WAIT, pg.read_to_end(&mut got)).await.unwrap().unwrap();
+    assert_eq!(got, cancel);
+}
+
+/// Everything sent before a close must reach PostgreSQL, and only then the end of the stream.
 #[tokio::test]
 async fn delivers_everything_sent_before_a_close() {
     let (upstream, addr) = fake_upstream().await;
     let relay = start_relay(config(addr)).await;
     let mut client = connect(relay).await;
 
-    let payload: Vec<u8> = (0..1_000_000u32).map(|i| i as u8).collect();
+    let mut payload = startup_message("alice", None);
+    payload.extend((0..1_000_000u32).map(|i| i as u8));
     // On a task of its own: a megabyte is more than the socket buffers between here and an
     // upstream nobody has accepted yet can hold.
     let sent = payload.clone();
     let writer = tokio::spawn(async move {
         for chunk in sent.chunks(16 * 1024) {
-            client
-                .write_frame(Frame::binary(Payload::Borrowed(chunk)))
-                .await
-                .unwrap();
+            send(&mut client, chunk).await;
         }
         client.write_frame(Frame::close(1000, b"")).await.unwrap();
         client
@@ -78,12 +160,30 @@ async fn closes_with_1003_on_a_text_frame() {
         .unwrap();
     let frame = timeout(WAIT, client.read_frame()).await.unwrap().unwrap();
     assert_eq!(close_code(&frame), CLOSE_UNSUPPORTED_DATA);
+    // PostgreSQL saw nothing of it.
+    assert!(stays_unconnected(&upstream).await);
+}
 
-    // PostgreSQL saw nothing of it, only the end of the stream.
+#[tokio::test]
+async fn closes_with_1003_on_a_text_frame_after_the_startup() {
+    let (upstream, addr) = fake_upstream().await;
+    let relay = start_relay(config(addr)).await;
+    let mut client = connect(relay).await;
+
+    let startup = startup_message("alice", None);
+    send(&mut client, &startup).await;
+    client
+        .write_frame(Frame::text(Payload::Borrowed(b"select 1")))
+        .await
+        .unwrap();
+    let frame = timeout(WAIT, client.read_frame()).await.unwrap().unwrap();
+    assert_eq!(close_code(&frame), CLOSE_UNSUPPORTED_DATA);
+
+    // PostgreSQL saw the startup message and then the end of the stream, nothing of the text.
     let (mut pg, _) = timeout(WAIT, upstream.accept()).await.unwrap().unwrap();
     let mut got = Vec::new();
     timeout(WAIT, pg.read_to_end(&mut got)).await.unwrap().unwrap();
-    assert!(got.is_empty());
+    assert_eq!(got, startup);
 }
 
 #[tokio::test]
@@ -92,19 +192,17 @@ async fn closes_the_websocket_when_upstream_hangs_up() {
     let relay = start_relay(config(addr)).await;
     let mut client = connect(relay).await;
 
-    client
-        .write_frame(Frame::binary(Payload::Borrowed(b"x")))
-        .await
-        .unwrap();
+    let startup = startup_message("alice", None);
+    send(&mut client, &startup).await;
     let (mut pg, _) = timeout(WAIT, upstream.accept()).await.unwrap().unwrap();
     // Read first: a socket closed with unread bytes resets the connection instead of ending it.
-    let mut got = [0u8; 1];
-    pg.read_exact(&mut got).await.unwrap();
-    pg.write_all(b"bye").await.unwrap();
+    read_n(&mut pg, startup.len()).await;
+    let error = server_message(b'E', b"SFATAL\0\0");
+    pg.write_all(&error).await.unwrap();
     drop(pg);
 
     let frame = timeout(WAIT, client.read_frame()).await.unwrap().unwrap();
-    assert_eq!(&frame.payload[..], b"bye");
+    assert_eq!(&frame.payload[..], &error[..]);
     let frame = timeout(WAIT, client.read_frame()).await.unwrap().unwrap();
     assert_eq!(close_code(&frame), 1000);
 }
@@ -117,6 +215,7 @@ async fn closes_with_1011_when_upstream_is_unreachable() {
     let relay = start_relay(config(addr)).await;
     let mut client = connect(relay).await;
 
+    send(&mut client, &startup_message("alice", None)).await;
     let frame = timeout(WAIT, client.read_frame()).await.unwrap().unwrap();
     assert_eq!(close_code(&frame), CLOSE_INTERNAL_ERROR);
 }

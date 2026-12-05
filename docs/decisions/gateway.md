@@ -307,6 +307,15 @@ line, and they are read once, so a renewed certificate takes effect only when th
 is let through, because only a non-browser client omits it, and such a client can forge the header
 anyway. CI runs the suite through the proxy over both `ws://` and `wss://`.
 
+Phase 3's first step reads the startup. The proxy waits for the client's first message before it
+connects to PostgreSQL, so a client that sends nothing, or a first message PostgreSQL would refuse
+(close code 1002), never reaches the database. It answers an `SSLRequest` or `GSSENCRequest` with
+`N` itself. After a `StartupMessage` it finds where each of the server's messages ends, for the
+whole session, and logs the login with its role and database. A cancel request passes through
+unread. The login counts as successful at the first `ReadyForQuery`, not at `AuthenticationOk`:
+PostgreSQL sends `AuthenticationOk` before it checks that the database exists and that the role
+may log in, and the Rust tests against a real server showed a missing database failing after it.
+
 ## Still open
 
 The state database, the token's lifetime and where the browser keeps the token were settled for

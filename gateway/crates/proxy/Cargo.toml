@@ -12,3 +12,11 @@ publish.workspace = true
 postgrejs-gateway-core.workspace = true
 clap.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+fastwebsockets.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tokio = { workspace = true, features = ["process"] }

@@ -100,7 +100,10 @@ postgrejs-gateway --listen 0.0.0.0:8443 --upstream 10.0.0.5:5432 \
   that sends no `Origin` header is not a browser and is let through: such a client could send any
   origin it liked, so only PostgreSQL's own authentication can keep it out.
 - `--listen` defaults to `127.0.0.1:8080`. The proxy prints the address it listens on, and one line
-  for each session opened and closed.
+  for each session opened and closed. It also logs how each login ended, with the role and the
+  database, as `session 3 logged in as alice to shop` or `session 3 login as alice to shop failed`.
+  It connects to PostgreSQL only once the client's first message has arrived, so a WebSocket that
+  sends nothing never reaches the database.
 
 ## Security
 
@@ -115,8 +118,10 @@ application role. For that, keep the queries on a server.
 
 **Encryption is the WebSocket's.** Use a `wss://` address. TLS between the client and PostgreSQL
 is not negotiated over the relay, so `ssl`, `requireSSL` and `sslNegotiation: 'direct'` are
-refused with a relay address, and SCRAM runs without channel binding. The leg from the relay
-to the database is the relay's to protect.
+refused with a relay address, and SCRAM runs without channel binding. Another client that sends
+an `SSLRequest` through `postgrejs-gateway` gets `N` from the proxy itself, as from a server
+without TLS, and goes on unencrypted inside the WebSocket. The leg from the relay to the database
+is the relay's to protect.
 
 ## Authentication
 

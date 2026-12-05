@@ -4,10 +4,8 @@ mod common;
 
 use std::time::Duration;
 
-use common::{WAIT, config, fake_upstream, handshake_over, start_relay, status_line};
-use fastwebsockets::{Frame, Payload};
+use common::{WAIT, config, fake_upstream, handshake_over, read_n, send, start_relay, startup_message, status_line};
 use postgrejs_gateway_core::{Config, Origins};
-use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
@@ -47,14 +45,10 @@ async fn relays_for_a_listed_origin() {
     let mut client = handshake_over(stream, relay, Some("https://app.example.com"))
         .await
         .unwrap();
-    client
-        .write_frame(Frame::binary(Payload::Borrowed(b"hi")))
-        .await
-        .unwrap();
+    let startup = startup_message("alice", None);
+    send(&mut client, &startup).await;
     let (mut pg, _) = timeout(WAIT, upstream.accept()).await.unwrap().unwrap();
-    let mut got = [0u8; 2];
-    pg.read_exact(&mut got).await.unwrap();
-    assert_eq!(&got, b"hi");
+    assert_eq!(read_n(&mut pg, startup.len()).await, startup);
 }
 
 #[tokio::test]
@@ -66,7 +60,8 @@ async fn lets_a_client_without_an_origin_through_an_empty_list() {
     })
     .await;
     let stream = TcpStream::connect(relay).await.unwrap();
-    handshake_over(stream, relay, None).await.unwrap();
+    let mut client = handshake_over(stream, relay, None).await.unwrap();
+    send(&mut client, &startup_message("alice", None)).await;
     timeout(WAIT, upstream.accept()).await.unwrap().unwrap();
 
     let stream = TcpStream::connect(relay).await.unwrap();
