@@ -29,7 +29,7 @@ hyper = { version = "1.13.0", features = ["http1", "server", "client"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 # rustls through tokio-rustls, on ring: see crates/core/src/tls.rs.
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
-rcgen = "0.14.10"
+rcgen = "0.14.11"
 # Ed25519 for the session tokens, and the random session ids and key ids. Already in the tree
 # under rustls, so the tokens add no second crypto library.
 ring = "0.17.14"
