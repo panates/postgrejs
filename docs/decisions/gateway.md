@@ -290,7 +290,8 @@ esbuild does, can come later and needs nothing new from rman.
 2. The proxy in classic mode: `wss`, `Origin` checking, SCRAM passing through, the relay.
 3. Sessions and tokens: the shared store, per-proxy keys, revocation over `NOTIFY`, closing live
    connections. Designed in [gateway-phase3.md](gateway-phase3.md).
-4. The agent binary and the tunnel protocol, with a tunnel to every proxy.
+4. The agent binary and the tunnel protocol, with a tunnel to every proxy. Designed in
+   [gateway-phase4.md](gateway-phase4.md).
 5. The PostgreSQL 18 `oauth` validator.
 6. The agent as a pgrx extension.
 
@@ -378,11 +379,11 @@ the code are in [gateway-config.md](gateway-config.md).
 ## Still open
 
 The state database, the token's lifetime and where the browser keeps the token were settled for
-phase 3 on 2026-12-04: see [gateway-phase3.md](gateway-phase3.md).
+phase 3 on 2026-12-04: see [gateway-phase3.md](gateway-phase3.md). How agents find every proxy
+where DNS does not list them all was settled for phase 4 on 2026-12-05: see
+[gateway-phase4.md](gateway-phase4.md).
 
 
-- How a proxy is told about its peers and about agents in environments without DNS that lists
-  every instance.
 - Certificates for `wss` and for the tunnel: who issues them and how they rotate.
 - Rate limiting and per-role connection limits at the proxy.
 - The product's name.

@@ -1,0 +1,242 @@
+# Gateway phase 4: the agent and the tunnel
+
+Status: decided on 2026-12-05, not built yet. This page fills in the "Agent" and "Several proxies
+from the start" sections of [gateway.md](gateway.md) for phase 4. As in
+[gateway-phase3.md](gateway-phase3.md), each section describes the problem first, then what was
+chosen and why. The list at the end records the decisions themselves.
+
+## What phase 4 delivers, and what it does not
+
+Phase 4 adds `postgrejs-agent`, a second binary that runs next to the database. It dials out to
+the proxies, tells them which databases it serves, and relays the sessions they send it to the
+local PostgreSQL. The database then needs no port open to the proxies, only outbound access to
+them. The proxy learns to relay a login either to an `[[upstream]]`, as it does today, or through
+an agent's tunnel.
+
+Everything the proxy already does stays as it is and applies to agent mode unchanged: the
+`Origin` check, sessions and tokens, revocation, the log. The browser does not know which mode a
+proxy runs in.
+
+Left for later phases: the PostgreSQL 18 `oauth` validator (phase 5), the agent as a pgrx
+extension (phase 6), and choosing a replica for read-only sessions (below).
+
+## The shape of a tunnel
+
+```
+agent ──wss──> proxy :9443        one tunnel per proxy, opened by the agent
+  stream 0     control: registration, heartbeats, the list of proxies, locked roles
+  stream n     one per browser connection: the PostgreSQL bytes, unchanged
+```
+
+**Transport: a WebSocket over TLS.** The agent connects to the proxy's agent listener the way a
+browser connects to its client listener. It shares the TLS and WebSocket code the proxy already
+has, and, unlike a protocol of its own on a raw TLS port, it passes through networks that let only
+HTTPS out, and later through an HTTP `CONNECT` proxy. The agent listener is a port of its own
+(`[agents] listen`, already reserved in the configuration file), so it can have its own firewall
+rules and its own certificate, and a browser can never reach it.
+
+**Multiplexing: yamux inside the WebSocket.** Every browser connection becomes a stream inside the
+agent's tunnel. Streams need flow control: without it one browser that reads slowly fills the
+tunnel's buffers and stalls every other session on it. yamux (the `yamux` crate, from libp2p) has
+per-stream windows, is a fixed and documented format, and is what the agent and the proxy both
+need without writing it again. The alternatives:
+
+- Framing of our own (stream id, type, length) is a page of code until flow control, which is
+  where such protocols get their bugs.
+- A TCP connection per session, with the agent keeping a few spare ones open to each proxy, needs
+  no multiplexing at all: the operating system does the flow control. It costs a handshake and a
+  TLS setup whenever the spares run out, about one round trip more per login under load, and many
+  more connections through firewalls that count them. gateway.md chose a multiplexed tunnel, and
+  this page keeps that choice. The user chose yamux on 2026-12-05.
+
+Stream 0 carries the control messages, as length-prefixed JSON. They are rare and small, and JSON
+keeps them readable in a packet capture and easy to extend. The PostgreSQL bytes in the other
+streams are never wrapped.
+
+## Registering an agent
+
+The agent's first message on stream 0 is a `hello`:
+
+```json
+{
+  "v": 1,
+  "agent": "db-1.internal/4711",
+  "databases": [
+    { "name": "shop", "server_version": "18.1", "role": "primary" },
+    { "name": "accounting", "server_version": "18.1", "role": "primary" }
+  ]
+}
+```
+
+The proxy answers with the protocol version it will speak, the list of proxies (below), or an
+error that closes the tunnel. `v` is the version field gateway.md asked for: a proxy speaks every
+version from the oldest it still supports to its own and picks the highest both sides know, so a
+proxy upgraded before its agents keeps them working.
+
+The agent learns its databases from its own connection to the local server, the same kind of
+connection the role monitor uses: `pg_database` for the names (those it is configured to serve, or
+all that allow connections with `databases = ["*"]`), `version()`, and `pg_is_in_recovery()` for
+primary or replica. It checks again every minute and sends an `update` when anything changed, which
+is how a failover reaches the proxies.
+
+## The registration key
+
+A tunnel is authenticated twice. The agent checks the proxy's certificate like any TLS client,
+against the system's roots or a `ca_file`. The proxy checks the agent's registration key, sent in
+the WebSocket handshake as `Authorization: Bearer <key>`, which an agent can set where a browser
+cannot.
+
+The key has to be bound to the databases it may register. An agent that registers `accounting`
+receives every login to `accounting`. SCRAM still keeps the password from it, but it could accept
+the login itself and read whatever the application then sends. So a key that one team gets for
+its own database must not let it register another team's.
+
+Proposed: the proxy reads its keys from `registration_keys_file`, one per line, each the SHA-256
+of a key followed by the databases it admits:
+
+```
+# sha256 of the key                                                databases
+3f0c9a...e1  shop accounting
+9b2d41...07  *
+```
+
+The proxy keeps only hashes, so the file leaks no key. `postgrejs-gateway agent-key shop` prints a
+new random key and the line to add. A key is revoked by deleting its line, and a `SIGHUP` reload
+closes the tunnels that used it. Every proxy needs the same file, which the deployment that already
+gives them the same configuration file can do.
+
+The alternative is a table in the state database, which every proxy already reads, so a key added
+once works everywhere and needs no reload. It would also make keys plain SQL, like revoking a
+session. It does not work for a single proxy without a state database, so the file comes first;
+a table can be added later without changing the agent.
+
+## Several proxies
+
+gateway.md has the agent resolve the gateway's name to every address and keep a tunnel to each.
+That holds only where DNS lists every proxy, as a Kubernetes headless service does. Behind a load
+balancer the name resolves to one address, and the agent would reach one proxy at random. A browser
+sent to another proxy would find no agent there. gateway.md lists this as still open.
+
+Proposed: the proxies tell the agent about each other. Each proxy with a state database records the
+address agents can reach it at (`[agents] advertise = "10.0.1.7:9443"`) in a new table,
+`gateway.proxies`, refreshes it on the upkeep round that already keeps its key alive, and deletes
+it when it stops; a row not refreshed for two rounds belongs to a proxy that died. The `hello`
+answer and a later `proxies` message carry the current list. The agent keeps one tunnel to every
+address on it, which it reaches through the first, load-balanced, name and then directly. Without a
+state database there is only one proxy, and the name is enough.
+
+A proxy that is shutting down sends `goaway` on every tunnel. The agent stops expecting new streams
+there and lets the open ones finish, and the proxy stops routing new logins to it.
+
+## Routing a login through an agent
+
+A login to `shop` goes to an agent that registered `shop` as a primary. With several such agents,
+for two agents on one host for redundancy, the proxy picks the one with the fewest open streams.
+With no agent for it, the login goes to an `[[upstream]]` that takes `shop`, and with neither it
+gets `3D000`, as today. The configuration design already said a proxy with both routes to the
+agent first, and the user confirmed it on 2026-12-05.
+
+Replicas are registered but not used in phase 4. Choosing one needs the client to say it wants a
+read-only session, and the `StartupMessage` has no standard parameter for it: libpq's
+`target_session_attrs` is decided on the client and never sent. That waits for a design of its own.
+
+On the agent, a new stream is a new connection to the local server, over the Unix socket in
+`[backend] socket` or TCP to `[backend] address`. Its first bytes are the browser's first message,
+and from then on the agent copies bytes both ways, as the proxy does. A cancel request is a stream
+of its own like any other. The proxy routes it by the backend key it saw at login, as the
+`[[upstream]]` path already does, and sends a cancel it has no record of to every agent.
+
+## A connection the server lets in without a password
+
+An agent on the database host connects over the Unix socket, and `pg_hba.conf` often trusts local
+connections: `local all all trust` in many images, or `peer`. Relayed through the agent, a login
+from the internet would then be let in as any role without a password. TCP to `127.0.0.1` has the
+same risk under `host all all 127.0.0.1/32 trust`.
+
+Proposed: the proxy refuses any login the server accepts without asking for a password, in every
+mode. It sees this in the stream it already splits: an `AuthenticationOk` that no other
+authentication request came before. It sends the client the `ErrorResponse` PostgreSQL sends for a
+failed login (`28000`) instead, closes the server connection, and logs why. An operator who really
+wants it, on a network nobody else reaches, sets `allow_passwordless = true`. The agent checks the
+same thing when it starts: it logs in the way a relayed login arrives, as the role of its monitor
+URL but without the password, and warns if the server lets it in.
+
+## Roles locked in PostgreSQL
+
+In classic mode the proxy reads `pg_roles` through `monitor_url`. In agent mode the agent already
+holds a connection to the server, so it runs the same query for the roles the proxies ask about and
+sends `locked` with the roles that can no longer log in; each proxy ends their sessions as the
+monitor does now. The proxy then needs no URL, and no password, for a database it cannot reach.
+
+## Liveness
+
+Each side sends a ping on the control stream every 15 seconds and treats a tunnel silent for 45 as dead. A dead
+tunnel ends its streams: the browser gets close code 1011, and a client with a `reconnect` hook
+connects again, through another tunnel if one is up. The agent reconnects with exponential backoff
+from one second to one minute, with jitter, so a restarted proxy is not hit by every agent at once.
+
+## Configuration
+
+The proxy's `[agents]` section, reserved in [gateway-config.md](gateway-config.md):
+
+```toml
+[agents]
+listen = "0.0.0.0:9443"
+advertise = "10.0.1.7:9443"          # with a state database and several proxies
+registration_keys_file = "/run/secrets/gateway-agent-keys"
+allow_passwordless = false           # applies to [[upstream]] logins as well
+
+[agents.tls]
+cert = "/etc/postgrejs-gateway/tunnel-cert.pem"
+key = "/etc/postgrejs-gateway/tunnel-key.pem"
+```
+
+The agent reads a file of the same kind, with the same rules: flags over `PGAGENT_*` variables over
+the file, strict keys, `version = 1`, `_file` twins for secrets, `--check`, `--print-config`, a
+reload on `SIGHUP`, and the same log format.
+
+```toml
+version = 1
+gateway = "wss://gateway.example.com:9443"
+key_file = "/run/secrets/agent-key"
+# ca_file = "/etc/postgrejs-agent/ca.pem"
+
+[backend]
+socket = "/var/run/postgresql"       # or address = "127.0.0.1:5432"
+databases = ["shop", "accounting"]   # or ["*"]
+monitor_url_file = "/run/secrets/agent-monitor-url"
+
+[log]
+format = "text"
+level = "info"
+```
+
+## Order of work
+
+Each step is one commit after the user approves it, as in phase 3.
+
+1. `crates/protocol`: the control messages, the version negotiation and the registration-key file,
+   with unit tests. No networking.
+2. The proxy's agent listener: the key check, the registry of agents by database, and routing a
+   login through a tunnel stream. The relay works over anything that reads and writes, so a stream
+   and a TCP connection go through the same code. Tested against a fake agent in the Rust tests.
+3. `postgrejs-agent`: dialling, registering, relaying to the local server, reconnecting, its
+   configuration file. Tested against the proxy and the real PostgreSQL in CI, and with
+   `pnpm run test:gateway:agent`, which runs the driver's whole suite through proxy and agent.
+4. Several proxies: `advertise`, `gateway.proxies`, `goaway`.
+5. The passwordless-login refusal, failover updates and locked roles from the agent.
+6. The release: the agent in the binaries job, `docs/BROWSER.md` for agent mode, and gateway.md.
+
+## Decided
+
+The user accepted every proposal on this page on 2026-12-05:
+
+1. **Multiplexing:** yamux streams inside one WebSocket per proxy, not a connection per session.
+2. **Registration keys:** a file of SHA-256 hashes on every proxy, each bound to the databases it
+   may register. A table in the state database may come later.
+3. **Finding the other proxies:** each proxy with a state database advertises its tunnel address
+   in `gateway.proxies` and passes the list to its agents. Without a state database, the name.
+4. **Passwordless logins:** refused in every mode, `[[upstream]]` included, unless
+   `allow_passwordless = true`.
+5. **An agent and an `[[upstream]]` for the same database:** the agent first.
+6. **The agent's variables:** `PGAGENT_*`.
