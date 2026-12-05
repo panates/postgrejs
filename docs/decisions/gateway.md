@@ -369,8 +369,11 @@ now uses the same mechanism, with a 500 ms delay when there is no hook, as befor
 Every option of the proxy can also be given as a `PGGATEWAY_*` environment variable,
 through clap's `env` feature, with the flag winning. It was added after phase 3 because the state
 and monitor URLs can carry a password, and a command line is readable by every user of the
-machine; containers also pass settings this way more often than as arguments. A configuration file
-was set aside until the agent brings more settings than a dozen flat ones.
+machine; containers also pass settings this way more often than as arguments.
+
+A configuration file followed the same day, once the user asked for several upstreams, a reload on
+`SIGHUP` and a JSON log: none of the three fits in flat flags. Its design and what was decided in
+the code are in [gateway-config.md](gateway-config.md).
 
 ## Still open
 

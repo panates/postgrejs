@@ -1,0 +1,1022 @@
+//! The proxy's settings, from flags, `PGGATEWAY_*` variables and the TOML file `--config` names.
+//! A flag wins over its variable, a variable over the file, and the file over the built-in
+//! default. The file's shape and the reasons for it are in docs/decisions/gateway-config.md.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use clap::Parser;
+use postgrejs_gateway_core::log::{Format, Level};
+use postgrejs_gateway_core::{Origins, Upstreams, tls};
+use serde::{Deserialize, Serialize};
+
+/// Relays the PostgreSQL wire protocol from WebSocket clients to PostgreSQL servers.
+///
+/// Every option can also be given as an environment variable, named in brackets after it, or in
+/// the file --config names. A flag wins over its variable, and a variable over the file. A
+/// variable or a file keeps a password in a URL out of the process list, where any user of the
+/// machine can read a command line.
+#[derive(Parser, Debug, Clone, Default)]
+#[command(name = "postgrejs-gateway", version)]
+pub struct Args {
+    /// A TOML configuration file. Only the file named here is read; the proxy searches nowhere.
+    #[arg(long, value_name = "FILE", env = "PGGATEWAY_CONFIG")]
+    pub config: Option<PathBuf>,
+
+    /// Reads the configuration, reports every error in it, and exits without listening.
+    #[arg(long, conflicts_with = "print_config")]
+    pub check: bool,
+
+    /// Prints the configuration in effect as TOML, with passwords replaced by ***, and exits.
+    #[arg(long)]
+    pub print_config: bool,
+
+    /// Address to accept WebSocket connections on. Port 0 picks a free one; the address in use is
+    /// printed to standard output as `listening on ws://<address>` (`wss://` with TLS).
+    /// Default: 127.0.0.1:8080.
+    #[arg(long, env = "PGGATEWAY_LISTEN")]
+    pub listen: Option<String>,
+
+    /// The PostgreSQL server sessions are relayed to, as host:port: the upstream without a
+    /// database, which takes every database no other upstream in the file names.
+    #[arg(long, env = "PGGATEWAY_UPSTREAM")]
+    pub upstream: Option<String>,
+
+    /// A web page origin allowed to connect, such as https://app.example.com. Repeat it for more
+    /// than one, or give `*` to allow any page, for development only. Without it no browser can
+    /// connect; clients that send no Origin header, which browsers always do, still can. The
+    /// environment variable takes a comma-separated list.
+    #[arg(
+        long = "allow-origin",
+        value_name = "ORIGIN",
+        env = "PGGATEWAY_ALLOW_ORIGIN",
+        value_delimiter = ','
+    )]
+    pub allow_origins: Option<Vec<String>>,
+
+    /// PEM file with the certificate chain for wss://, the proxy's own certificate first.
+    #[arg(long, value_name = "FILE", env = "PGGATEWAY_TLS_CERT")]
+    pub tls_cert: Option<PathBuf>,
+
+    /// PEM file with the private key for wss://.
+    #[arg(long, value_name = "FILE", env = "PGGATEWAY_TLS_KEY")]
+    pub tls_key: Option<PathBuf>,
+
+    /// How long a session token is accepted, such as 10m. Units: s, m, h. Default: 10m.
+    #[arg(long, value_name = "DURATION", value_parser = duration, env = "PGGATEWAY_TOKEN_LIFETIME")]
+    pub token_lifetime: Option<Duration>,
+
+    /// How long after a token is issued its connection is sent a fresh one. Shorter than
+    /// --token-lifetime. Default: 6m.
+    #[arg(long, value_name = "DURATION", value_parser = duration, env = "PGGATEWAY_TOKEN_RENEWAL")]
+    pub token_renewal: Option<Duration>,
+
+    /// How long a session outlives its last connection. Default: 30m.
+    #[arg(long, value_name = "DURATION", value_parser = duration, env = "PGGATEWAY_SESSION_IDLE")]
+    pub session_idle: Option<Duration>,
+
+    /// How long a session lives in all, counted from its login. Default: 12h.
+    #[arg(long, value_name = "DURATION", value_parser = duration, env = "PGGATEWAY_SESSION_LIFETIME")]
+    pub session_lifetime: Option<Duration>,
+
+    /// The state database every proxy shares, as a postgres:// URL: a database of its own, never
+    /// the one the proxy relays to. The proxy creates its schema there. Without it, sessions live
+    /// in this proxy's memory, and only one instance may run.
+    #[arg(long, value_name = "URL", env = "PGGATEWAY_STATE_URL", hide_env_values = true)]
+    pub state_url: Option<String>,
+
+    /// A postgres:// URL for the database --upstream relays to, as any role. With it the proxy
+    /// reads pg_roles every --monitor-interval and ends the sessions of roles that can no longer
+    /// log in: NOLOGIN, past VALID UNTIL, or dropped.
+    #[arg(long, value_name = "URL", env = "PGGATEWAY_MONITOR_URL", hide_env_values = true)]
+    pub monitor_url: Option<String>,
+
+    /// How often each upstream's monitor URL is read. Default: 1m.
+    #[arg(long, value_name = "DURATION", value_parser = duration, env = "PGGATEWAY_MONITOR_INTERVAL")]
+    pub monitor_interval: Option<Duration>,
+
+    /// How each log line is written: text, a sentence per line, or json, an object per line.
+    /// Default: text.
+    #[arg(long, value_name = "FORMAT", value_parser = format, env = "PGGATEWAY_LOG_FORMAT")]
+    pub log_format: Option<Format>,
+
+    /// The least severe events written: error, warn, info or debug. Default: info.
+    #[arg(long, value_name = "LEVEL", value_parser = level, env = "PGGATEWAY_LOG_LEVEL")]
+    pub log_level: Option<Level>,
+}
+
+/// The settings in effect, after precedence and defaults.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub listen: String,
+    pub allow_origins: Vec<String>,
+    pub tls: Option<TlsFiles>,
+    pub upstreams: Vec<Upstream>,
+    pub token_lifetime: Duration,
+    pub token_renewal: Duration,
+    pub session_idle: Duration,
+    pub session_lifetime: Duration,
+    pub state_url: Option<String>,
+    pub monitor_interval: Duration,
+    pub log_format: Format,
+    pub log_level: Level,
+}
+
+/// The certificate and key files for `wss://`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlsFiles {
+    pub cert: PathBuf,
+    pub key: PathBuf,
+}
+
+/// One PostgreSQL server, the database it takes (`None`: every other one), and the URL its role
+/// monitor reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upstream {
+    pub database: Option<String>,
+    pub address: String,
+    pub monitor_url: Option<String>,
+}
+
+impl Settings {
+    /// The upstreams as the relay routes them.
+    ///
+    /// # Errors
+    ///
+    /// When two upstreams take the same database, or more than one takes no database.
+    pub fn routes(&self) -> Result<Upstreams, String> {
+        let mut routes = Upstreams::new();
+        for u in &self.upstreams {
+            routes.add(u.database.as_deref(), u.address.clone())?;
+        }
+        Ok(routes)
+    }
+
+    /// The settings as a configuration file, with every password replaced by `***`.
+    pub fn to_toml(&self) -> String {
+        let printed = Printed {
+            version: 1,
+            listen: PrintedListen {
+                address: self.listen.clone(),
+                allow_origins: self.allow_origins.clone(),
+                tls: self.tls.as_ref().map(|t| PrintedTls {
+                    cert: t.cert.display().to_string(),
+                    key: t.key.display().to_string(),
+                }),
+            },
+            upstream: self
+                .upstreams
+                .iter()
+                .map(|u| PrintedUpstream {
+                    database: u.database.clone(),
+                    address: u.address.clone(),
+                    monitor_url: u.monitor_url.as_deref().map(mask),
+                })
+                .collect(),
+            sessions: PrintedSessions {
+                token_lifetime: print_duration(self.token_lifetime),
+                token_renewal: print_duration(self.token_renewal),
+                idle: print_duration(self.session_idle),
+                lifetime: print_duration(self.session_lifetime),
+            },
+            state: self.state_url.as_deref().map(|url| PrintedState { url: mask(url) }),
+            monitor: PrintedMonitor {
+                interval: print_duration(self.monitor_interval),
+            },
+            log: PrintedLog {
+                format: self.log_format.as_str(),
+                level: self.log_level.as_str(),
+            },
+        };
+        toml::to_string(&printed).expect("plain strings and tables serialize")
+    }
+
+    /// The settings that differ from `old` and only take effect after a restart, by their name in
+    /// the file.
+    pub fn needs_restart(&self, old: &Settings) -> Vec<&'static str> {
+        let mut changed = Vec::new();
+        if self.listen != old.listen {
+            changed.push("listen.address");
+        }
+        if self.tls.is_some() != old.tls.is_some() {
+            changed.push("listen.tls");
+        }
+        if self.upstreams != old.upstreams {
+            changed.push("upstream");
+        }
+        if (
+            self.token_lifetime,
+            self.token_renewal,
+            self.session_idle,
+            self.session_lifetime,
+        ) != (
+            old.token_lifetime,
+            old.token_renewal,
+            old.session_idle,
+            old.session_lifetime,
+        ) {
+            changed.push("sessions");
+        }
+        if self.state_url != old.state_url {
+            changed.push("state");
+        }
+        if self.log_format != old.log_format {
+            changed.push("log.format");
+        }
+        changed
+    }
+}
+
+/// Reads the file `args` names, if any, and merges it under `args`.
+///
+/// # Errors
+///
+/// Every error found, each a line naming the setting and, for the file's, the file.
+pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
+    let mut errors = Vec::new();
+    let file = match &args.config {
+        Some(path) => read_file(path, &mut errors)?,
+        None => File::default(),
+    };
+    let at = |key: &str| match &args.config {
+        Some(path) => format!("{key} in {}", path.display()),
+        None => key.to_string(),
+    };
+    let mut file_duration = |key: &str, value: Option<&String>| -> Option<Duration> {
+        value.and_then(|v| match duration(v) {
+            Ok(d) => Some(d),
+            Err(e) => {
+                errors.push(format!("{}: {e}", at(key)));
+                None
+            }
+        })
+    };
+    let token_lifetime = args
+        .token_lifetime
+        .or_else(|| file_duration("sessions.token_lifetime", file.sessions.token_lifetime.as_ref()))
+        .unwrap_or(Duration::from_secs(600));
+    let token_renewal = args
+        .token_renewal
+        .or_else(|| file_duration("sessions.token_renewal", file.sessions.token_renewal.as_ref()))
+        .unwrap_or(Duration::from_secs(360));
+    let session_idle = args
+        .session_idle
+        .or_else(|| file_duration("sessions.idle", file.sessions.idle.as_ref()))
+        .unwrap_or(Duration::from_secs(1800));
+    let session_lifetime = args
+        .session_lifetime
+        .or_else(|| file_duration("sessions.lifetime", file.sessions.lifetime.as_ref()))
+        .unwrap_or(Duration::from_secs(43_200));
+    let monitor_interval = args
+        .monitor_interval
+        .or_else(|| file_duration("monitor.interval", file.monitor.interval.as_ref()))
+        .unwrap_or(Duration::from_secs(60));
+    if token_renewal >= token_lifetime {
+        errors.push("the token renewal must be shorter than the token lifetime".to_string());
+    }
+
+    let log_format = args.log_format.or_else(|| {
+        file.log.format.as_deref().and_then(|f| {
+            f.parse()
+                .map_err(|e| errors.push(format!("{}: {e}", at("log.format"))))
+                .ok()
+        })
+    });
+    let log_level = args.log_level.or_else(|| {
+        file.log.level.as_deref().and_then(|l| {
+            l.parse()
+                .map_err(|e| errors.push(format!("{}: {e}", at("log.level"))))
+                .ok()
+        })
+    });
+
+    let allow_origins = args
+        .allow_origins
+        .clone()
+        .or(file.listen.allow_origins.clone())
+        .unwrap_or_default();
+    if let Err(e) = Origins::new(&allow_origins) {
+        errors.push(format!("allow_origins: {e}"));
+    }
+
+    let file_tls = file.listen.tls.as_ref();
+    let cert = args.tls_cert.clone().or(file_tls.map(|t| t.cert.clone()));
+    let key = args.tls_key.clone().or(file_tls.map(|t| t.key.clone()));
+    let tls = match (cert, key) {
+        (Some(cert), Some(key)) => {
+            if let Err(e) = tls::server_config(&cert, &key) {
+                errors.push(format!("TLS: {e}"));
+            }
+            Some(TlsFiles { cert, key })
+        }
+        (None, None) => None,
+        _ => {
+            errors.push("a TLS certificate needs its key, and a key its certificate".to_string());
+            None
+        }
+    };
+
+    let mut upstreams = Vec::new();
+    for (i, u) in file.upstreams.iter().enumerate() {
+        let key = format!("upstream[{i}].monitor_url");
+        let monitor_url = secret(
+            u.monitor_url.as_ref(),
+            u.monitor_url_file.as_deref(),
+            &at(&key),
+            &mut errors,
+        );
+        upstreams.push(Upstream {
+            database: u.database.clone(),
+            address: u.address.clone(),
+            monitor_url,
+        });
+    }
+    if args.upstream.is_some() || args.monitor_url.is_some() {
+        let i = match upstreams.iter().position(|u| u.database.is_none()) {
+            Some(i) => Some(i),
+            None => match &args.upstream {
+                Some(address) => {
+                    upstreams.push(Upstream {
+                        database: None,
+                        address: address.clone(),
+                        monitor_url: None,
+                    });
+                    Some(upstreams.len() - 1)
+                }
+                None => None,
+            },
+        };
+        match i {
+            Some(i) => {
+                if let Some(address) = &args.upstream {
+                    upstreams[i].address = address.clone();
+                }
+                if let Some(url) = &args.monitor_url {
+                    upstreams[i].monitor_url = Some(url.clone());
+                }
+            }
+            None => errors.push(
+                "--monitor-url is for the upstream without a database, and there is none: give --upstream too".into(),
+            ),
+        }
+    }
+    if upstreams.is_empty() {
+        errors.push("no upstream: pass --upstream, or add an [[upstream]] to the configuration file".to_string());
+    }
+
+    let state_url = match &args.state_url {
+        Some(url) => Some(url.clone()),
+        None => file
+            .state
+            .as_ref()
+            .and_then(|s| secret(s.url.as_ref(), s.url_file.as_deref(), &at("state.url"), &mut errors)),
+    };
+    for (name, url) in
+        std::iter::once(("state URL", &state_url)).chain(upstreams.iter().map(|u| ("monitor URL", &u.monitor_url)))
+    {
+        if let Some(url) = url
+            && let Err(e) = url.parse::<tokio_postgres::Config>()
+        {
+            errors.push(format!("{name} {}: {e}", mask(url)));
+        }
+    }
+
+    let settings = Settings {
+        listen: args
+            .listen
+            .clone()
+            .or(file.listen.address.clone())
+            .unwrap_or_else(|| "127.0.0.1:8080".to_string()),
+        allow_origins,
+        tls,
+        upstreams,
+        token_lifetime,
+        token_renewal,
+        session_idle,
+        session_lifetime,
+        state_url,
+        monitor_interval,
+        log_format: log_format.unwrap_or(Format::Text),
+        log_level: log_level.unwrap_or(Level::Info),
+    };
+    if let Err(e) = settings.routes() {
+        errors.push(e);
+    }
+    if errors.is_empty() { Ok(settings) } else { Err(errors) }
+}
+
+/// Reads a duration such as `90s`, `10m` or `12h`.
+pub fn duration(text: &str) -> Result<Duration, String> {
+    let (number, unit) = text.split_at(text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len()));
+    let n: u64 = number
+        .parse()
+        .map_err(|_| format!("{text} is not a duration such as 10m"))?;
+    let seconds = match unit {
+        "s" => n,
+        "m" => n * 60,
+        "h" => n * 3600,
+        _ => return Err(format!("{text} is not a duration such as 10m: use s, m or h")),
+    };
+    if seconds == 0 {
+        return Err("a duration must be longer than zero".to_string());
+    }
+    Ok(Duration::from_secs(seconds))
+}
+
+fn format(text: &str) -> Result<Format, String> {
+    text.parse()
+}
+
+fn level(text: &str) -> Result<Level, String> {
+    text.parse()
+}
+
+/// A duration as the file writes it, in the largest unit that divides it.
+fn print_duration(d: Duration) -> String {
+    let s = d.as_secs();
+    if s.is_multiple_of(3600) {
+        format!("{}h", s / 3600)
+    } else if s.is_multiple_of(60) {
+        format!("{}m", s / 60)
+    } else {
+        format!("{s}s")
+    }
+}
+
+/// A connection string with its password, in either the URL or the key-value form, replaced by
+/// `***`.
+pub fn mask(url: &str) -> String {
+    let mut out = url.to_string();
+    if let Some(scheme_end) = out.find("://") {
+        let start = scheme_end + 3;
+        let authority_end = out[start..].find(['/', '?']).map_or(out.len(), |i| start + i);
+        if let Some(at) = out[start..authority_end].rfind('@')
+            && let Some(colon) = out[start..start + at].find(':')
+        {
+            out.replace_range(start + colon + 1..start + at, "***");
+        }
+    }
+    let mut from = 0;
+    while let Some(i) = out[from..].find("password=") {
+        let value = from + i + "password=".len();
+        let end = out[value..].find(['&', ' ']).map_or(out.len(), |j| value + j);
+        out.replace_range(value..end, "***");
+        from = value + 3;
+    }
+    out
+}
+
+/// Whether a connection string carries a password.
+fn has_password(url: &str) -> bool {
+    url.parse::<tokio_postgres::Config>()
+        .is_ok_and(|c| c.get_password().is_some())
+}
+
+/// A URL given inline or in a file of its own, `key` and `key_file` in the file.
+fn secret(inline: Option<&String>, file: Option<&Path>, key: &str, errors: &mut Vec<String>) -> Option<String> {
+    match (inline, file) {
+        (Some(_), Some(_)) => {
+            errors.push(format!("{key}: give the URL or its _file, not both"));
+            None
+        }
+        (Some(url), None) => Some(url.clone()),
+        (None, Some(path)) => match std::fs::read_to_string(path) {
+            Ok(text) => Some(text.trim().to_string()),
+            Err(e) => {
+                errors.push(format!("{key}_file: cannot read {}: {e}", path.display()));
+                None
+            }
+        },
+        (None, None) => None,
+    }
+}
+
+/// Reads the configuration file, adding to `errors` what is wrong with it beyond its syntax.
+///
+/// # Errors
+///
+/// When it cannot be read or is not TOML of the expected shape: nothing more can be checked then.
+fn read_file(path: &Path, errors: &mut Vec<String>) -> Result<File, Vec<String>> {
+    let text = std::fs::read_to_string(path).map_err(|e| vec![format!("cannot read {}: {e}", path.display())])?;
+    let file: File = toml::from_str(&text).map_err(|e| vec![format!("{}: {e}", path.display())])?;
+    match file.version {
+        Some(1) => {}
+        Some(v) => errors.push(format!(
+            "{}: version {v} is newer than this proxy reads; it reads version 1",
+            path.display()
+        )),
+        None => errors.push(format!("{}: version = 1 is missing", path.display())),
+    }
+    for (section, set, when) in [
+        ("agents", file.agents.is_some(), "phase 4, the agent"),
+        ("limits", file.limits.is_some(), "a later version"),
+        ("metrics", file.metrics.is_some(), "a later version"),
+    ] {
+        if set {
+            errors.push(format!(
+                "{}: [{section}] is reserved for {when} and not read yet",
+                path.display()
+            ));
+        }
+    }
+    let inline_passwords = file
+        .state
+        .iter()
+        .filter_map(|s| s.url.as_deref())
+        .chain(file.upstreams.iter().filter_map(|u| u.monitor_url.as_deref()))
+        .any(has_password);
+    if inline_passwords && readable_by_others(path) {
+        errors.push(format!(
+            "{} holds a password and other users can read it: chmod 600 it, or move the URL to a url_file",
+            path.display()
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn readable_by_others(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o044 != 0)
+}
+
+#[cfg(not(unix))]
+fn readable_by_others(_: &Path) -> bool {
+    false
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(deny_unknown_fields)]
+struct File {
+    version: Option<i64>,
+    #[serde(default)]
+    listen: ListenSection,
+    #[serde(default, rename = "upstream")]
+    upstreams: Vec<UpstreamSection>,
+    #[serde(default)]
+    sessions: SessionsSection,
+    state: Option<StateSection>,
+    #[serde(default)]
+    monitor: MonitorSection,
+    #[serde(default)]
+    log: LogSection,
+    agents: Option<toml::Value>,
+    limits: Option<toml::Value>,
+    metrics: Option<toml::Value>,
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(deny_unknown_fields)]
+struct ListenSection {
+    address: Option<String>,
+    allow_origins: Option<Vec<String>>,
+    tls: Option<TlsSection>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct TlsSection {
+    cert: PathBuf,
+    key: PathBuf,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct UpstreamSection {
+    database: Option<String>,
+    address: String,
+    monitor_url: Option<String>,
+    monitor_url_file: Option<PathBuf>,
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(deny_unknown_fields)]
+struct SessionsSection {
+    token_lifetime: Option<String>,
+    token_renewal: Option<String>,
+    idle: Option<String>,
+    lifetime: Option<String>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct StateSection {
+    url: Option<String>,
+    url_file: Option<PathBuf>,
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(deny_unknown_fields)]
+struct MonitorSection {
+    interval: Option<String>,
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(deny_unknown_fields)]
+struct LogSection {
+    format: Option<String>,
+    level: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Printed {
+    version: u32,
+    listen: PrintedListen,
+    upstream: Vec<PrintedUpstream>,
+    sessions: PrintedSessions,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<PrintedState>,
+    monitor: PrintedMonitor,
+    log: PrintedLog,
+}
+
+#[derive(Serialize)]
+struct PrintedListen {
+    address: String,
+    allow_origins: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tls: Option<PrintedTls>,
+}
+
+#[derive(Serialize)]
+struct PrintedTls {
+    cert: String,
+    key: String,
+}
+
+#[derive(Serialize)]
+struct PrintedUpstream {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    database: Option<String>,
+    address: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    monitor_url: Option<String>,
+}
+
+#[derive(Serialize)]
+struct PrintedSessions {
+    token_lifetime: String,
+    token_renewal: String,
+    idle: String,
+    lifetime: String,
+}
+
+#[derive(Serialize)]
+struct PrintedState {
+    url: String,
+}
+
+#[derive(Serialize)]
+struct PrintedMonitor {
+    interval: String,
+}
+
+#[derive(Serialize)]
+struct PrintedLog {
+    format: &'static str,
+    level: &'static str,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Writes `text` to a file of this test's own and returns its path, readable by its owner
+    /// only.
+    fn file(name: &str, text: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("postgrejs-gateway-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        chmod(&path, 0o600);
+        path
+    }
+
+    #[cfg(unix)]
+    fn chmod(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(not(unix))]
+    fn chmod(_: &Path, _: u32) {}
+
+    fn with_file(path: PathBuf) -> Args {
+        Args {
+            config: Some(path),
+            ..Args::default()
+        }
+    }
+
+    #[test]
+    fn reads_durations() {
+        assert_eq!(duration("90s"), Ok(Duration::from_secs(90)));
+        assert_eq!(duration("10m"), Ok(Duration::from_secs(600)));
+        assert_eq!(duration("12h"), Ok(Duration::from_secs(43_200)));
+        for bad in ["", "10", "m", "0s", "5d", "1.5h"] {
+            assert!(duration(bad).is_err(), "{bad}");
+        }
+        assert_eq!(print_duration(Duration::from_secs(90)), "90s");
+        assert_eq!(print_duration(Duration::from_secs(600)), "10m");
+        assert_eq!(print_duration(Duration::from_secs(7200)), "2h");
+    }
+
+    #[test]
+    fn masks_passwords_in_either_form() {
+        assert_eq!(mask("postgres://u:s3cret@db:5432/app"), "postgres://u:***@db:5432/app");
+        assert_eq!(mask("postgres://u@db/app"), "postgres://u@db/app");
+        assert_eq!(
+            mask("postgres://db/app?password=s3cret&x=1"),
+            "postgres://db/app?password=***&x=1"
+        );
+        assert_eq!(mask("host=db password=s3cret user=u"), "host=db password=*** user=u");
+        assert_eq!(mask("postgres://db/a@b"), "postgres://db/a@b");
+    }
+
+    #[test]
+    fn takes_the_defaults_with_only_an_upstream() {
+        let args = Args {
+            upstream: Some("db:5432".into()),
+            ..Args::default()
+        };
+        let s = load(&args).unwrap();
+        assert_eq!(s.listen, "127.0.0.1:8080");
+        assert!(s.allow_origins.is_empty() && s.tls.is_none() && s.state_url.is_none());
+        assert_eq!(
+            s.upstreams,
+            [Upstream {
+                database: None,
+                address: "db:5432".into(),
+                monitor_url: None
+            }]
+        );
+        assert_eq!(
+            (s.token_lifetime, s.token_renewal, s.session_idle, s.session_lifetime),
+            (
+                Duration::from_secs(600),
+                Duration::from_secs(360),
+                Duration::from_secs(1800),
+                Duration::from_secs(43_200)
+            )
+        );
+        assert_eq!(s.monitor_interval, Duration::from_secs(60));
+        assert_eq!((s.log_format, s.log_level), (Format::Text, Level::Info));
+    }
+
+    #[test]
+    fn reads_every_setting_from_the_file() {
+        let url_file = file("monitor-url", "postgres://m:pw@a/accounting\n");
+        let path = file(
+            "full.toml",
+            &format!(
+                r#"
+version = 1
+[listen]
+address = "0.0.0.0:9000"
+allow_origins = ["https://app.example.com"]
+
+[[upstream]]
+database = "accounting"
+address = "a:5432"
+monitor_url_file = "{}"
+
+[[upstream]]
+address = "b:5432"
+monitor_url = "postgres://m@b/postgres"
+
+[sessions]
+token_lifetime = "20m"
+token_renewal = "5m"
+idle = "1h"
+lifetime = "24h"
+
+[state]
+url = "postgres://s@state/gateway"
+
+[monitor]
+interval = "30s"
+
+[log]
+format = "json"
+level = "debug"
+"#,
+                url_file.display()
+            ),
+        );
+        let s = load(&with_file(path)).unwrap();
+        assert_eq!(s.listen, "0.0.0.0:9000");
+        assert_eq!(s.allow_origins, ["https://app.example.com"]);
+        assert_eq!(
+            s.upstreams[0].monitor_url.as_deref(),
+            Some("postgres://m:pw@a/accounting")
+        );
+        assert_eq!(s.upstreams[1].database, None);
+        let routes = s.routes().unwrap();
+        assert_eq!(routes.route("accounting"), Some("a:5432"));
+        assert_eq!(routes.route("shop"), Some("b:5432"));
+        assert_eq!(s.token_lifetime, Duration::from_secs(1200));
+        assert_eq!(s.session_lifetime, Duration::from_secs(86_400));
+        assert_eq!(s.state_url.as_deref(), Some("postgres://s@state/gateway"));
+        assert_eq!(s.monitor_interval, Duration::from_secs(30));
+        assert_eq!((s.log_format, s.log_level), (Format::Json, Level::Debug));
+
+        // What --print-config writes reads back as the same settings, passwords aside.
+        let printed = s.to_toml();
+        assert!(printed.contains("postgres://m:***@a/accounting"), "{printed}");
+        assert!(!printed.contains("pw@"), "{printed}");
+        let again = load(&with_file(file("printed.toml", &printed.replace(":***@", ":pw@")))).unwrap();
+        assert_eq!(again, s);
+    }
+
+    /// A flag or variable (clap has merged the two by now) wins over the file; the file over the
+    /// default. A flag fills the upstream without a database.
+    #[test]
+    fn puts_flags_over_the_file() {
+        let path = file(
+            "over.toml",
+            r#"
+version = 1
+listen.address = "0.0.0.0:9000"
+sessions.idle = "1h"
+[[upstream]]
+database = "accounting"
+address = "a:5432"
+[[upstream]]
+address = "b:5432"
+"#,
+        );
+        let args = Args {
+            listen: Some("127.0.0.1:0".into()),
+            upstream: Some("c:5432".into()),
+            monitor_url: Some("postgres://m@c/postgres".into()),
+            ..with_file(path)
+        };
+        let s = load(&args).unwrap();
+        assert_eq!(s.listen, "127.0.0.1:0");
+        assert_eq!(s.session_idle, Duration::from_secs(3600));
+        assert_eq!(s.upstreams.len(), 2);
+        assert_eq!(s.upstreams[1].address, "c:5432");
+        assert_eq!(s.upstreams[1].monitor_url.as_deref(), Some("postgres://m@c/postgres"));
+
+        // No upstream without a database in the file: --upstream adds one.
+        let path = file(
+            "named.toml",
+            "version = 1\n[[upstream]]\ndatabase = \"a\"\naddress = \"a:1\"\n",
+        );
+        let args = Args {
+            upstream: Some("c:5432".into()),
+            ..with_file(path.clone())
+        };
+        assert_eq!(load(&args).unwrap().upstreams.len(), 2);
+        let args = Args {
+            monitor_url: Some("postgres://m@c/postgres".into()),
+            ..with_file(path)
+        };
+        let errors = load(&args).unwrap_err();
+        assert!(errors[0].contains("--monitor-url"), "{errors:?}");
+    }
+
+    #[test]
+    fn reports_every_error_at_once() {
+        let path = file(
+            "errors.toml",
+            r#"
+version = 1
+listen.allow_origins = ["app.example.com"]
+sessions.idle = "5d"
+log.level = "loud"
+[[upstream]]
+address = "a:1"
+[[upstream]]
+address = "b:1"
+[state]
+url = "postgres://s@state/gateway"
+url_file = "/nowhere"
+[metrics]
+listen = "127.0.0.1:9090"
+"#,
+        );
+        let errors = load(&with_file(path.clone())).unwrap_err();
+        let all = errors.join("\n");
+        for expected in [
+            "[metrics] is reserved",
+            "sessions.idle in ",
+            "log.level in ",
+            "allow_origins: ",
+            "state.url in ",
+            "more than one upstream has no database",
+        ] {
+            assert!(all.contains(expected), "{expected} in {all}");
+        }
+        assert!(all.contains(&path.display().to_string()), "{all}");
+    }
+
+    #[test]
+    fn refuses_what_it_cannot_read() {
+        let missing = std::env::temp_dir().join("postgrejs-gateway-no-such-file.toml");
+        assert!(load(&with_file(missing)).unwrap_err()[0].contains("cannot read"));
+
+        let typo = load(&with_file(file("typo.toml", "version = 1\n[listen]\nadress = \"x\"\n"))).unwrap_err();
+        assert!(typo[0].contains("adress"), "{typo:?}");
+
+        let newer = load(&with_file(file("newer.toml", "version = 2\n"))).unwrap_err();
+        assert!(newer[0].contains("version 2 is newer"), "{newer:?}");
+        let none = load(&with_file(file("none.toml", "[[upstream]]\naddress = \"a:1\"\n"))).unwrap_err();
+        assert!(none[0].contains("version = 1 is missing"), "{none:?}");
+
+        let agents = load(&with_file(file(
+            "agents.toml",
+            "version = 1\n[agents]\nlisten = \"x\"\n",
+        )))
+        .unwrap_err();
+        assert!(
+            agents.iter().any(|e| e.contains("[agents] is reserved for phase 4")),
+            "{agents:?}"
+        );
+    }
+
+    #[test]
+    fn checks_the_rest_of_the_settings() {
+        let args = |f: fn(&mut Args)| {
+            let mut a = Args {
+                upstream: Some("db:1".into()),
+                ..Args::default()
+            };
+            f(&mut a);
+            load(&a).unwrap_err().join("\n")
+        };
+        assert!(args(|a| a.upstream = None).contains("no upstream"));
+        assert!(args(|a| a.token_renewal = Some(Duration::from_secs(600))).contains("renewal must be shorter"));
+        assert!(args(|a| a.tls_cert = Some("cert.pem".into())).contains("needs its key"));
+        assert!(args(|a| a.state_url = Some("postgres://h:x/db".into())).contains("state URL"));
+        let path = file(
+            "dup.toml",
+            "version = 1\n[[upstream]]\ndatabase = \"a\"\naddress = \"a:1\"\n[[upstream]]\ndatabase = \"a\"\naddress = \"b:1\"\n",
+        );
+        assert!(load(&with_file(path)).unwrap_err()[0].contains("more than one upstream for database a"));
+        let path = file(
+            "both.toml",
+            "version = 1\n[[upstream]]\naddress = \"a:1\"\nmonitor_url = \"postgres://a\"\nmonitor_url_file = \"/x\"\n",
+        );
+        assert!(load(&with_file(path)).unwrap_err()[0].contains("not both"));
+        let path = file(
+            "gone.toml",
+            "version = 1\n[[upstream]]\naddress = \"a:1\"\nmonitor_url_file = \"/nowhere\"\n",
+        );
+        assert!(load(&with_file(path)).unwrap_err()[0].contains("cannot read /nowhere"));
+        let path = file(
+            "tls.toml",
+            "version = 1\n[[upstream]]\naddress = \"a:1\"\n[listen.tls]\ncert = \"/nowhere\"\nkey = \"/nowhere\"\n",
+        );
+        assert!(load(&with_file(path)).unwrap_err()[0].starts_with("TLS: "));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_a_password_others_can_read() {
+        let text = "version = 1\n[[upstream]]\naddress = \"a:1\"\nmonitor_url = \"postgres://m:s3cret@a/db\"\n";
+        let path = file("open.toml", text);
+        assert!(load(&with_file(path.clone())).is_ok());
+        chmod(&path, 0o644);
+        let errors = load(&with_file(path)).unwrap_err();
+        assert!(errors[0].contains("other users can read it"), "{errors:?}");
+        // Without a password in it the file may be read by anyone.
+        let path = file("open-no-password.toml", &text.replace("m:s3cret@", "m@"));
+        chmod(&path, 0o644);
+        assert!(load(&with_file(path)).is_ok());
+    }
+
+    #[test]
+    fn tells_what_needs_a_restart() {
+        let base = load(&Args {
+            upstream: Some("db:1".into()),
+            ..Args::default()
+        })
+        .unwrap();
+        let mut next = base.clone();
+        next.allow_origins = vec!["https://a.test".into()];
+        next.monitor_interval = Duration::from_secs(5);
+        next.log_level = Level::Debug;
+        assert!(next.needs_restart(&base).is_empty());
+        next.listen = "0.0.0.0:1".into();
+        next.upstreams[0].address = "db:2".into();
+        next.session_idle = Duration::from_secs(5);
+        next.state_url = Some("postgres://s@x/y".into());
+        next.log_format = Format::Json;
+        next.tls = Some(TlsFiles {
+            cert: "c".into(),
+            key: "k".into(),
+        });
+        assert_eq!(
+            next.needs_restart(&base),
+            [
+                "listen.address",
+                "listen.tls",
+                "upstream",
+                "sessions",
+                "state",
+                "log.format"
+            ]
+        );
+    }
+}

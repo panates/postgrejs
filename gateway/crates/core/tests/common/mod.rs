@@ -16,7 +16,7 @@ use hyper::Request;
 use hyper::header::{CONNECTION, HOST, ORIGIN, UPGRADE};
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
-use postgrejs_gateway_core::{Config, Origins, TOKEN_PARAMETER, serve};
+use postgrejs_gateway_core::{Config, Origins, TOKEN_PARAMETER, Upstreams, serve};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsConnector;
@@ -43,7 +43,7 @@ where
 /// A plain `ws://` configuration relaying to `upstream`, allowing any origin.
 pub fn config(upstream: String) -> Config {
     Config {
-        upstream,
+        upstreams: Upstreams::single(upstream),
         origins: Origins::any(),
         tls: None,
         sessions: Default::default(),

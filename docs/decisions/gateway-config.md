@@ -1,6 +1,7 @@
 # postgrejs-gateway: the configuration file
 
-Status: proposal, 2026-12-05. Nothing here is implemented yet.
+Status: implemented on 2026-12-05, except the agent sections, which wait for phase 4. What the
+code settled that this design left open is under "Settled in the code".
 
 Today the proxy takes thirteen flags, each also readable from a `PGGATEWAY_*` environment
 variable. That covers a single proxy in classic mode. A file is needed once the settings stop being
@@ -185,6 +186,24 @@ On 2026-12-05 the user decided that the first version of the file brings both re
 flags, and renewing a certificate would still need a restart.
 
 The same day the user chose several upstreams over one, described above.
+
+## Settled in the code
+
+- A file without `version` is refused, not read as version 1. The key costs one line, and a file
+  that has it can be told apart from one written for a later proxy.
+- "Readable by other users" means readable by the group or by everyone (`mode & 0o044`). A file
+  with a URL that carries no password may be readable by anyone.
+- `--check` reports the file's syntax errors alone, since nothing past a file that does not parse
+  can be checked; once it parses, every other error is reported together.
+- A reload reads the certificate files again even when their names have not changed, which is what
+  renewing a certificate in place needs. It cannot turn TLS on or off: clients would have to change
+  the scheme they connect with, so that is logged as needing a restart, as is `log.format`, which a
+  log collector reading the stream would not expect to change halfway.
+- A cancel request the proxy has no record of goes to every upstream at once. The client hears
+  nothing back either way, so the proxy closes its WebSocket once every server has hung up, and
+  reports a failure only when no server could be reached.
+- The relay learns each backend's key by keeping the body of the server's `BackendKeyData` as it
+  passes, up to 512 bytes: protocol 3.2's key is at most 256.
 
 ## Open questions
 

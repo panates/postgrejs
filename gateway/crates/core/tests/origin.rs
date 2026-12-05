@@ -5,7 +5,8 @@ mod common;
 use std::time::Duration;
 
 use common::{WAIT, config, fake_upstream, handshake_over, read_n, send, start_relay, startup_message, status_line};
-use postgrejs_gateway_core::{Config, Origins};
+use postgrejs_gateway_core::session::Sessions;
+use postgrejs_gateway_core::{Config, Live, Origins, serve_live};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
@@ -71,4 +72,28 @@ async fn lets_a_client_without_an_origin_through_an_empty_list() {
             .is_err()
     );
     assert_untouched(&upstream).await;
+}
+
+/// A reload changes the list for the next handshake.
+#[tokio::test]
+async fn admits_the_origins_it_is_given_while_it_runs() {
+    let (_upstream, addr) = fake_upstream().await;
+    let config = only("https://app.example.com", addr);
+    let live = Live::new(&config);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = listener.local_addr().unwrap();
+    let sessions = Sessions::new(config.sessions);
+    tokio::spawn(serve_live(listener, config, sessions, live.clone()));
+
+    let status = status_line(relay, &upgrade_head(relay, "https://new.example.com")).await;
+    assert!(status.starts_with("HTTP/1.1 403"), "{status}");
+    live.set_origins(Origins::new(["https://new.example.com"]).unwrap());
+    let stream = TcpStream::connect(relay).await.unwrap();
+    assert!(
+        handshake_over(stream, relay, Some("https://new.example.com"))
+            .await
+            .is_ok()
+    );
+    let status = status_line(relay, &upgrade_head(relay, "https://app.example.com")).await;
+    assert!(status.starts_with("HTTP/1.1 403"), "{status}");
 }

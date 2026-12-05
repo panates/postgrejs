@@ -11,7 +11,10 @@ publish.workspace = true
 [dependencies]
 postgrejs-gateway-core.workspace = true
 clap.workspace = true
+serde.workspace = true
 tokio.workspace = true
+tokio-postgres.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 bytes.workspace = true

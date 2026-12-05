@@ -89,8 +89,9 @@ postgrejs-gateway --listen 0.0.0.0:8443 --upstream 10.0.0.5:5432 \
   --tls-cert cert.pem --tls-key key.pem --allow-origin https://app.example.com
 ```
 
-- `--upstream` is the one PostgreSQL server every connection goes to. The client cannot choose
-  another.
+- `--upstream` is the PostgreSQL server connections go to. The client cannot choose another. With
+  several servers, the configuration file below sends each login to the one that takes its
+  database.
 - `--tls-cert` and `--tls-key` turn on `wss://`. They take PEM files: the certificate chain with
   the proxy's own certificate first, and the private key. Without them the proxy serves plain
   `ws://`, and it warns when that address is not a loopback one.
@@ -104,15 +105,83 @@ postgrejs-gateway --listen 0.0.0.0:8443 --upstream 10.0.0.5:5432 \
   database, as `connection 3 logged in as alice to shop, session <id>` or
   `connection 3 login as alice to shop failed`. It connects to PostgreSQL only once the client's
   first message has arrived, so a WebSocket that sends nothing never reaches the database.
+- `--log-format json` writes each log line as a JSON object instead, with the event's name and its
+  facts as fields (`event`, `connection`, `role`, `database`, `session`) and the sentence in
+  `msg`. `--log-level` (`error`, `warn`, `info` or `debug`, default `info`) sets the least severe
+  event written.
 - `--token-lifetime`, `--token-renewal`, `--session-idle` and `--session-lifetime` set how long
   sessions and their tokens live (below). They take a number with `s`, `m` or `h`, and default to
   `10m`, `6m`, `30m` and `12h`.
 - Every option can also come from an environment variable: `PGGATEWAY_` and the flag's
   name in capitals with underscores, such as `PGGATEWAY_UPSTREAM` or
   `PGGATEWAY_STATE_URL`. `PGGATEWAY_ALLOW_ORIGIN` takes a comma-separated list. A
-  flag wins over its variable. A URL with a password belongs in a variable, since any user of the
-  machine can read a process's command line; `--help` lists the variables but never shows the value
-  of the two URL ones.
+  flag wins over its variable. A URL with a password belongs in a variable or in the configuration
+  file, since any user of the machine can read a process's command line; `--help` lists the
+  variables but never shows the value of the two URL ones.
+
+### The configuration file
+
+`--config gateway.toml` (or `PGGATEWAY_CONFIG`) reads the settings from a TOML file. A flag wins
+over its variable, a variable over the file, and the file over the default, so an image can ship a
+file and a deployment can change one value with a variable. The proxy reads only the file it is
+given and searches nowhere else.
+
+```toml
+version = 1
+
+[listen]
+address = "0.0.0.0:8443"
+allow_origins = ["https://app.example.com"]
+
+[listen.tls]
+cert = "/etc/postgrejs-gateway/cert.pem"
+key = "/etc/postgrejs-gateway/key.pem"
+
+[[upstream]]
+database = "accounting"
+address = "10.0.0.5:5432"
+monitor_url_file = "/run/secrets/monitor-accounting"
+
+[[upstream]]
+# No database: every database the other upstreams do not name.
+address = "10.0.0.6:5432"
+
+[sessions]
+token_lifetime = "10m"
+token_renewal = "6m"
+idle = "30m"
+lifetime = "12h"
+
+[state]
+url_file = "/run/secrets/gateway-state-url"
+
+[monitor]
+interval = "1m"
+
+[log]
+format = "text"
+level = "info"
+```
+
+Each `[[upstream]]` takes the logins for its `database`; the one without a `database` takes every
+other. A login for a database no upstream takes gets the error PostgreSQL sends for one that does
+not exist (`3D000`), and the proxy connects nowhere. `--upstream` and `--monitor-url` set the
+upstream without a database. A cancel request goes to the server whose backend it names; when the
+proxy has no connection to that backend, because it runs on another proxy behind the same address,
+the request goes to every upstream, and the server that does not know the key ignores it.
+
+A URL can sit in a file of its own, named by `url_file` or `monitor_url_file`, which is how Docker
+and Kubernetes hand out secrets. The proxy refuses a configuration file that holds a password while
+other users can read it. A misspelt key is an error, and so is a file without `version = 1`.
+
+- `postgrejs-gateway --config gateway.toml --check` reports every error in the configuration and
+  exits without listening.
+- `--print-config` prints the configuration in effect, after flags and variables, with every
+  password replaced by `***`.
+- On `SIGHUP` the proxy reads the file again and applies the origins, the TLS certificate (read
+  from its files again, so a renewed one needs no restart), the monitor interval and the log level.
+  It logs any other change as needing a restart and leaves it alone. A file that no longer parses
+  changes nothing. Windows has no `SIGHUP`.
 
 ### Sessions
 
@@ -145,7 +214,8 @@ every proxy. The proxy does not use TLS to the state database yet, so keep it on
 A role locked in PostgreSQL itself (`NOLOGIN`, past `VALID UNTIL`, or dropped) cannot tell the
 proxy. With `--monitor-url postgres://anyrole@host/db`, a connection to the database the proxy
 relays to, the proxy reads `pg_roles` every `--monitor-interval` (default `1m`) and ends the
-sessions of such a role, closing their connections with `4003`. Any role will do, since `pg_roles`
+sessions of such a role, closing their connections with `4003`. With several upstreams each has its
+own `monitor_url`, and it ends only the sessions of the databases that upstream takes. Any role will do, since `pg_roles`
 is readable by all. Without the flag, such a role keeps its open connections until they close or
 its sessions are ended. A changed password is not seen either way: reading it takes a superuser.
 An application that changes a password and wants the old sessions gone deletes them from the state

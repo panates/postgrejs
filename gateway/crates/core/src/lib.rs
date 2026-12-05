@@ -16,21 +16,28 @@
 //! session closes all of them.
 //!
 //! Before a connection starts, the handshake's `Origin` is checked against [`Origins`]. With a TLS
-//! configuration the relay serves `wss://` (see [`tls`]).
+//! configuration the relay serves `wss://` (see [`tls`]). Both can change while the relay runs,
+//! through [`Live`].
+//!
+//! A login goes to the server [`Upstreams`] names for its database. A cancel request goes to the
+//! server whose backend it names, or to every server when the relay does not know the backend.
 
+pub mod log;
 pub mod monitor;
 mod origin;
 pub mod session;
 pub mod state;
 pub mod tls;
 pub mod token;
+pub mod upstream;
 pub mod wire;
 
 pub use origin::Origins;
+pub use upstream::Upstreams;
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -50,7 +57,8 @@ use tokio::sync::Mutex;
 use tokio::time::Instant;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig;
-use wire::{FirstMessage, Login, Splitter, Startup, first_message_len, login_outcome, parse_first_message};
+use upstream::{BackendKeys, Registered};
+use wire::{BackendKey, FirstMessage, Login, Splitter, Startup, first_message_len, login_outcome, parse_first_message};
 
 /// Any error a connection ends with. Connections log it; nothing above them handles it.
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -58,8 +66,8 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 /// What the relay needs to know. The client never chooses where a connection goes.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// The PostgreSQL server every connection is relayed to, as `host:port`.
-    pub upstream: String,
+    /// The PostgreSQL servers connections are relayed to, by database.
+    pub upstreams: Upstreams,
     /// The browser origins that may connect.
     pub origins: Origins,
     /// Serves `wss://` with this configuration when set, plain `ws://` when not.
@@ -101,7 +109,7 @@ const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_BUFFER: usize = 64 * 1024;
 
 /// Accepts connections on `listener` until it fails, and relays every WebSocket among them to
-/// `config.upstream`. Each connection runs on its own task.
+/// one of `config.upstreams`. Each connection runs on its own task.
 ///
 /// A request that is not a WebSocket upgrade gets `426 Upgrade Required`, and a handshake from an
 /// origin `config.origins` does not allow gets `403 Forbidden`. Every connection writes
@@ -113,10 +121,23 @@ pub async fn serve(listener: TcpListener, config: Config) -> std::io::Result<()>
 
 /// [`serve`] with sessions made by the caller, which can then watch or end them.
 pub async fn serve_with(listener: TcpListener, config: Config, sessions: Arc<Sessions>) -> std::io::Result<()> {
-    let acceptor = config.tls.clone().map(TlsAcceptor::from);
+    let live = Live::new(&config);
+    serve_live(listener, config, sessions, live).await
+}
+
+/// [`serve_with`] with origins and a certificate the caller can change while it runs, through
+/// `live`. `config.origins` and `config.tls` are not read: `live` holds them.
+pub async fn serve_live(
+    listener: TcpListener,
+    config: Config,
+    sessions: Arc<Sessions>,
+    live: Live,
+) -> std::io::Result<()> {
     let shared = Arc::new(Shared {
         config,
+        live,
         sessions,
+        keys: BackendKeys::new(),
         connections: AtomicU64::new(0),
     });
     loop {
@@ -125,31 +146,103 @@ pub async fn serve_with(listener: TcpListener, config: Config, sessions: Arc<Ses
             // Out of file descriptors, a connection reset before it was accepted: neither
             // is a reason to stop serving everyone else.
             Err(e) => {
-                eprintln!("accept failed: {e}");
+                event!(Error, "accept_failed", { error: e.to_string() }, "accept failed: {e}");
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
             }
         };
         let _ = stream.set_nodelay(true);
         let shared = shared.clone();
-        let acceptor = acceptor.clone();
+        let acceptor = shared.live.acceptor();
         tokio::spawn(async move {
             let Some(acceptor) = acceptor else {
                 return serve_http(stream, peer, shared).await;
             };
+            let peer_text = peer.to_string();
             match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
                 Ok(Ok(tls)) => serve_http(tls, peer, shared).await,
-                Ok(Err(e)) => eprintln!("TLS handshake with {peer} failed: {e}"),
-                Err(_) => eprintln!("TLS handshake with {peer} timed out"),
+                Ok(Err(e)) => event!(
+                    Warn, "tls_failed", { peer: peer_text, error: e.to_string() },
+                    "TLS handshake with {peer} failed: {e}"
+                ),
+                Err(_) => event!(
+                    Warn, "tls_timeout", { peer: peer_text },
+                    "TLS handshake with {peer} timed out"
+                ),
             }
         });
     }
 }
 
-/// What every connection of one [`serve_with`] shares.
+/// The settings a running relay can change without dropping a connection: which origins may
+/// connect, and the TLS certificate. A clone is a handle to the same settings.
+#[derive(Clone)]
+pub struct Live {
+    inner: Arc<RwLock<LiveSettings>>,
+}
+
+struct LiveSettings {
+    origins: Origins,
+    tls: Option<TlsAcceptor>,
+}
+
+impl Live {
+    /// The origins and certificate of `config`, as the relay starts with them.
+    pub fn new(config: &Config) -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(LiveSettings {
+                origins: config.origins.clone(),
+                tls: config.tls.clone().map(TlsAcceptor::from),
+            })),
+        }
+    }
+
+    /// Admits these origins from the next handshake on.
+    pub fn set_origins(&self, origins: Origins) {
+        self.inner.write().expect("not poisoned").origins = origins;
+    }
+
+    /// Serves this certificate from the next connection on. Connections already open keep the
+    /// one they were made with.
+    ///
+    /// # Errors
+    ///
+    /// When the relay serves plain `ws://`: turning TLS on takes a restart, because clients would
+    /// have to change the address they connect to.
+    pub fn set_tls(&self, tls: Arc<ServerConfig>) -> Result<(), Error> {
+        let mut live = self.inner.write().expect("not poisoned");
+        if live.tls.is_none() {
+            return Err("the relay serves plain ws://; TLS takes a restart".into());
+        }
+        live.tls = Some(TlsAcceptor::from(tls));
+        Ok(())
+    }
+
+    fn acceptor(&self) -> Option<TlsAcceptor> {
+        self.inner.read().expect("not poisoned").tls.clone()
+    }
+
+    fn allows(&self, origin: Option<&str>) -> bool {
+        self.inner.read().expect("not poisoned").origins.allows(origin)
+    }
+}
+
+impl std::fmt::Debug for Live {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let live = self.inner.read().expect("not poisoned");
+        f.debug_struct("Live")
+            .field("origins", &live.origins)
+            .field("tls", &live.tls.is_some())
+            .finish()
+    }
+}
+
+/// What every connection of one [`serve_live`] shares.
 struct Shared {
     config: Config,
+    live: Live,
     sessions: Arc<Sessions>,
+    keys: Arc<BackendKeys>,
     connections: AtomicU64,
 }
 
@@ -179,8 +272,12 @@ async fn handle(
             .expect("a fixed response is valid"));
     }
     let origin = req.headers().get(header::ORIGIN).map(|v| v.to_str().unwrap_or("?"));
-    if !shared.config.origins.allows(origin) {
-        eprintln!("refused {peer}: origin {} is not allowed", origin.unwrap_or_default());
+    if !shared.live.allows(origin) {
+        let origin = origin.unwrap_or_default();
+        event!(
+            Warn, "origin_refused", { peer: peer.to_string(), origin: origin },
+            "refused {peer}: origin {origin} is not allowed"
+        );
         return Ok(Response::builder()
             .status(StatusCode::FORBIDDEN)
             .body(Empty::new())
@@ -204,15 +301,27 @@ async fn handle(
     let id = shared.connections.fetch_add(1, Ordering::Relaxed) + 1;
     // Written before the 101 goes out, so a client that has its handshake answered can count on
     // the line being there already. The tests count connections this way.
-    eprintln!("connection {id} opened from {peer}");
+    event!(
+        Info, "connection_opened", { connection: id, peer: peer.to_string() },
+        "connection {id} opened from {peer}"
+    );
     tokio::spawn(async move {
         let result = match upgraded.await {
-            Ok(ws) => relay(ws, &shared.config.upstream, id, shared.sessions.clone(), token).await,
+            Ok(ws) => {
+                let route = Route {
+                    upstreams: &shared.config.upstreams,
+                    keys: &shared.keys,
+                };
+                relay(ws, route, id, shared.sessions.clone(), token).await
+            }
             Err(e) => Err(e.into()),
         };
         match result {
-            Ok(()) => eprintln!("connection {id} closed"),
-            Err(e) => eprintln!("connection {id} closed: {e}"),
+            Ok(()) => event!(Info, "connection_closed", { connection: id }, "connection {id} closed"),
+            Err(e) => event!(
+                Info, "connection_closed", { connection: id, error: e.to_string() },
+                "connection {id} closed: {e}"
+            ),
         }
     });
     Ok(response)
@@ -242,14 +351,26 @@ struct Pending {
     joining: Option<String>,
 }
 
-/// Relays one WebSocket, connection number `id`, to a new TCP connection to `upstream` until
-/// either side ends, putting it in a session of `sessions` once it logs in.
+/// Where a connection may go: the servers by database, and the backends with a connection on this
+/// relay, by key.
+#[derive(Debug, Clone, Copy)]
+pub struct Route<'a> {
+    pub upstreams: &'a Upstreams,
+    pub keys: &'a Arc<BackendKeys>,
+}
+
+/// Relays one WebSocket, connection number `id`, to a new TCP connection to the server `route`
+/// names until either side ends, putting it in a session of `sessions` once it logs in.
 ///
 /// The connection to PostgreSQL opens only once the client's first message has arrived, so a
 /// client that sends nothing, or something PostgreSQL would refuse, never reaches it. An
 /// `SSLRequest` or `GSSENCRequest` is declined with `N`, as a server without encryption does: the
 /// WebSocket's own TLS is what protects the client's side. A malformed first message closes the
-/// connection with code 1002.
+/// connection with code 1002. A login for a database no server takes gets the `ErrorResponse`
+/// PostgreSQL sends for one that does not exist, `3D000`, and connects nowhere.
+///
+/// A cancel request goes to the server holding the backend it names, or, when no connection on
+/// this relay has that backend, to every server: one that does not know the key ignores it.
 ///
 /// A `token` from the subprotocol list is checked before PostgreSQL sees anything: a token that
 /// fails, or names a session that has ended, closes the connection with code 4003, and one that
@@ -268,7 +389,7 @@ struct Pending {
 /// message is malformed, or when either connection fails.
 pub async fn relay<S>(
     mut ws: WebSocket<S>,
-    upstream: &str,
+    route: Route<'_>,
     id: u64,
     sessions: Arc<Sessions>,
     token: Option<String>,
@@ -281,8 +402,21 @@ where
     let Some((first, received)) = read_first_message(&mut ws).await? else {
         return Ok(());
     };
-    let pending = match first {
+    let (pending, upstream) = match first {
         FirstMessage::Startup(startup) => {
+            let Some(upstream) = route.upstreams.route(&startup.database) else {
+                let database = &startup.database;
+                event!(
+                    Warn, "unknown_database", { connection: id, role: startup.user, database: database },
+                    "connection {id} refused: no upstream takes database {database}"
+                );
+                let message = format!("database \"{database}\" does not exist");
+                let _ = ws
+                    .write_frame(Frame::binary(Payload::Owned(error_response("3D000", &message))))
+                    .await;
+                let _ = ws.write_frame(Frame::close(1000, b"")).await;
+                return Ok(());
+            };
             let checked = match token {
                 Some(t) => Some(sessions.check(&t).await),
                 None => None,
@@ -290,22 +424,31 @@ where
             let joining = match checked {
                 None => None,
                 Some(Err(session::Refusal::Unavailable)) => {
-                    eprintln!("connection {id} refused: the state database is unavailable");
+                    event!(
+                        Error, "state_unavailable", { connection: id },
+                        "connection {id} refused: the state database is unavailable"
+                    );
                     let _ = ws
                         .write_frame(Frame::close(CLOSE_INTERNAL_ERROR, b"state database unavailable"))
                         .await;
                     return Ok(());
                 }
                 Some(Err(refusal)) => {
-                    eprintln!("connection {id} refused: {refusal}");
                     let reason = refusal.to_string();
+                    event!(
+                        Info, "token_refused", { connection: id, reason: reason },
+                        "connection {id} refused: {refusal}"
+                    );
                     let _ = ws
                         .write_frame(Frame::close(CLOSE_SESSION_ENDED, reason.as_bytes()))
                         .await;
                     return Ok(());
                 }
                 Some(Ok(claims)) if claims.sub != startup.user || claims.aud != startup.database => {
-                    eprintln!("connection {id} refused: its token is for another role or database");
+                    event!(
+                        Warn, "token_mismatch", { connection: id, role: startup.user, database: startup.database },
+                        "connection {id} refused: its token is for another role or database"
+                    );
                     let _ = ws
                         .write_frame(Frame::close(CLOSE_POLICY_VIOLATION, b"token does not match the login"))
                         .await;
@@ -313,13 +456,18 @@ where
                 }
                 Some(Ok(claims)) => Some(claims.sid),
             };
-            Some(Pending { startup, joining })
+            (Some(Pending { startup, joining }), upstream.to_string())
         }
-        _ => {
-            eprintln!("connection {id} is a cancel request");
-            None
+        FirstMessage::Cancel(key) => {
+            event!(Info, "cancel_request", { connection: id }, "connection {id} is a cancel request");
+            match route.keys.find(&key) {
+                Some(upstream) => (None, upstream),
+                None => return broadcast_cancel(ws, route.upstreams, &received).await,
+            }
         }
+        FirstMessage::EncryptionRequest => unreachable!("read_first_message declines these"),
     };
+    let upstream = upstream.as_str();
     // Frames the client sends while this connects wait in the WebSocket's socket and are read
     // afterwards, so a cancel request - one frame followed at once by a close - still reaches
     // PostgreSQL. The Node test relay lost it in three runs of five by dropping queued bytes.
@@ -360,6 +508,9 @@ where
         membership: None,
         renew_at: None,
         renew_due: false,
+        keys: route.keys.clone(),
+        upstream: upstream.to_string(),
+        registered: None,
     }
     .run(tcp_read)
     .await;
@@ -377,6 +528,44 @@ where
         }
     };
     outbound.and(inbound)
+}
+
+/// Sends a cancel request this relay has no record of to every server, and closes the WebSocket
+/// once each has hung up. A server ignores a key that is not its own, so only the one holding the
+/// backend acts on it. This happens when the connection being cancelled runs on another proxy
+/// behind the same address.
+async fn broadcast_cancel<S>(mut ws: WebSocket<S>, upstreams: &Upstreams, request: &[u8]) -> Result<(), Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut sends = tokio::task::JoinSet::new();
+    for address in upstreams.addresses() {
+        let address = address.to_string();
+        let request = request.to_vec();
+        sends.spawn(async move {
+            let mut tcp = TcpStream::connect(&address).await?;
+            tcp.write_all(&request).await?;
+            tcp.shutdown().await?;
+            // The server answers a cancel request by closing the connection.
+            let mut rest = Vec::new();
+            let _ = tokio::time::timeout(CLOSE_GRACE, tcp.read_to_end(&mut rest)).await;
+            Ok::<(), std::io::Error>(())
+        });
+    }
+    let total = sends.len();
+    let mut failed = Vec::new();
+    while let Some(sent) = sends.join_next().await {
+        match sent {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => failed.push(e.to_string()),
+            Err(e) => failed.push(e.to_string()),
+        }
+    }
+    let _ = ws.write_frame(Frame::close(1000, b"")).await;
+    if total > 0 && failed.len() == total {
+        return Err(format!("cannot send the cancel request anywhere: {}", failed.join("; ")).into());
+    }
+    Ok(())
 }
 
 /// Reads the client's binary frames until its first message is complete, and returns that
@@ -509,6 +698,12 @@ struct Outbound<W> {
     renew_at: Option<Instant>,
     /// Set when the token is due but the server is in the middle of a message.
     renew_due: bool,
+    /// Where cancel requests learn which server holds this connection's backend.
+    keys: Arc<BackendKeys>,
+    /// The server this connection is relayed to.
+    upstream: String,
+    /// This connection's backend in `keys`, once the server has sent `BackendKeyData`.
+    registered: Option<Registered>,
 }
 
 /// How a chunk of PostgreSQL's bytes left the connection.
@@ -527,7 +722,7 @@ impl<W: AsyncWrite + Unpin> Outbound<W> {
     async fn run(mut self, mut tcp: OwnedReadHalf) -> Result<(), Error> {
         let mut buf = vec![0u8; READ_BUFFER];
         // A cancel request gets no answer, so there is nothing to split.
-        let mut splitter = self.pending.is_some().then(Splitter::new);
+        let mut splitter = self.pending.is_some().then(|| Splitter::capturing(b'K'));
         let mut ended = None;
         loop {
             let session_ended = async {
@@ -594,7 +789,15 @@ impl<W: AsyncWrite + Unpin> Outbound<W> {
                     }
                 }
                 match splitter.next(chunk, &mut pos)? {
-                    Some(_) => start = Some(pos),
+                    Some(header) => {
+                        if header.kind == b'K'
+                            && self.registered.is_none()
+                            && let Some(key) = BackendKey::parse(splitter.body())
+                        {
+                            self.registered = Some(self.keys.register(key, &self.upstream));
+                        }
+                        start = Some(pos);
+                    }
                     None => break,
                 }
             }
@@ -628,19 +831,27 @@ impl<W: AsyncWrite + Unpin> Outbound<W> {
         {
             let Startup { user, database } = startup;
             if outcome == Login::Failed {
-                eprintln!("connection {id} login as {user} to {database} failed");
+                event!(
+                    Info, "login_failed", { connection: id, role: user, database: database },
+                    "connection {id} login as {user} to {database} failed"
+                );
                 return Ok(Next::Continue);
             }
             let (membership, token) = match self.sessions.join(joining.as_deref(), &user, &database).await {
                 Ok(joined) => joined,
                 Err(refusal) => {
-                    eprintln!("connection {id} logged in as {user} to {database}, but has no session: {refusal}");
+                    event!(
+                        Warn, "no_session",
+                        { connection: id, role: user, database: database, reason: refusal.to_string() },
+                        "connection {id} logged in as {user} to {database}, but has no session: {refusal}"
+                    );
                     return Ok(Next::SessionEnded);
                 }
             };
-            eprintln!(
-                "connection {id} logged in as {user} to {database}, session {}",
-                membership.sid()
+            let sid = membership.sid();
+            event!(
+                Info, "login", { connection: id, role: user, database: database, session: sid },
+                "connection {id} logged in as {user} to {database}, session {sid}"
             );
             let _ = self.joined.set(membership.sid().to_string());
             self.membership = Some(membership);
@@ -668,11 +879,31 @@ impl<W: AsyncWrite + Unpin> Outbound<W> {
     }
 
     async fn end_of_session(self) -> Result<(), Error> {
-        eprintln!("connection {} closed by the end of its session", self.id);
+        let id = self.id;
+        event!(
+            Info, "session_ended", { connection: id },
+            "connection {id} closed by the end of its session"
+        );
         let close = Frame::close(CLOSE_SESSION_ENDED, b"session ended");
         self.writer.lock().await.send(close).await?;
         Ok(())
     }
+}
+
+/// A fatal `ErrorResponse` with SQLSTATE `code`, as PostgreSQL sends when it refuses a login.
+fn error_response(code: &str, message: &str) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (field, value) in [(b'S', "FATAL"), (b'V', "FATAL"), (b'C', code), (b'M', message)] {
+        body.push(field);
+        body.extend_from_slice(value.as_bytes());
+        body.push(0);
+    }
+    body.push(0);
+    let mut msg = Vec::with_capacity(5 + body.len());
+    msg.push(b'E');
+    msg.extend_from_slice(&((4 + body.len()) as u32).to_be_bytes());
+    msg.extend(body);
+    msg
 }
 
 /// A `ParameterStatus` message.

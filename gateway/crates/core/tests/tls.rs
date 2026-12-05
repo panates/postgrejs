@@ -9,9 +9,13 @@ use common::{
     status_line,
 };
 use fastwebsockets::OpCode;
-use postgrejs_gateway_core::{Config, tls};
+use postgrejs_gateway_core::session::Sessions;
+use postgrejs_gateway_core::{Config, Live, serve_live, tls};
 use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
+use tokio_rustls::TlsConnector;
+use tokio_rustls::rustls::pki_types::ServerName;
 
 /// A fresh directory for one test's files.
 fn temp_dir(name: &str) -> PathBuf {
@@ -54,6 +58,40 @@ async fn keeps_serving_after_a_client_that_does_not_speak_tls() {
     let status = status_line(relay, &format!("GET / HTTP/1.1\r\nHost: {relay}")).await;
     assert!(!status.starts_with("HTTP/1.1"), "{status}");
     connect_tls(relay, certs.client.clone()).await;
+}
+
+/// A renewed certificate is served from the next connection on, without a restart.
+#[tokio::test]
+async fn serves_a_certificate_it_is_given_while_it_runs() {
+    let old = self_signed();
+    let new = self_signed();
+    let (_upstream, addr) = fake_upstream().await;
+    let config = Config {
+        tls: Some(old.server.clone()),
+        ..config(addr)
+    };
+    let live = Live::new(&config);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = listener.local_addr().unwrap();
+    let sessions = Sessions::new(config.sessions);
+    tokio::spawn(serve_live(listener, config, sessions, live.clone()));
+
+    let handshake = |client| async move {
+        let stream = TcpStream::connect(relay).await.unwrap();
+        let name = ServerName::try_from("127.0.0.1").unwrap();
+        TlsConnector::from(client).connect(name, stream).await.is_ok()
+    };
+    assert!(handshake(old.client.clone()).await);
+    assert!(!handshake(new.client.clone()).await);
+    live.set_tls(new.server.clone()).unwrap();
+    assert!(handshake(new.client.clone()).await);
+    assert!(!handshake(old.client.clone()).await);
+}
+
+#[test]
+fn will_not_turn_tls_on_while_it_runs() {
+    let live = Live::new(&config(String::new()));
+    assert!(live.set_tls(self_signed().server).is_err());
 }
 
 #[test]

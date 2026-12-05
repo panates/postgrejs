@@ -16,6 +16,7 @@ use tokio::time::Instant;
 
 use crate::state::StateDb;
 use crate::token::{Claims, Signer, TokenError, random_hex, unix_now, verify};
+use crate::upstream::Scope;
 
 /// How long tokens and sessions live.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,7 +170,7 @@ impl Sessions {
                     return;
                 };
                 if let Err(e) = sessions.maintain(&proxy, tick).await {
-                    eprintln!("state database: {e}");
+                    crate::event!(Error, "state_error", { error: e.to_string() }, "state database: {e}");
                 }
             }
         });
@@ -261,17 +262,21 @@ impl Sessions {
         if let Some(store) = &self.store
             && let Err(e) = store.delete_session(sid).await
         {
-            eprintln!("state database: cannot end session {sid}: {e}");
+            crate::event!(
+                Error, "state_error", { session: sid, error: e.to_string() },
+                "state database: cannot end session {sid}: {e}"
+            );
         }
     }
 
-    /// The roles of the sessions this proxy has in memory, each once.
-    pub fn roles(&self) -> Vec<String> {
+    /// The roles of the sessions this proxy has in memory for a database in `scope`, each once.
+    pub fn roles(&self, scope: &Scope) -> Vec<String> {
         let mut roles: Vec<String> = self
             .entries
             .lock()
             .expect("not poisoned")
             .values()
+            .filter(|e| scope.contains(&e.database))
             .map(|e| e.role.clone())
             .collect();
         roles.sort();
@@ -279,14 +284,15 @@ impl Sessions {
         roles
     }
 
-    /// Ends, on every proxy, each session of `role` this proxy has in memory. Returns how many.
-    pub async fn end_role(&self, role: &str) -> usize {
+    /// Ends, on every proxy, each session of `role` for a database in `scope` that this proxy has
+    /// in memory. Returns how many.
+    pub async fn end_role(&self, role: &str, scope: &Scope) -> usize {
         let sids: Vec<String> = self
             .entries
             .lock()
             .expect("not poisoned")
             .iter()
-            .filter(|(_, e)| e.role == role)
+            .filter(|(_, e)| e.role == role && scope.contains(&e.database))
             .map(|(sid, _)| sid.clone())
             .collect();
         for sid in &sids {
@@ -392,7 +398,7 @@ impl Sessions {
             let sids = vec![sid.to_string()];
             tokio::spawn(async move {
                 if let Err(e) = store.touch(&sids).await {
-                    eprintln!("state database: {e}");
+                    crate::event!(Error, "state_error", { error: e.to_string() }, "state database: {e}");
                 }
             });
             return;
@@ -445,7 +451,10 @@ impl Sessions {
                     self.end_here(sid);
                 }
             }
-            Err(e) => eprintln!("state database: cannot check sessions: {e}"),
+            Err(e) => crate::event!(
+                Error, "state_error", { error: e.to_string() },
+                "state database: cannot check sessions: {e}"
+            ),
         }
     }
 }
@@ -486,7 +495,7 @@ fn key_validity(settings: &Settings, tick: Duration) -> Duration {
 }
 
 fn unavailable(e: &crate::Error) -> Refusal {
-    eprintln!("state database: {e}");
+    crate::event!(Error, "state_error", { error: e.to_string() }, "state database: {e}");
     Refusal::Unavailable
 }
 

@@ -100,7 +100,10 @@ impl StateDb {
         let (client, connection) = self.config.connect(NoTls).await?;
         tokio::spawn(async move {
             if let Err(e) = connection.await {
-                eprintln!("state database connection lost: {e}");
+                crate::event!(
+                    Error, "state_error", { error: e.to_string() },
+                    "state database connection lost: {e}"
+                );
             }
         });
         let client = Arc::new(client);
@@ -276,7 +279,12 @@ impl StateDb {
                 if revoked.is_closed() {
                     return;
                 }
-                eprintln!("state database: listening connection lost, connecting again");
+                crate::event!(
+                    Warn,
+                    "state_listen_lost",
+                    {},
+                    "state database: listening connection lost, connecting again"
+                );
                 ended = loop {
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     if revoked.is_closed() {
@@ -284,7 +292,10 @@ impl StateDb {
                     }
                     match db.listen_once(revoked.clone()).await {
                         Ok(ended) => break ended,
-                        Err(e) => eprintln!("state database: cannot listen: {e}"),
+                        Err(e) => crate::event!(
+                            Error, "state_error", { error: e.to_string() },
+                            "state database: cannot listen: {e}"
+                        ),
                     }
                 };
                 if revoked.send(None).is_err() {

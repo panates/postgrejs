@@ -31,8 +31,9 @@ impl std::error::Error for ProtocolError {}
 pub enum FirstMessage {
     /// A `StartupMessage`: a login, with the role and database it names.
     Startup(Startup),
-    /// A `CancelRequest`. Its secret key is its authorization, so it passes through untouched.
-    Cancel,
+    /// A `CancelRequest`. Its secret key is its authorization, so it passes through untouched;
+    /// the relay reads it only to know which server holds the backend.
+    Cancel(BackendKey),
     /// An `SSLRequest` or a `GSSENCRequest`. The relay declines both, as a server without them
     /// does, and the client goes on with a `StartupMessage`.
     EncryptionRequest,
@@ -45,6 +46,28 @@ pub struct Startup {
     pub user: String,
     /// The `database` parameter, or the user when the message has none, as PostgreSQL does.
     pub database: String,
+}
+
+/// A backend's process id and secret key, as `BackendKeyData` hands them to a client at login and
+/// a `CancelRequest` presents them. The key is 4 bytes up to protocol 3.1 and up to 256 from 3.2.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BackendKey {
+    pub pid: u32,
+    pub key: Vec<u8>,
+}
+
+impl BackendKey {
+    /// Reads the body of a `BackendKeyData` message, or the part of a `CancelRequest` after its
+    /// code: the process id, then the key. `None` when it is too short to hold both.
+    pub fn parse(body: &[u8]) -> Option<Self> {
+        if body.len() < 8 {
+            return None;
+        }
+        Some(Self {
+            pid: u32::from_be_bytes(body[..4].try_into().expect("four bytes")),
+            key: body[4..].to_vec(),
+        })
+    }
 }
 
 /// The length of the first message at the start of `buf`, once its 4-byte length has arrived.
@@ -73,7 +96,9 @@ pub fn first_message_len(buf: &[u8]) -> Result<Option<usize>, ProtocolError> {
 pub fn parse_first_message(msg: &[u8]) -> Result<FirstMessage, ProtocolError> {
     let code = u32::from_be_bytes(msg[4..8].try_into().expect("four bytes"));
     match code {
-        CANCEL_REQUEST if msg.len() >= 16 => Ok(FirstMessage::Cancel),
+        CANCEL_REQUEST if msg.len() >= 16 => Ok(FirstMessage::Cancel(
+            BackendKey::parse(&msg[8..]).expect("at least eight bytes after the code"),
+        )),
         SSL_REQUEST | GSSENC_REQUEST if msg.len() == 8 => Ok(FirstMessage::EncryptionRequest),
         // Protocol 3.0 and every minor version after it, 3.2 being PostgreSQL 18's.
         _ if code >> 16 == 3 => parse_startup(&msg[8..]).map(FirstMessage::Startup),
@@ -134,11 +159,32 @@ pub struct Splitter {
     in_body: bool,
     /// The bytes of the current message still to come after `head`.
     left: usize,
+    /// The message type whose bodies are kept, if any.
+    capture: Option<u8>,
+    /// The body of the last message of type `capture`, as far as it has arrived.
+    body: Vec<u8>,
 }
+
+/// The most of a captured body that is kept. `BackendKeyData` is at most 260 bytes.
+const MAX_CAPTURE: usize = 512;
 
 impl Splitter {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A splitter that also keeps the body of each message of type `kind`, for [`Self::body`].
+    pub fn capturing(kind: u8) -> Self {
+        Self {
+            capture: Some(kind),
+            ..Self::default()
+        }
+    }
+
+    /// The body of the message [`Self::next`] last returned, when it was of the type this splitter
+    /// captures. Up to 512 bytes of it.
+    pub fn body(&self) -> &[u8] {
+        &self.body
     }
 
     /// Whether the next byte is the first of a message: where the relay may put one of its own.
@@ -167,8 +213,13 @@ impl Splitter {
             }
             self.in_body = true;
             self.left = self.len() as usize - 4;
+            self.body.clear();
         }
         let take = self.left.min(chunk.len() - *pos);
+        if self.capture == Some(self.head[0]) {
+            let keep = take.min(MAX_CAPTURE - self.body.len());
+            self.body.extend_from_slice(&chunk[*pos..*pos + keep]);
+        }
         *pos += take;
         self.left -= take;
         if self.left > 0 {
@@ -266,8 +317,14 @@ mod tests {
     fn knows_cancel_and_encryption_requests() {
         let mut cancel = 16u32.to_be_bytes().to_vec();
         cancel.extend_from_slice(&CANCEL_REQUEST.to_be_bytes());
-        cancel.extend_from_slice(&[0; 8]);
-        assert_eq!(parse_first_message(&cancel), Ok(FirstMessage::Cancel));
+        cancel.extend_from_slice(&[0, 0, 1, 2, 9, 8, 7, 6]);
+        assert_eq!(
+            parse_first_message(&cancel),
+            Ok(FirstMessage::Cancel(BackendKey {
+                pid: 258,
+                key: vec![9, 8, 7, 6]
+            }))
+        );
         for code in [SSL_REQUEST, GSSENC_REQUEST] {
             let mut msg = 8u32.to_be_bytes().to_vec();
             msg.extend_from_slice(&code.to_be_bytes());
@@ -321,6 +378,34 @@ mod tests {
             assert_eq!(got[0].1, 9);
             assert_eq!(got.last().unwrap().1, stream.len());
         }
+    }
+
+    #[test]
+    fn keeps_the_body_of_the_captured_type_across_reads() {
+        let mut stream = message(b'S', b"a\x00b\x00");
+        stream.extend(message(b'K', &[0, 0, 0, 7, 1, 2, 3, 4]));
+        stream.extend(message(b'Z', b"I"));
+        for cut in 0..=stream.len() {
+            let mut splitter = Splitter::capturing(b'K');
+            let mut key = None;
+            for chunk in [&stream[..cut], &stream[cut..]] {
+                let mut pos = 0;
+                while let Some(h) = splitter.next(chunk, &mut pos).unwrap() {
+                    if h.kind == b'K' {
+                        key = BackendKey::parse(splitter.body());
+                    }
+                }
+            }
+            assert_eq!(
+                key,
+                Some(BackendKey {
+                    pid: 7,
+                    key: vec![1, 2, 3, 4]
+                }),
+                "cut at {cut}"
+            );
+        }
+        assert_eq!(BackendKey::parse(&[0; 7]), None);
     }
 
     #[test]

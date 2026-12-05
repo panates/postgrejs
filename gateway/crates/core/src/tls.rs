@@ -13,7 +13,8 @@ use crate::Error;
 /// A TLS server configuration from a PEM certificate chain (the proxy's certificate first, then
 /// any intermediates) and a PEM private key (PKCS#8, PKCS#1 or SEC1).
 ///
-/// The files are read once. A renewed certificate takes effect when the proxy restarts.
+/// The files are read once, when this is called. A running relay takes a renewed certificate
+/// through [`crate::Live::set_tls`].
 ///
 /// # Errors
 ///
