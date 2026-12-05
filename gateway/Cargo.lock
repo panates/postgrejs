@@ -903,6 +903,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "postgrejs-gateway-protocol"
+version = "3.17.1"
+dependencies = [
+ "base64 0.23.1",
+ "ring",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "postgres-protocol"
 version = "0.6.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"

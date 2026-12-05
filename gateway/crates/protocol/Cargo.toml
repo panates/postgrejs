@@ -1,0 +1,15 @@
+[package]
+name = "postgrejs-gateway-protocol"
+description = "The tunnel protocol between postgrejs-gateway and postgrejs-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true

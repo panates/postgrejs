@@ -227,6 +227,17 @@ Each step is one commit after the user approves it, as in phase 3.
 5. The passwordless-login refusal, failover updates and locked roles from the agent.
 6. The release: the agent in the binaries job, `docs/BROWSER.md` for agent mode, and gateway.md.
 
+## Built so far
+
+Step 1 is `gateway/crates/protocol`. It settled four details the design above left open. The
+`hello` names the oldest version the agent speaks as `min_v` beside `v`, and leaves it out when the
+agent speaks only one; the proxy cannot pick the highest shared version without both ends of the
+agent's range. A message of a type a side does not know is read and ignored, like an unknown
+field, so a later version can add messages without breaking older agents. A key is `pgak_`
+followed by 32 random bytes in base64url, so one pasted into a log or a repository can be found by
+its prefix. The `*` in a key's line stands alone, never next to named databases, because a line
+with both would be read two ways.
+
 ## Decided
 
 The user accepted every proposal on this page on 2026-12-05:
