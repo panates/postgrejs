@@ -201,3 +201,84 @@ jobs:
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
           cat "$name.tar.gz.sha256"
           gh release upload "$TAG" --clobber --repo "$GITHUB_REPOSITORY" "$name.tar.gz" "$name.tar.gz.sha256"
+
+  # The agent as a PostgreSQL 18 extension (gateway/crates/extension), for Linux on x86_64 and
+  # arm64, attached to the same GitHub Release as `postgrejs_agent-<tag>-pg18-<arch>-linux-gnu.tar.gz`
+  # with a `.sha256` of its own, as the validator module is. Built on Ubuntu 22.04 for the same
+  # reason, with pgrx against PGDG's pg_config and headers. The library holds the agent, its
+  # ticket table and its validator. Built there on arm64 it needed libc, libm and libgcc_s, and
+  # GLIBC_2.34 at most (measured on 2026-12-06).
+  extension:
+    name: Extension for ${{ matrix.arch }}
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-22.04 }
+          - { arch: aarch64, os: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      PGRX_PG_CONFIG_PATH: /usr/lib/postgresql/18/bin/pg_config
+    steps:
+      # The release commit `rman version --push` left on the branch, as the binaries job finds it.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+
+      - name: Find the release tag
+        id: tag
+        run: |
+          tag=$(git tag --points-at HEAD --list 'v*' | sort -V | tail -1)
+          if [ -z "$tag" ]; then
+            echo "::error::No v* tag on $(git rev-parse --short HEAD), though the release job published."
+            exit 1
+          fi
+          git checkout -q "$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      # pgrx reads the server's headers through pg_config and runs bindgen, which needs libclang.
+      - name: PostgreSQL 18 headers and libclang
+        run: |
+          sudo install -d -m 0755 /etc/apt/keyrings
+          wget --quiet -O - https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/pgdg.gpg
+          echo "deb [signed-by=/etc/apt/keyrings/pgdg.gpg] http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update
+          sudo apt-get -y install postgresql-server-dev-18 libclang-dev clang
+
+      - name: Setup Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo --version
+
+      - name: Build
+        working-directory: gateway
+        run: |
+          cargo build --release --locked -p postgrejs-agent-extension
+          echo "libraries it links:"
+          objdump -p target/release/libpostgrejs_agent.so | grep NEEDED
+          echo "glibc versions it needs:"
+          objdump -T target/release/libpostgrejs_agent.so | grep -o 'GLIBC_[0-9.]*' | sort -uV
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          name="postgrejs_agent-$TAG-pg18-$ARCH-linux-gnu"
+          mkdir "$name"
+          cp gateway/target/release/libpostgrejs_agent.so "$name/postgrejs_agent.so"
+          tar -czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          cat "$name.tar.gz.sha256"
+          gh release upload "$TAG" --clobber --repo "$GITHUB_REPOSITORY" "$name.tar.gz" "$name.tar.gz.sha256"

@@ -1,6 +1,6 @@
 # Gateway phase 6: the agent inside PostgreSQL
 
-Status: decided on 2026-12-06; steps 1 to 4 are built. This page fills in the sixth item of the phase list in
+Status: decided on 2026-12-06 and built on `dev`. This page fills in the sixth item of the phase list in
 [gateway.md](gateway.md), and the sentence in its "The agent" section that calls the extension "a
 packaging choice, not a second implementation". As in the earlier phase pages, each section first
 describes the problem and then what is proposed and why. The list at the end records the
@@ -181,9 +181,9 @@ Proposed:
 
 Proposed: as for the module in phase 5. The release builds the extension for PostgreSQL 18 on
 Linux, `x86_64` and `aarch64`, on Ubuntu 22.04 for an old glibc. Each archive holds
-`postgrejs_agent.so` and gets a `.sha256`. pgrx links nothing else into the library, so the
-archive needs no packages beside the server. Building it from source needs `cargo-pgrx` and the
-server's headers, and `docs/BROWSER.md` says how.
+`postgrejs_agent.so` and gets a `.sha256`. The library needs nothing beyond what every Linux
+system has, so the archive needs no packages beside the server. Building it from source needs the server's headers
+and libclang, and `docs/BROWSER.md` says how.
 
 ## Set aside
 
@@ -319,6 +319,19 @@ Step 4 runs the driver's suite through the worker: `pnpm run test:gateway:extens
 - **On a Mac**, `gateway/crates/extension/docker-suite.sh` sets up the same server in a container,
   installs Node 22 and the packages there, and runs the suite. On 2026-12-06: 2417 passing and 2
   pending.
+
+Step 5 releases the extension and documents it.
+
+- **The release** gets an `extension` job beside the validator module's, for `x86_64` and
+  `aarch64` on Ubuntu 22.04. It attaches `postgrejs_agent-<tag>-pg18-<arch>-linux-gnu.tar.gz`
+  with a `.sha256`. Built that way on arm64 on 2026-12-06, the library is 3.3 MB, needs `libc`,
+  `libm` and `libgcc_s` and nothing past `GLIBC_2.34`, so it runs on Ubuntu 22.04, Debian 12,
+  RHEL 9 and later, but not on Debian 11. It loaded into PGDG's PostgreSQL 18 on Ubuntu 22.04,
+  and the worker started.
+- **`docs/BROWSER.md`** has a section on the extension: when to choose it over the binary, how to
+  install or build it, every setting and its default, what a reload does, token logins with its
+  own validator, and where it logs.
+- **gateway.md** marks phase 6 done and says how tickets reach the validator in both forms.
 
 ## Decided
 

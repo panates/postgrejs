@@ -76,10 +76,10 @@ proxy, and does not touch PostgreSQL's APIs while relaying, so a single-threaded
 enough and PostgreSQL's lack of thread safety does not come into it.
 
 It ships first as a standalone binary: no restart, and it can run in the same network as a managed
-database. The same crate is later packaged as a pgrx extension for those who want no separate
+database. Phase 6 packaged the same crate as a pgrx extension for those who want no separate
 process. The extension is a packaging choice, not a second implementation.
 
-Configuration is the proxy's address and a registration key; as an extension, two settings in
+Configuration is the proxy's address and a registration key; as an extension, a few settings in
 `postgresql.conf`. The agent registers the database's name, version and whether it is a primary or
 a replica, so the proxy needs no configuration per database and routes writes to the new primary
 after a failover.
@@ -138,11 +138,11 @@ about once a minute, because event triggers do not fire for commands on roles.
 Connecting as a gateway role and running `SET ROLE` was rejected: with raw SQL passing through,
 the user can `RESET ROLE` back to the gateway role. PostgreSQL 18's `oauth` authentication solves it
 properly - `pg_hba.conf` names the method, `oauth_validator_libraries` loads a validator module,
-PostgreSQL validates the token at connect time, and the backend runs as the real user. The validator
-belongs in the agent's extension and checks the session there; the proxies push session openings
-and revocations to the agents over the tunnel, and the extension keeps them in shared memory.
-Phase 5 built the validator first, as a small module of its own that asks the running agent over a
-Unix socket. It needs no restart and no extension; phase 6 moves the lookup into shared memory.
+PostgreSQL validates the token at connect time, and the backend runs as the real user. For each
+login the proxy issues a one-time ticket and hands it to the agent, which keeps it until the
+validator asks. Phase 5 built the validator as a small module of its own that asks the running
+agent over a Unix socket. It needs no restart and no extension. Phase 6 moved the tickets into
+shared memory: the extension keeps them there, and its own validator reads them in the backend.
 
 Before PostgreSQL 18 there is no equally clean path. Token mode is offered on 18 and later; on older
 servers every new connection runs SCRAM again, with the password held in the tab's memory.
@@ -251,7 +251,7 @@ gateway/                   Rust workspace, outside pnpm-workspace.yaml
   crates/core/             relay and session logic
   crates/proxy/            binary postgrejs-gateway
   crates/agent/            binary postgrejs-agent
-  crates/extension/        pgrx extension (later)
+  crates/extension/        pgrx extension: the agent inside PostgreSQL
 ```
 
 ### Tooling
@@ -297,7 +297,8 @@ esbuild does, can come later and needs nothing new from rman.
    [gateway-phase4.md](gateway-phase4.md). Done, on `dev`.
 5. The PostgreSQL 18 `oauth` validator. Designed in [gateway-phase5.md](gateway-phase5.md). Done,
    on `dev`.
-6. The agent as a pgrx extension. Designed in [gateway-phase6.md](gateway-phase6.md).
+6. The agent as a pgrx extension. Designed in [gateway-phase6.md](gateway-phase6.md). Done, on
+   `dev`.
 
 Phase 2 has started. Its first slice is on `dev`: `postgrejs-gateway` relays plain `ws://`
 connections to one PostgreSQL server given on the command line, sends binary frames only, closes on

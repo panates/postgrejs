@@ -430,6 +430,85 @@ const db = new Pool({
 });
 ```
 
+### The agent inside PostgreSQL
+
+On PostgreSQL 18 on Linux, the agent can also run inside the server, as a background worker of
+the `postgrejs_agent` extension. The postmaster starts it with the server, starts it again five
+seconds after it fails, and stops it with the server, so there is no service to install. Token
+logins need no socket either: the worker keeps its tickets in shared memory, and the extension's
+own validator reads them in the backend that is logging in. The worker runs the same code as
+`postgrejs-agent` and the proxy treats it the same way.
+
+It has two costs. The library must be in `shared_preload_libraries`, which takes a restart of the
+server, and a managed PostgreSQL service does not let you load it at all. The binary stays the
+choice there. Run one or the other for a server, never both.
+
+The extension is attached to each GitHub Release for Linux `x86_64` and `aarch64`, as
+`postgrejs_agent-<tag>-pg18-<arch>-linux-gnu.tar.gz` with a `.sha256`. Copy `postgrejs_agent.so`
+into the server's `pg_config --pkglibdir`. To build it instead, from `gateway/` in the
+repository, with Rust, libclang and the server's headers installed (`libclang-dev`, `clang` and
+`postgresql-server-dev-18` on Debian and Ubuntu):
+
+```bash
+PGRX_PG_CONFIG_PATH=/usr/lib/postgresql/18/bin/pg_config cargo build --release -p postgrejs-agent-extension
+```
+
+The build writes `target/release/libpostgrejs_agent.so`; install it as `postgrejs_agent.so`.
+
+Then, in `postgresql.conf`, followed by a restart:
+
+```
+shared_preload_libraries = 'postgrejs_agent'
+postgrejs_agent.gateway = 'wss://gateway.example.com:9443'
+postgrejs_agent.key_file = '/etc/postgresql/postgrejs-agent.key'
+postgrejs_agent.databases = 'shop, accounting'
+```
+
+The settings are the agent's flags under other names. Only a superuser can read them, and all of
+them except `max_tickets` take effect on a reload:
+
+- `gateway`, `ca_file` and `databases` mean what `--gateway`, `--ca-file` and `--database` mean.
+  `databases` is a comma-separated list, or `*`.
+- `key_file` is the only way to give the key; the server's OS user must be able to read the file.
+  A key is never a setting, because a setting can be read from any superuser session and `ALTER
+  SYSTEM` writes it to `postgresql.auto.conf`.
+- `backend_socket` defaults to the server's own socket, the first of `unix_socket_directories` at
+  the server's port. `backend_address` takes `host:port` instead.
+- `monitor_url` defaults to that socket as the server's OS user, to the `postgres` database. That
+  works where `peer` maps the OS user to the role of the same name, as on Debian and Ubuntu.
+- `token_socket` or `token_address` turns token logins on, as `--backend-token-socket` and
+  `--backend-token-address` do.
+- `max_tickets` is how many token logins can wait for the validator at once, 1024 by default,
+  about 240 kB of shared memory. It is read when the server starts. A ticket that finds the table
+  full is dropped, with a warning, and its login falls back to the password.
+
+A reload reads the key file again and follows `log_min_messages`, without stopping the agent. A
+change to any other setting makes the worker exit, and the postmaster starts it again five seconds later with
+the new settings. A reload whose settings have errors changes nothing and logs why. A worker that
+starts with errors in its settings waits for a reload that fixes them.
+
+For token logins, the `pg_hba.conf` line names the extension as its validator, and so does
+`oauth_validator_libraries`:
+
+```
+# TYPE  DATABASE  USER  ADDRESS        METHOD
+local   all       all                  oauth issuer="https://gateway.example.com" scope="postgrejs" validator=postgrejs_agent delegate_ident_mapping=1
+host    all       all   127.0.0.1/32   scram-sha-256
+```
+
+```
+oauth_validator_libraries = 'postgrejs_agent'
+postgrejs_agent.token_socket = '/var/run/postgresql'
+postgrejs_agent.backend_address = '127.0.0.1:5432'
+```
+
+The worker logs to the server's log, each line starting with `postgrejs-agent:`. Errors and
+warnings come out as `WARNING`, the rest as `LOG`, and its debug lines appear when
+`log_min_messages` is `debug1` or lower. The worker is not in `pg_stat_activity`, since it never
+connects to a database. It registers with the proxy as `<host>/postgresql-<pid>`, so the proxy's
+log names its process. A refused ticket is logged by the backend that refused it, with the role,
+the database and the reason.
+
 ## Security
 
 **A relay reachable from the internet makes the database reachable from the internet.** Anyone who
@@ -479,6 +558,9 @@ PostgreSQL 18:
 On every push, CI also runs the full set of WebSocket tests on Node and Bun through the same kind
 of relay: the extended protocol, prepared statements, cursors, `LISTEN`/`NOTIFY`, cancelling and
 pooling. It builds the browser bundle, checks that it imports nothing, and connects with it.
+The whole suite also runs through the proxy alone, over TLS, through `postgrejs-agent`, with
+token logins through the validator module, and through the extension's worker with its own
+validator.
 
 ## What is not available
 
