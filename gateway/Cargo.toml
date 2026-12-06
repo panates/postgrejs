@@ -50,6 +50,9 @@ tokio-postgres = "0.7.19"
 # any task. libp2p's `yamux` speaks the same format but is futures-based and driven from one place.
 tokio-yamux = "0.3.21"
 toml = "1.2.3"
+# The version information, manifest and icon of the Windows executables, from each binary's build.rs.
+# Without `toml`, which reads `[package.metadata.winresource]`: the build scripts set everything.
+winresource = { version = "0.1.34", default-features = false }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
 
 [profile.release]

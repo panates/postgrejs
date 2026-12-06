@@ -723,6 +723,30 @@ jobs:
         shell: bash
         run: cargo build --locked --bin postgrejs-gateway --bin postgrejs-agent
 
+      # What each crate's build.rs embeds (gateway/windows): the version information, the
+      # application manifest, and the gateway's icon. A build script that silently skipped them
+      # would leave an exe that still runs.
+      - name: Check the embedded resources
+        working-directory: gateway
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          foreach ($bin in 'postgrejs-gateway', 'postgrejs-agent') {
+            $exe = "target/debug/$bin.exe"
+            $info = (Get-Item $exe).VersionInfo
+            "$bin`: $($info.ProductName) $($info.ProductVersion), $($info.FileDescription)"
+            if ($info.ProductVersion -ne $version) { throw "$bin reports version '$($info.ProductVersion)', not $version" }
+            if ($info.ProductName -ne 'postgrejs') { throw "$bin's product name is '$($info.ProductName)'" }
+            $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exe))
+            foreach ($setting in 'longPathAware', 'activeCodePage', 'asInvoker') {
+              if (-not $text.Contains($setting)) { throw "$bin's manifest has no $setting" }
+            }
+          }
+          # The icon's images are PNGs, and nothing else in the exe is.
+          $gateway = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes('target/debug/postgrejs-gateway.exe'))
+          if (-not $gateway.Contains("IHDR")) { throw "postgrejs-gateway.exe has no icon" }
+
   # The two ways the release is installed, from an x86_64 musl binary: the container images it
   # pushes (gateway/Dockerfile), and gateway/install.sh with the systemd services, on a runner
   # where systemd really runs. A static binary that does not run in distroless, a listener bound

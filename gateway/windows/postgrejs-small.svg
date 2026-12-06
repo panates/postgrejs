@@ -1,0 +1,13 @@
+<!-- postgrejs-gateway.svg without the arrows and with both shapes larger, for the 16 and 24 pixel
+     sizes of the icon, where the arrows would be a smudge. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- The postgrejs logo, top left. -->
+  <g transform="translate(0 0) scale(1.65)">
+<circle r="48.5" cx="48.5" cy="48.5" fill="#488066"/><g transform="matrix(0.95,0,0,0.95,2.404499912261983,2.463849878311173)"><g fill="#000"><path fill-rule="evenodd" d="M55.591 67.368c0-.505.463-.884.961-.798 1.926.333 3.907.506 5.928.506h5.284a2.6 2.6 0 1 0 0-5.2H62.48c-16.237 0-29.4-13.163-29.4-29.4V15.384a2 2 0 0 1 2-2h18.088c16.9 0 30.6 13.7 30.6 30.6V66.57c0 10.272-8.327 18.6-18.6 18.6h-2.977a6.6 6.6 0 0 1-6.6-6.6zm10.915-15.766a4 4 0 1 0 0-8 4 4 0 0 0 0 8z" clip-rule="evenodd" fill="#ffffff" opacity="1" class=""/><path d="M27.355 18.319a.78.78 0 0 1 .525.742v13.415c0 14.163 8.509 26.338 20.694 31.692.295.13.488.42.488.741v6.424a6.6 6.6 0 0 1-6.6 6.6h-7.45c-12.483 0-22.6-10.118-22.6-22.6V23.288c0-3.343 2.596-6.413 6.285-6.327 2.273.053 5.574.316 8.658 1.358z" fill="#ffffff" opacity="1" class=""/></g></g>
+  </g>
+  <!-- A database, bottom right, in PostgreSQL's blue. -->
+  <g>
+    <path d="M112 138 v90 a70 24 0 0 0 140 0 v-90 z" fill="#336791"/>
+    <ellipse cx="182" cy="138" rx="70" ry="24" fill="#4a86b8"/>
+    <path d="M112 170 a70 24 0 0 0 140 0 M112 200 a70 24 0 0 0 140 0" fill="none" stroke="#ffffff" stroke-width="9"/>
+  </g></svg>
