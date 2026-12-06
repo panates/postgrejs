@@ -254,8 +254,10 @@ proposals above, and what it found:
   worker killed with `SIGKILL`, after which the postmaster restarts the server and the worker
   registers again. A server shutdown was checked by hand: the tunnel ended 117 ms after
   `pg_ctlcluster stop -m fast`.
-- **Left for later:** the agent crate's messages about missing settings name the binary's flags
-  ("pass --gateway"). Inside the server they should name `postgrejs_agent.gateway`.
+- **The errors name the settings.** The agent crate checks the worker's settings as it checks the
+  binary's flags. With `Args.extension` set, a missing setting is reported as "no gateway: set
+  `postgrejs_agent.gateway`" instead of "pass --gateway", and a reload that needs a restart names
+  the changed `postgrejs_agent.*` settings.
 
 **One core is enough.** Measured on 2026-12-06 in one Linux container (Docker Desktop, 8 cores,
 aarch64), with PostgreSQL 18.7, a proxy and its clients in one test process, and the agent pinned to

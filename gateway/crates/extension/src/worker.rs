@@ -72,7 +72,11 @@ async fn serve() -> Stop {
             Some(next) => next,
             None => continue,
         };
-        let changed = next.needs_restart(settings);
+        let changed: Vec<String> = next
+            .needs_restart(settings)
+            .into_iter()
+            .map(config::extension_setting)
+            .collect();
         if changed.is_empty() {
             agent.reload(settings, &next);
         } else {

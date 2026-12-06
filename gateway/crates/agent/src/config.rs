@@ -111,10 +111,11 @@ pub struct Args {
     #[arg(long, value_name = "LEVEL", value_parser = level, env = "PGAGENT_LOG_LEVEL")]
     pub log_level: Option<Level>,
 
-    /// Set by the extension, whose validator reads the tickets itself: token logins then need
-    /// no validator socket, and take none.
+    /// Set by the extension. Its settings are `postgrejs_agent.*` in `postgresql.conf`, which the
+    /// errors then name in place of the flags, and its validator reads the tickets itself: token
+    /// logins need no validator socket, and take none.
     #[arg(skip)]
-    pub validator_built_in: bool,
+    pub extension: bool,
 }
 
 /// The agent's settings, once the flags, the variables and the file are merged and checked.
@@ -321,6 +322,15 @@ impl Settings {
     }
 }
 
+/// The extension's setting for `key`, a key of the configuration file as [`load`]'s errors
+/// and [`Settings::needs_restart`] name it: `backend.databases` is `postgrejs_agent.databases`.
+pub fn extension_setting(key: &str) -> String {
+    match key.strip_prefix("backend.").unwrap_or(key) {
+        "backend" => "postgrejs_agent.backend_socket/backend_address".to_string(),
+        key => format!("postgrejs_agent.{key}"),
+    }
+}
+
 /// Merges the flags and variables in `args` with the file `args.config` names, and checks the
 /// result.
 ///
@@ -334,9 +344,19 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
         Some(path) => read_file(path, &mut errors)?,
         None => File::default(),
     };
+    let extension = args.extension;
     let at = |key: &str| match &args.config {
+        _ if extension => extension_setting(key),
         Some(path) => format!("{key} in {}", path.display()),
         None => key.to_string(),
+    };
+    // What to do about a missing setting: `flags` for the binary, the setting for the extension.
+    let missing = |what: &str, flags: &str, key: &str| {
+        if extension {
+            format!("no {what}: set {}", extension_setting(key))
+        } else {
+            format!("no {what}: {flags}")
+        }
     };
 
     let gateway = match args.gateway.as_ref().or(file.gateway.as_ref()) {
@@ -348,7 +368,11 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
             }
         },
         None => {
-            errors.push("no gateway: pass --gateway, or set gateway in the configuration file".to_string());
+            errors.push(missing(
+                "gateway",
+                "pass --gateway, or set gateway in the configuration file",
+                "gateway",
+            ));
             None
         }
     };
@@ -366,7 +390,11 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
             None
         }
         None if args.key.is_none() && key_file.is_none() => {
-            errors.push("no registration key: set PGAGENT_KEY, or pass --key-file".to_string());
+            errors.push(missing(
+                "registration key",
+                "set PGAGENT_KEY, or pass --key-file",
+                "key_file",
+            ));
             None
         }
         None => None,
@@ -375,9 +403,9 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
     let ca_file = args.ca_file.clone().or(file.ca_file.clone());
     if let Some(path) = &ca_file {
         if gateway.as_ref().is_some_and(|g| !g.tls) {
-            errors.push("ca_file is for a wss:// gateway; this one is ws://".to_string());
+            errors.push(format!("{} is for a wss:// gateway; this one is ws://", at("ca_file")));
         } else if let Err(e) = crate::dial::ca_roots(path) {
-            errors.push(e);
+            errors.push(format!("{}: {e}", at("ca_file")));
         }
     }
 
@@ -398,10 +426,11 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
         (Some(path), None) => Some(Backend::Socket(path)),
         (None, Some(address)) => Some(Backend::Address(address)),
         (None, None) => {
-            errors.push(
-                "no backend: pass --backend-socket or --backend-address, or set [backend] socket or address"
-                    .to_string(),
-            );
+            errors.push(missing(
+                "backend",
+                "pass --backend-socket or --backend-address, or set [backend] socket or address",
+                "backend",
+            ));
             None
         }
     };
@@ -447,10 +476,8 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
         }
     };
     match (&token_backend, &validator) {
-        (_, Some(_)) if args.validator_built_in => {
-            errors.push("the built-in validator needs no validator socket".to_string())
-        }
-        (Some(_), None) if cfg!(unix) && !args.validator_built_in => errors.push(
+        (_, Some(_)) if extension => errors.push("the built-in validator needs no validator socket".to_string()),
+        (Some(_), None) if cfg!(unix) && !extension => errors.push(
             "token logins need the validator socket: pass --validator-socket, or set [validator] socket".to_string(),
         ),
         (None, Some(_)) => errors.push(
@@ -481,7 +508,13 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
             names => Some(Grant::Only(names.to_vec())),
         },
         None => {
-            errors.push("no databases: pass --database, or set [backend] databases; * relays to every one".to_string());
+            errors.push(
+                missing(
+                    "databases",
+                    "pass --database, or set [backend] databases",
+                    "backend.databases",
+                ) + "; * relays to every one",
+            );
             None
         }
     };
@@ -502,8 +535,11 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
             }
         }
         None if args.monitor_url.is_none() && file.backend.monitor_url_file.is_none() => errors.push(
-            "no monitor URL: pass --monitor-url, or set [backend] monitor_url; the agent reads its databases through it"
-                .to_string(),
+            missing(
+                "monitor URL",
+                "pass --monitor-url, or set [backend] monitor_url",
+                "backend.monitor_url",
+            ) + "; the agent reads its databases through it",
         ),
         None => {}
     }
@@ -987,7 +1023,7 @@ mod tests {
         // The extension's validator reads the tickets itself, and takes no socket.
         let s = load(&Args {
             backend_token_address: Some("127.0.0.1:5433".into()),
-            validator_built_in: true,
+            extension: true,
             ..flags()
         })
         .unwrap();
@@ -998,7 +1034,7 @@ mod tests {
         let errors = load(&Args {
             backend_token_address: Some("127.0.0.1:5433".into()),
             validator_socket: Some("/tmp/v.sock".into()),
-            validator_built_in: true,
+            extension: true,
             ..flags()
         })
         .unwrap_err();
@@ -1015,6 +1051,68 @@ mod tests {
             [
                 "give token logins a socket or an address, not both",
                 "validator group and uid need a validator socket"
+            ]
+        );
+    }
+
+    #[test]
+    fn names_the_extensions_settings() {
+        let extension = Args {
+            extension: true,
+            ..Args::default()
+        };
+        assert_eq!(
+            load(&extension).unwrap_err(),
+            [
+                "no gateway: set postgrejs_agent.gateway",
+                "no registration key: set postgrejs_agent.key_file",
+                "no backend: set postgrejs_agent.backend_socket/backend_address",
+                "no databases: set postgrejs_agent.databases; * relays to every one",
+                "no monitor URL: set postgrejs_agent.monitor_url; the agent reads its databases through it",
+            ]
+        );
+        let errors = load(&Args {
+            gateway: Some("http://nowhere".into()),
+            ca_file: Some("/nowhere.pem".into()),
+            databases: Some(vec![]),
+            extension: true,
+            ..flags()
+        })
+        .unwrap_err();
+        assert!(errors[0].starts_with("postgrejs_agent.gateway: "), "{errors:?}");
+        assert!(
+            errors[1].starts_with("postgrejs_agent.ca_file: cannot read certificates from /nowhere.pem"),
+            "{errors:?}"
+        );
+        assert_eq!(
+            errors[2],
+            "postgrejs_agent.databases: name a database, or * for every one"
+        );
+        let errors = load(&Args {
+            gateway: Some("ws://gw:9443".into()),
+            ca_file: Some("/nowhere.pem".into()),
+            extension: true,
+            ..flags()
+        })
+        .unwrap_err();
+        assert_eq!(
+            errors,
+            ["postgrejs_agent.ca_file is for a wss:// gateway; this one is ws://"]
+        );
+        // What a reload says needs a restart, in the extension's words.
+        assert_eq!(
+            [
+                "gateway",
+                "backend",
+                "backend.token_socket/token_address",
+                "backend.monitor_url"
+            ]
+            .map(extension_setting),
+            [
+                "postgrejs_agent.gateway",
+                "postgrejs_agent.backend_socket/backend_address",
+                "postgrejs_agent.token_socket/token_address",
+                "postgrejs_agent.monitor_url",
             ]
         );
     }

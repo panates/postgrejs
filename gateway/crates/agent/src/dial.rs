@@ -84,11 +84,11 @@ impl Drop for Tunnel {
 pub fn ca_roots(path: &Path) -> Result<RootCertStore, String> {
     let certs = CertificateDer::pem_file_iter(path)
         .and_then(|certs| certs.collect::<Result<Vec<_>, _>>())
-        .map_err(|e| format!("ca_file: cannot read certificates from {}: {e}", path.display()))?;
+        .map_err(|e| format!("cannot read certificates from {}: {e}", path.display()))?;
     let mut roots = RootCertStore::empty();
     let (added, _) = roots.add_parsable_certificates(certs);
     if added == 0 {
-        return Err(format!("ca_file: {} holds no certificate", path.display()));
+        return Err(format!("{} holds no certificate", path.display()));
     }
     Ok(roots)
 }
@@ -101,7 +101,7 @@ pub fn ca_roots(path: &Path) -> Result<RootCertStore, String> {
 /// When `ca_file` cannot be read, or the system has no certificates to offer.
 pub fn client_config(ca_file: Option<&Path>) -> Result<Arc<ClientConfig>, String> {
     let roots = match ca_file {
-        Some(path) => ca_roots(path)?,
+        Some(path) => ca_roots(path).map_err(|e| format!("ca_file: {e}"))?,
         None => {
             let found = rustls_native_certs::load_native_certs();
             let mut roots = RootCertStore::empty();

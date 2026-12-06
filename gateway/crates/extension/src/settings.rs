@@ -133,7 +133,7 @@ pub fn args() -> Args {
         monitor_url,
         backend_token_socket: text(&TOKEN_SOCKET).map(PathBuf::from),
         backend_token_address: text(&TOKEN_ADDRESS),
-        validator_built_in: true,
+        extension: true,
         ..Args::default()
     }
 }
