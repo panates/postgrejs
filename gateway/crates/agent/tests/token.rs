@@ -235,7 +235,15 @@ async fn binds_the_validator_socket() {
     let mut chatty = UnixStream::connect(&path).await.unwrap();
     chatty.write_all(&[b'x'; 2048]).await.unwrap();
     let mut nothing = Vec::new();
-    timeout(WAIT, chatty.read_to_end(&mut nothing)).await.unwrap().unwrap();
+    let read = timeout(WAIT, chatty.read_to_end(&mut nothing)).await.unwrap();
+    // Closed with the question unread, the socket ends on macOS and is reset on Linux.
+    assert!(
+        matches!(read, Ok(0))
+            || read
+                .as_ref()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionReset),
+        "{read:?}"
+    );
     assert!(nothing.is_empty());
     assert_eq!(ask(&path, "t", "alice", "shop").await, b"ok\0postgrejs-gateway:s\0");
 
