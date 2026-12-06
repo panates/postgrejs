@@ -5,7 +5,8 @@
 # route, which pg_hba.conf sends to the extension's own validator, except for the database
 # postgrejs_full, which it rejects there. The table holds 16 tickets, so that a test can fill it
 # with logins to that database. A second server, on port 5433, loads the library as its validator
-# alone.
+# alone. The role postgrejs_scram logs in over 127.0.0.1 with a SCRAM password, over TLS with
+# Debian's own certificate, for the test that binds SCRAM to it.
 #
 #   gateway/crates/extension/docker-test.sh
 #   gateway/crates/extension/docker-test.sh registers   # only the tests whose names match
@@ -47,11 +48,13 @@ listen_addresses = '"'"'127.0.0.1,::1'"'"'
 shared_preload_libraries = '"'"'postgrejs_agent'"'"'
 oauth_validator_libraries = '"'"'postgrejs_agent'"'"'
 postgrejs_agent.max_tickets = 16
+ssl = on
 EOF
     cat > $conf/pg_hba.conf <<EOF
 local all all trust
 host  postgrejs_full all ::1/128 reject
 host  all all ::1/128      oauth issuer="https://gateway.test" scope="postgrejs" validator=postgrejs_agent delegate_ident_mapping=1
+host  all postgrejs_scram 127.0.0.1/32 scram-sha-256
 host  all all 127.0.0.1/32 trust
 EOF
     pg_ctlcluster 18 main start
@@ -70,6 +73,8 @@ EOF
     PGGATEWAY_TEST_REJECTED_DATABASE=postgrejs_full \
       cargo test --locked -p postgrejs-agent --test extension -- "$@" \
       || { tail -n 40 /var/log/postgresql/postgresql-18-main.log; exit 1; }
+    PGGATEWAY_TEST_PG=127.0.0.1:5432 PGGATEWAY_TEST_SCRAM_ROLE=postgrejs_scram \
+      cargo test --locked -p postgrejs-gateway-core --test pg_tls
     echo "----- The server log -----"
     grep -E "postgrejs.agent" /var/log/postgresql/postgresql-18-main.log
   ' docker-test "$@"

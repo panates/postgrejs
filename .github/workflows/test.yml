@@ -637,7 +637,8 @@ jobs:
       # which pg_hba.conf sends to the extension's own validator, except for the database
       # postgrejs_full, which it rejects there. The table holds 16 tickets, so that a test can
       # fill it with logins to that database. A second server, on port 5433, loads the library as
-      # its validator alone.
+      # its validator alone. The role postgrejs_scram logs in over 127.0.0.1 with a SCRAM
+      # password, over TLS with the server's own certificate, for the test that binds SCRAM to it.
       - name: Build and preload the extension
         working-directory: gateway
         run: |
@@ -649,11 +650,13 @@ jobs:
             "shared_preload_libraries = 'postgrejs_agent'" \
             "oauth_validator_libraries = 'postgrejs_agent'" \
             "postgrejs_agent.max_tickets = 16" \
+            "ssl = on" \
             | sudo tee -a $conf/postgresql.conf
           printf '%s\n' \
             'local all all trust' \
             'host postgrejs_full all ::1/128 reject' \
             'host all all ::1/128 oauth issuer="https://gateway.test" scope="postgrejs" validator=postgrejs_agent delegate_ident_mapping=1' \
+            'host all postgrejs_scram 127.0.0.1/32 scram-sha-256' \
             'host all all 127.0.0.1/32 trust' \
             | sudo tee $conf/pg_hba.conf
           sudo systemctl restart postgresql
@@ -681,6 +684,13 @@ jobs:
           PGGATEWAY_TEST_UNLOADED_PG: 127.0.0.1:5433
           PGGATEWAY_TEST_UNLOADED_ROUTE: '[::1]:5433'
           PGGATEWAY_TEST_REJECTED_DATABASE: postgrejs_full
+
+      - name: Bind SCRAM to the server's certificate
+        working-directory: gateway
+        run: cargo test --locked -p postgrejs-gateway-core --test pg_tls
+        env:
+          PGGATEWAY_TEST_PG: 127.0.0.1:5432
+          PGGATEWAY_TEST_SCRAM_ROLE: postgrejs_scram
 
   # The release builds both binaries for Windows as well, and nothing else here builds them there:
   # the agent's Unix socket, SIGHUP and file permissions each have a fallback that only a Windows

@@ -2,7 +2,8 @@
 //! which check the certificate. Most cases run against a fake server in the test, which answers
 //! the `SSLRequest` as told and then refuses the login with a message that says whether it came
 //! over TLS. One test runs against the PostgreSQL that `PGGATEWAY_TEST_PG` names, when it has
-//! `ssl = on`.
+//! `ssl = on`, and one binds SCRAM to that server's certificate when `PGGATEWAY_TEST_SCRAM_ROLE`
+//! names a role `pg_hba.conf` asks a SCRAM password of over 127.0.0.1.
 
 mod common;
 
@@ -209,6 +210,131 @@ async fn says_what_is_wrong_with_a_ca_file() {
     assert!(error.ends_with("holds no certificate"), "{error}");
 }
 
+/// Reads one message of the extended kind (type byte, length, body) from `stream`.
+async fn read_message<S: AsyncRead + Unpin>(stream: &mut S) -> std::io::Result<(u8, Vec<u8>)> {
+    let mut head = [0u8; 5];
+    stream.read_exact(&mut head).await?;
+    let mut body = vec![0u8; (u32::from_be_bytes(head[1..].try_into().unwrap()) as usize).saturating_sub(4)];
+    stream.read_exact(&mut body).await?;
+    Ok((head[0], body))
+}
+
+/// A server that takes one TLS connection with `tls`, asks for SCRAM with channel binding, and
+/// refuses the login with the mechanism the client chose and the `c=` its last message carried.
+async fn scram_server(tls: Arc<ServerConfig>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // A client that gives up halfway ends the exchange early, which is no failure here.
+    tokio::spawn(async move { scram_exchange(listener, tls).await.ok() });
+    port
+}
+
+async fn scram_exchange(listener: TcpListener, tls: Arc<ServerConfig>) -> std::io::Result<()> {
+    let (mut tcp, _) = listener.accept().await?;
+    let mut head = [0u8; 8];
+    tcp.read_exact(&mut head).await?;
+    tcp.write_all(b"S").await?;
+    let mut stream = TlsAcceptor::from(tls).accept(tcp).await?;
+    stream.read_exact(&mut head).await?;
+    let mut startup = vec![0u8; (u32::from_be_bytes(head[..4].try_into().unwrap()) as usize).saturating_sub(8)];
+    stream.read_exact(&mut startup).await?;
+
+    let mut sasl = 10u32.to_be_bytes().to_vec();
+    sasl.extend_from_slice(b"SCRAM-SHA-256-PLUS\0SCRAM-SHA-256\0\0");
+    stream.write_all(&server_message(b'R', &sasl)).await?;
+    let (_, initial) = read_message(&mut stream).await?;
+    let end = initial.iter().position(|b| *b == 0).unwrap();
+    let mechanism = String::from_utf8_lossy(&initial[..end]).into_owned();
+    let first = String::from_utf8_lossy(&initial[end + 5..]).into_owned();
+    let nonce = first.split(",r=").nth(1).unwrap_or_default().to_string();
+
+    let mut challenge = 11u32.to_be_bytes().to_vec();
+    challenge.extend_from_slice(format!("r={nonce}server,s=c2FsdA==,i=4096").as_bytes());
+    stream.write_all(&server_message(b'R', &challenge)).await?;
+    let (_, last) = read_message(&mut stream).await?;
+    let last = String::from_utf8_lossy(&last).into_owned();
+    let binding = last.split(',').find_map(|f| f.strip_prefix("c=")).unwrap_or_default();
+    let body = format!("SFATAL\0C28P01\0M{mechanism} {binding}\0\0");
+    stream.write_all(&server_message(b'E', body.as_bytes())).await?;
+    stream.shutdown().await
+}
+
+/// The message the SCRAM server refused a login on `port` with, connecting with `options`.
+async fn scram_login(port: u16, options: &str, ca: &std::path::Path) -> Result<String, String> {
+    let config: tokio_postgres::Config =
+        format!("host=localhost hostaddr=127.0.0.1 port={port} user=alice password=secret {options}")
+            .parse()
+            .unwrap();
+    let tls = PgTls::new(&config, Some(ca))?;
+    let error = timeout(WAIT, config.connect(tls)).await.unwrap().err().unwrap();
+    match error.as_db_error() {
+        Some(db) => Ok(db.message().to_string()),
+        None => Err(format!("{error:?}")),
+    }
+}
+
+#[tokio::test]
+async fn binds_scram_to_the_servers_certificate() {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+
+    for (algorithm, hash) in [
+        (&rcgen::PKCS_ECDSA_P256_SHA256, &ring::digest::SHA256),
+        (&rcgen::PKCS_ECDSA_P384_SHA384, &ring::digest::SHA384),
+    ] {
+        let certified = certified_with(algorithm);
+        let ca = pem_file("bound", &certified.cert.pem());
+        let server = tls_server(&certified);
+        let mut data = b"p=tls-server-end-point,,".to_vec();
+        data.extend_from_slice(ring::digest::digest(hash, certified.cert.der()).as_ref());
+        let expected = format!("SCRAM-SHA-256-PLUS {}", STANDARD.encode(data));
+        let port = scram_server(server.clone()).await;
+        assert_eq!(
+            scram_login(port, "sslmode=require channel_binding=require", &ca).await,
+            Ok(expected.clone())
+        );
+        // prefer, the default, binds as well when it can.
+        let port = scram_server(server).await;
+        assert_eq!(scram_login(port, "", &ca).await, Ok(expected));
+    }
+
+    // An Ed25519 certificate names no hash, so there is nothing to bind to, as for PostgreSQL.
+    let unbound = certified_with(&rcgen::PKCS_ED25519);
+    let ca = pem_file("ed25519", &unbound.cert.pem());
+    let port = scram_server(tls_server(&unbound)).await;
+    let error = scram_login(port, "channel_binding=require", &ca).await.unwrap_err();
+    assert!(error.contains("server did not use channel binding"), "{error}");
+    let port = scram_server(tls_server(&unbound)).await;
+    // n: no binding. PostgreSQL takes it; y would be refused, as it offered SCRAM-SHA-256-PLUS.
+    assert_eq!(
+        scram_login(port, "", &ca).await,
+        Ok(format!("SCRAM-SHA-256 {}", STANDARD.encode("n,,")))
+    );
+}
+
+/// A self-signed certificate for localhost with a key for `algorithm`.
+fn certified_with(algorithm: &'static rcgen::SignatureAlgorithm) -> rcgen::CertifiedKey<rcgen::KeyPair> {
+    let signing_key = rcgen::KeyPair::generate_for(algorithm).unwrap();
+    let cert = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+        .unwrap()
+        .self_signed(&signing_key)
+        .unwrap();
+    rcgen::CertifiedKey { cert, signing_key }
+}
+
+/// A TLS server configuration for `certified`.
+fn tls_server(certified: &rcgen::CertifiedKey<rcgen::KeyPair>) -> Arc<ServerConfig> {
+    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der()));
+    let config = ServerConfig::builder_with_provider(Arc::new(tokio_rustls::rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![CertificateDer::from(certified.cert.der().to_vec())], key)
+        .unwrap();
+    Arc::new(config)
+}
+
 #[tokio::test]
 async fn encrypts_to_a_real_server_by_default() {
     let Ok(server) = std::env::var("PGGATEWAY_TEST_PG") else {
@@ -234,4 +360,51 @@ async fn encrypts_to_a_real_server_by_default() {
             .get(0);
         assert_eq!(ssl, encrypted, "sslmode={mode}");
     }
+}
+
+/// SCRAM-SHA-256-PLUS against a real server: `channel_binding=require` connects only if the
+/// server's hash of its own certificate matches this one's, so a login that gets in shows both
+/// agree. Set up by gateway/crates/extension/docker-test.sh and CI, on Debian's certificate.
+#[tokio::test]
+async fn binds_scram_to_a_real_servers_certificate() {
+    let Ok(role) = std::env::var("PGGATEWAY_TEST_SCRAM_ROLE") else {
+        eprintln!("skipped: PGGATEWAY_TEST_SCRAM_ROLE is not set");
+        return;
+    };
+    let server = std::env::var("PGGATEWAY_TEST_PG").expect("PGGATEWAY_TEST_PG names the server");
+    let (admin, connection) = tokio_postgres::connect(&format!("postgres://postgres@{server}/postgres"), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    admin
+        .batch_execute(&format!(
+            "drop role if exists {role}; create role {role} login password 'secret'"
+        ))
+        .await
+        .unwrap();
+
+    let url = |password: &str| {
+        format!("postgres://{role}:{password}@{server}/postgres?sslmode=prefer&channel_binding=require")
+    };
+    let config: tokio_postgres::Config = url("secret").parse().unwrap();
+    let (client, connection) = config
+        .connect(PgTls::new(&config, None).unwrap())
+        .await
+        .expect("SCRAM-SHA-256-PLUS with the server's own certificate hash");
+    tokio::spawn(connection);
+    let ssl: bool = client
+        .query_one("select ssl from pg_stat_ssl where pid = pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(ssl);
+
+    // The server does check the password: a wrong one is refused.
+    let config: tokio_postgres::Config = url("wrong").parse().unwrap();
+    let error = config.connect(PgTls::new(&config, None).unwrap()).await.err().unwrap();
+    assert_eq!(
+        error.code(),
+        Some(&tokio_postgres::error::SqlState::INVALID_PASSWORD),
+        "{error:?}"
+    );
 }

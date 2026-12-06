@@ -192,12 +192,76 @@ where
 pub struct PgTlsStream<S>(RustlsStream<S>);
 
 impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream for PgTlsStream<S> {
-    /* No channel binding: SCRAM then runs without it, which tokio-postgres allows unless the URL
-    says channel_binding=require. tls-server-end-point would need the hash the certificate's
-    own signature uses, and so a parser for it. */
+    /// `tls-server-end-point`, so that SCRAM proves the server holds the key of the certificate
+    /// this connection saw, as PostgreSQL's `SCRAM-SHA-256-PLUS` checks. With
+    /// `channel_binding=require` that stops a man in the middle even where the certificate goes
+    /// unchecked, since his certificate hashes differently. Under the default, `prefer`, he can
+    /// still refuse TLS, or present a certificate with nothing to bind to, and the login goes on
+    /// unbound.
     fn channel_binding(&self) -> ChannelBinding {
-        ChannelBinding::none()
+        let (_, connection) = self.0.get_ref();
+        connection
+            .peer_certificates()
+            .and_then(<[_]>::first)
+            .and_then(|cert| end_point_hash(cert))
+            .map_or_else(ChannelBinding::none, ChannelBinding::tls_server_end_point)
     }
+}
+
+/// The `tls-server-end-point` channel binding data of a server's certificate (RFC 5929): the
+/// certificate hashed with its own signature's hash, SHA-256 in place of MD5 or SHA-1. `None`
+/// for Ed25519, which names no hash and which PostgreSQL does not bind to either, for RSA-PSS,
+/// whose hash sits in parameters this does not read, and for SHA-224, which ring lacks; SCRAM
+/// then goes without channel binding, and `channel_binding=require` refuses the server.
+pub fn end_point_hash(cert: &[u8]) -> Option<Vec<u8>> {
+    use ::ring::digest::{SHA256, SHA384, SHA512, digest};
+
+    let (body, _) = der(cert, 0x30)?;
+    let (_, after_tbs) = der(body, 0x30)?;
+    let (algorithm, _) = der(after_tbs, 0x30)?;
+    let (oid, _) = der(algorithm, 0x06)?;
+    // 1.2.840.113549.1.1.n, RSA with a hash; 1.2.840.10045.4.x, ECDSA with one.
+    const RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01];
+    const ECDSA_SHA1: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x01];
+    const ECDSA_SHA2: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03];
+    let hash = match oid {
+        [rsa @ .., n] if rsa == RSA => match n {
+            // md5, sha1, sha256
+            4 | 5 | 11 => &SHA256,
+            12 => &SHA384,
+            13 => &SHA512,
+            _ => return None,
+        },
+        _ if oid == ECDSA_SHA1 => &SHA256,
+        [ecdsa @ .., n] if ecdsa == ECDSA_SHA2 => match n {
+            2 => &SHA256,
+            3 => &SHA384,
+            4 => &SHA512,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(digest(hash, cert).as_ref().to_vec())
+}
+
+/// The contents of the DER element with `tag` at the start of `input`, and what follows it.
+fn der(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
+    let (&found, rest) = input.split_first()?;
+    if found != tag {
+        return None;
+    }
+    let (&first, rest) = rest.split_first()?;
+    let (len, rest) = match first {
+        0..=0x7f => (usize::from(first), rest),
+        0x81..=0x84 => {
+            let n = usize::from(first & 0x7f);
+            let bytes = rest.get(..n)?;
+            let len = bytes.iter().fold(0usize, |len, b| (len << 8) | usize::from(*b));
+            (len, &rest[n..])
+        }
+        _ => return None,
+    };
+    (rest.len() >= len).then(|| rest.split_at(len))
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for PgTlsStream<S> {
@@ -217,5 +281,63 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for PgTlsStream<S> {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::ring::digest::{SHA256, SHA384, digest};
+
+    fn cert(algorithm: &'static rcgen::SignatureAlgorithm) -> Vec<u8> {
+        let key = rcgen::KeyPair::generate_for(algorithm).unwrap();
+        let params = rcgen::CertificateParams::new(vec!["db.example.com".to_string()]).unwrap();
+        params.self_signed(&key).unwrap().der().to_vec()
+    }
+
+    #[test]
+    fn hashes_a_certificate_with_its_signatures_hash() {
+        let p256 = cert(&rcgen::PKCS_ECDSA_P256_SHA256);
+        assert_eq!(end_point_hash(&p256), Some(digest(&SHA256, &p256).as_ref().to_vec()));
+        let p384 = cert(&rcgen::PKCS_ECDSA_P384_SHA384);
+        assert_eq!(end_point_hash(&p384), Some(digest(&SHA384, &p384).as_ref().to_vec()));
+        // PostgreSQL binds to no Ed25519 certificate, having no hash to take.
+        assert_eq!(end_point_hash(&cert(&rcgen::PKCS_ED25519)), None);
+    }
+
+    #[test]
+    fn reads_the_signature_algorithm_of_rsa_certificates() {
+        // The DER of a certificate cut down to what is read: an empty tbsCertificate, then the
+        // algorithm. sha1WithRSAEncryption binds with SHA-256, sha512WithRSAEncryption with SHA-512.
+        let with = |last: u8| {
+            let algorithm = [
+                0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, last, 0x05, 0x00,
+            ];
+            let mut body = vec![0x30, 0x00];
+            body.extend_from_slice(&algorithm);
+            let mut cert = vec![0x30, body.len() as u8];
+            cert.extend(body);
+            cert
+        };
+        let sha1 = with(5);
+        assert_eq!(end_point_hash(&sha1), Some(digest(&SHA256, &sha1).as_ref().to_vec()));
+        let sha512 = with(13);
+        assert_eq!(end_point_hash(&sha512).map(|h| h.len()), Some(64));
+        // RSASSA-PSS names its hash in parameters PostgreSQL does not read.
+        assert_eq!(end_point_hash(&with(10)), None);
+        assert_eq!(end_point_hash(&sha1[..sha1.len() - 3]), None);
+        assert_eq!(end_point_hash(b""), None);
+    }
+
+    #[test]
+    fn reads_long_der_lengths() {
+        let mut long = vec![0x04, 0x82, 0x01, 0x00];
+        long.extend(std::iter::repeat_n(7u8, 256));
+        long.push(0xff);
+        let (content, rest) = der(&long, 0x04).unwrap();
+        assert_eq!((content.len(), rest), (256, &[0xff][..]));
+        assert_eq!(der(&long[..100], 0x04), None);
+        assert_eq!(der(&[0x04, 0x85, 1, 1, 1, 1, 1], 0x04), None);
+        assert_eq!(der(&long, 0x30), None);
     }
 }

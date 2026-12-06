@@ -354,9 +354,16 @@ that `require` also checks the certificate and its name, which libpq leaves to `
 `prefer` checks it only against a CA file given for it, so that Debian's and Ubuntu's self-signed
 default keeps working. tokio-postgres reads no `sslmode` beyond `require`, nor `sslrootcert`,
 which is why the CA file is a setting of its own (`state.ca_file`, `monitor.ca_file`, and the
-agent's `backend.monitor_ca_file`). The connector is `crates/core/src/pg_tls.rs`; it offers no
-channel binding, so SCRAM runs without it, and a URL that says `channel_binding=require`
-cannot connect.
+agent's `backend.monitor_ca_file`). The connector is `crates/core/src/pg_tls.rs`. It offered no
+channel binding at first, so a URL that said `channel_binding=require` could not connect; the same
+day it came, at the user's request: `tls-server-end-point`, the certificate hashed with its own
+signature's hash, read from the certificate by a few lines of DER rather than a parser crate.
+SHA-256 stands in for MD5 and SHA-1 as RFC 5929 says. Ed25519 names no hash, nor does PostgreSQL
+bind to it; RSA-PSS keeps its hash in parameters the reader does not take, and ring has no
+SHA-224, so those three go without binding, and `channel_binding=require` refuses them. Under
+`channel_binding=prefer` binding stops a man in the middle only if he lets TLS through with a
+certificate that can be bound; `require` stops him outright, even where the certificate goes
+unchecked.
 
 The fourth step polls roles. With `--monitor-url`, a proxy reads `pg_roles` every
 `--monitor-interval` (a minute by default) for the roles of the sessions it has connections in, and

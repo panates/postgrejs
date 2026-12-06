@@ -289,6 +289,15 @@ names (`ca_file` under `[state]` and `[monitor]`); libpq checks that much only u
 server with a self-signed certificate, which is how Debian and Ubuntu install PostgreSQL, works
 without one. Write `sslmode=require` in a URL that crosses a network you do not control.
 
+Over TLS, a SCRAM password login is bound to the certificate the connection saw (SCRAM-SHA-256-PLUS
+with `tls-server-end-point`), as libpq does from PostgreSQL 13 on. `channel_binding=require` in the
+URL makes the login fail unless it is bound, which stops a man in the middle even where the
+certificate is not checked: his certificate hashes differently from the server's. Under the
+default, `prefer`, an attacker can still refuse TLS or present a certificate with nothing to bind
+to, and the login goes on unbound. A TLS proxy between the gateway and PostgreSQL that opens a
+TLS connection of its own to the server breaks binding, as it does for libpq; give such a URL
+`channel_binding=disable`.
+
 ### Sessions in postgrejs
 
 postgrejs keeps the token and presents it by itself; it does not show up in
