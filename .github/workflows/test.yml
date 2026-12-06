@@ -461,7 +461,7 @@ jobs:
       # tests log in as a role of their own through the socket, which pg_hba.conf trusts for all.
       - name: Run the Rust tests
         working-directory: gateway
-        run: cargo test --workspace --locked
+        run: cargo test --locked
         env:
           PGGATEWAY_TEST_PG: 127.0.0.1:5432
           PGGATEWAY_TEST_SOCKET: /var/run/postgresql
@@ -553,6 +553,78 @@ jobs:
           LOGIN_SCRAM: postgrejs_test_scram
           PGGATEWAY_TEST_TOKEN_ROUTE: '[::1]:5432'
           PGGATEWAY_TEST_VALIDATOR_SOCKET: /run/postgrejs-gateway/validator.sock
+
+  # The agent as a background worker inside PostgreSQL (gateway/crates/extension). pgrx builds it
+  # against PGDG's pg_config and headers, which is why it is not one of the workspace's default
+  # members and has a job of its own. The tests point the preloaded worker at a proxy in their own
+  # process, and one of them kills the worker through sudo to see the server start it again.
+  gateway-extension:
+    name: Gateway extension on PostgreSQL v18
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event_name == 'push' &&
+        !contains(github.event.head_commit.message, 'no-test')
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PGRX_PG_CONFIG_PATH: /usr/lib/postgresql/18/bin/pg_config
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # See the "gateway" job for the preinstalled server and the keyring.
+      - name: PostgreSQL
+        run: |
+          sudo systemctl stop postgresql || true
+          preinstalled=$(dpkg-query -W -f='${binary:Package} ${Status}\n' 'postgresql-*' 2>/dev/null \
+            | awk '$NF == "installed" && $1 ~ /^postgresql(-client)?-[0-9]+$/ { print $1 }')
+          if [ -n "$preinstalled" ]; then
+            sudo apt-get -y purge $preinstalled
+          fi
+          sudo install -d -m 0755 /etc/apt/keyrings
+          wget --quiet -O - https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/pgdg.gpg
+          echo "deb [signed-by=/etc/apt/keyrings/pgdg.gpg] http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo rm -f /etc/apt/sources.list.d/google-chrome.list \
+                     /etc/apt/sources.list.d/google-chrome.sources
+          sudo apt-get update
+          sudo apt-get -y install postgresql-18 postgresql-server-dev-18 libclang-dev clang
+
+      - name: Setup Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+          cargo --version
+
+      - name: Lint the extension
+        working-directory: gateway
+        run: cargo clippy --locked -p postgrejs-agent-extension -- -D warnings
+
+      # The worker relays to the server's own socket as the server's OS user, which the socket
+      # trusts here, as it does the tests' connections over 127.0.0.1.
+      - name: Build and preload the extension
+        working-directory: gateway
+        run: |
+          cargo build --locked -p postgrejs-agent-extension
+          sudo install -m 0755 target/debug/libpostgrejs_agent.so "$($PGRX_PG_CONFIG_PATH --pkglibdir)/postgrejs_agent.so"
+          conf=/etc/postgresql/18/main
+          echo "shared_preload_libraries = 'postgrejs_agent'" | sudo tee -a $conf/postgresql.conf
+          printf '%s\n' 'local all all trust' 'host all all 127.0.0.1/32 trust' | sudo tee $conf/pg_hba.conf
+          sudo systemctl restart postgresql
+          pg_isready
+
+      - name: Run the extension's tests
+        working-directory: gateway
+        run: |
+          cargo test --locked -p postgrejs-agent --test extension \
+            || { sudo tail -n 40 /var/log/postgresql/postgresql-18-main.log; exit 1; }
+          sudo grep postgrejs-agent /var/log/postgresql/postgresql-18-main.log
+        env:
+          PGGATEWAY_TEST_PG: 127.0.0.1:5432
+          PGGATEWAY_TEST_EXTENSION: 1
 
   # The release builds both binaries for Windows as well, and nothing else here builds them there:
   # the agent's Unix socket, SIGHUP and file permissions each have a fallback that only a Windows

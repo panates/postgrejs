@@ -43,6 +43,13 @@ server, all in one throwaway container. Its arguments go to `cargo test`.
 that takes token logins through that module. It reads the same
 `PGGATEWAY_TEST_TOKEN_ROUTE` and `PGGATEWAY_TEST_VALIDATOR_*` variables as the
 Rust tests, so it needs such a server too.
+`gateway/crates/extension/` is the agent as a background worker inside
+PostgreSQL 18, built with pgrx. It is not one of the workspace's default
+members, so `cargo build`, `cargo test` and `rman run lint` leave it out. It
+builds with `cargo build -p postgrejs-agent-extension` where
+`PGRX_PG_CONFIG_PATH` names a PostgreSQL 18 `pg_config` and libclang is
+installed. `gateway/crates/extension/docker-test.sh` builds it, preloads it into
+a server and runs its tests, all in one throwaway Linux container.
 
 ## Development Workflow
 

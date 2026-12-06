@@ -7,6 +7,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# The extension builds only where pgrx finds a PostgreSQL to build against (PGRX_PG_CONFIG_PATH),
+# so a plain `cargo build` or `cargo test` leaves it out. Its CI job builds it with `-p`.
+default-members = ["crates/protocol", "crates/core", "crates/proxy", "crates/agent"]
 
 [workspace.package]
 version = "3.17.1"

@@ -1,6 +1,6 @@
 # Gateway phase 6: the agent inside PostgreSQL
 
-Status: decided on 2026-12-06, not built yet. This page fills in the sixth item of the phase list in
+Status: decided on 2026-12-06; steps 1 and 2 are built. This page fills in the sixth item of the phase list in
 [gateway.md](gateway.md), and the sentence in its "The agent" section that calls the extension "a
 packaging choice, not a second implementation". As in the earlier phase pages, each section first
 describes the problem and then what is proposed and why. The list at the end records the
@@ -150,8 +150,8 @@ shared memory. Its validator then refuses every ticket and logs that the library
 
 ## The workspace
 
-pgrx builds against a `pg_config` that `cargo pgrx init` recorded. A plain `cargo build
---workspace` on a machine without it would fail, and so would the Windows build of the binaries.
+pgrx builds against a `pg_config`, which `cargo pgrx init` records or `PGRX_PG_CONFIG_PATH`
+names. A plain `cargo build --workspace` on a machine without one would fail, and so would the Windows build of the binaries.
 
 Proposed: `crates/extension` is a member of the workspace but not one of its `default-members`.
 Plain `cargo build`, `cargo test` and the release's binaries leave it out. `rman run lint` lints the
@@ -226,6 +226,50 @@ Step 1 readies the agent crate. What it settled:
   binary still reads `SIGHUP` and the settings itself and hands them over.
 - **Stopping** needed nothing new. The binary already stops by dropping `run`'s future when a
   signal comes, and the extension will do the same with the runtime around it.
+
+Step 2 builds `crates/extension`, the library `postgrejs_agent`. Where it differs from the
+proposals above, and what it found:
+
+- **Building.** pgrx needs no `cargo pgrx init`. With `PGRX_PG_CONFIG_PATH` pointing at PGDG's
+  `pg_config` and libclang installed, a plain `cargo build -p postgrejs-agent-extension` builds it.
+  The CI job `gateway-extension` does that, lints the crate, preloads it into PostgreSQL 18 and
+  runs the tests. `rman run lint` and the gateway job's `cargo test` now cover the default
+  members only, since `--workspace` would take the extension in.
+- **The log.** Each line goes to `ereport` with a `postgrejs-agent: ` prefix and without the event
+  name. Errors and warnings become `WARNING`, because an `ERROR` would end the worker. Info becomes
+  `LOG` and debug `DEBUG1`. The agent logs at debug when `log_min_messages` is `debug1` or lower,
+  and follows that setting on a reload. A line from a thread other than the worker's goes to
+  standard error.
+- **A change that needs a restart restarts the worker.** The binary only warns about one. The
+  worker drops its runtime and exits with code 1, and the postmaster starts it again five seconds
+  later with the new settings. A reload whose settings have errors changes nothing, as in the
+  binary. A worker whose settings have errors from the start waits for a reload that fixes them.
+- **`monitor_url`** defaults to the socket as the server's OS user, read with `getpwuid`, rather
+  than as `postgres`. That is the role `peer` maps to. On Debian and Ubuntu it is `postgres` anyway.
+- **The worker is not in `pg_stat_activity`**, since it opens no database connection. It
+  registers as `<host>/postgresql-<pid>`, so the proxy's log names the process.
+- **The tests** are `crates/agent/tests/extension.rs`, run by `crates/extension/docker-test.sh` on
+  a Mac. They cover registering, a relayed login over the server's own socket, a new key read on a
+  reload without a restart, a reload with errors, a new gateway that restarts the worker, and a
+  worker killed with `SIGKILL`, after which the postmaster restarts the server and the worker
+  registers again. A server shutdown was checked by hand: the tunnel ended 117 ms after
+  `pg_ctlcluster stop -m fast`. The ticket table comes with step 3.
+- **Left for later:** the agent crate's messages about missing settings name the binary's flags
+  ("pass --gateway"). Inside the server they should name `postgrejs_agent.gateway`.
+
+**One core is enough.** Measured on 2026-12-06 in one Linux container (Docker Desktop, 8 cores,
+aarch64), with PostgreSQL 18.7, a proxy and its clients in one test process, and the agent pinned to
+one core with `taskset`, except the last row:
+
+| Agent | 32 clients, `select 1` | 8 clients, 20 MB results |
+| --- | --- | --- |
+| Extension, one thread | 135,000 queries/s, 0.79 cores | 2.24 GB/s, 0.99 cores |
+| Binary on one core | 135,000 queries/s, 0.89 cores | 2.21 GB/s, 0.98 cores |
+| Binary on 8 cores | 127,000 queries/s, 1.33 cores | 2.33 GB/s, 1.72 cores |
+
+With small queries the agent is not the limit: the binary with every core is no faster. With large
+results one core relays 2.2 GB/s, and seven more add 5 %. The worker stays on `current_thread`.
+The load tool is not in the repository.
 
 ## Decided
 
