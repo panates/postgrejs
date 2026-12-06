@@ -408,4 +408,9 @@ where DNS does not list them all was settled for phase 4 on 2026-12-05: see
 limits at the proxy, were settled on 2026-12-06: see
 [gateway-config.md](gateway-config.md#certificates).
 
-- The product's name.
+The product's name was settled the same day: it stays postgrejs gateway, with its parts
+`postgrejs-gateway`, `postgrejs-agent` and the extension `postgrejs_agent`. Only postgrejs speaks
+its subprotocol, so a name of its own would promise a product that stands apart from the driver,
+which it does not. A protocol opened to other clients would be the time to look again.
+
+Nothing else is open at the moment.
