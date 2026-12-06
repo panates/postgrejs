@@ -22,8 +22,11 @@ static TOKEN_SOCKET: GucSetting<Option<CString>> = GucSetting::<Option<CString>>
 static TOKEN_ADDRESS: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::new(None);
 static MAX_TICKETS: GucSetting<i32> = GucSetting::<i32>::new(1024);
 
-/// Defines the settings and reserves the `postgrejs_agent.` prefix.
-pub fn register() {
+/// Defines the settings and reserves the `postgrejs_agent.` prefix. `max_tickets` only while
+/// the server is `preloading` the library: PostgreSQL ends any backend that defines a
+/// server-start setting after the server has started, and the validator's own loading, in the
+/// backend of a token login, is such a case.
+pub fn register(preloading: bool) {
     string(
         c"postgrejs_agent.gateway",
         c"The proxy's agents' listener, as ws:// or wss://.",
@@ -69,6 +72,11 @@ pub fn register() {
         c"The host:port for token logins, in place of token_socket.",
         &TOKEN_ADDRESS,
     );
+    if !preloading {
+        // SAFETY: called from _PG_init, on the thread that loads the library.
+        unsafe { pg_sys::MarkGUCPrefixReserved(c"postgrejs_agent".as_ptr()) };
+        return;
+    }
     GucRegistry::define_int_guc(
         c"postgrejs_agent.max_tickets",
         c"How many token logins can wait for the validator at once.",

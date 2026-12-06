@@ -16,6 +16,13 @@
 //! The token login test needs `PGGATEWAY_TEST_TOKEN_ROUTE` as well, a `host:port` that
 //! `pg_hba.conf` sends to `oauth` with `validator=postgrejs_agent` and `delegate_ident_mapping=1`,
 //! with `oauth_validator_libraries = 'postgrejs_agent'`. Without it that test says it is skipped.
+//! So does the full ticket table's test, which also needs `postgrejs_agent.max_tickets` at 64
+//! or less, since it fills the table with real logins, and `PGGATEWAY_TEST_REJECTED_DATABASE`:
+//! a database name `pg_hba.conf` rejects on the token route. The test creates that database.
+//!
+//! `PGGATEWAY_TEST_UNLOADED_PG` and `PGGATEWAY_TEST_UNLOADED_ROUTE` name a second server, one
+//! that loads the library through `oauth_validator_libraries` alone, with `logging_collector` on:
+//! its `host:port` as `postgres` without a password, and its token route.
 
 #![cfg(unix)]
 
@@ -350,6 +357,38 @@ async fn until_ready(client: &mut Client) -> Vec<(u8, Vec<u8>)> {
     }
 }
 
+/// Logs in through `proxy` to `database` without a token, and returns the token the login
+/// comes back with.
+async fn token_of(proxy: &Proxy, database: &str) -> String {
+    let mut first = proxy.connect().await;
+    send(&mut first, &startup_message("postgres", database)).await;
+    let name = format!("{TOKEN_PARAMETER}\0");
+    until_ready(&mut first)
+        .await
+        .iter()
+        .find_map(|(kind, body)| (*kind == b'S').then(|| body.strip_prefix(name.as_bytes())).flatten())
+        .map(|value| String::from_utf8(value[..value.len() - 1].to_vec()).unwrap())
+        .expect("the first login gets a token")
+}
+
+/// Logs in through `proxy` to `database` with `token`, and returns how the server says the
+/// login was authenticated: `oauth:...` for a token login, `peer:...` or nothing for one the
+/// proxy sent along the usual route instead.
+async fn system_user(proxy: &Proxy, database: &str, token: &str) -> String {
+    let mut client = proxy.connect_with(Some(token)).await;
+    send(&mut client, &startup_message("postgres", database)).await;
+    let messages = until_ready(&mut client).await;
+    assert_eq!(messages[0], (b'R', vec![0, 0, 0, 0]));
+    send(
+        &mut client,
+        &server_message(b'Q', b"select coalesce(system_user, '')\0"),
+    )
+    .await;
+    let rows = until_ready(&mut client).await;
+    let row = &rows.iter().find(|(kind, _)| *kind == b'D').expect("a row").1;
+    String::from_utf8_lossy(&row[6..]).into_owned()
+}
+
 #[tokio::test]
 async fn logs_a_token_in_through_the_shared_ticket_table() {
     let Some(server) = setup() else { return };
@@ -374,27 +413,11 @@ async fn logs_a_token_in_through_the_shared_ticket_table() {
     let link = the_agent(&proxy).await;
     assert!(link.token_logins, "the worker found the token route");
 
-    // The first login goes over the socket and comes back with a token.
-    let mut first = proxy.connect().await;
-    send(&mut first, &startup_message("postgres", "postgres")).await;
-    let name = format!("{TOKEN_PARAMETER}\0");
-    let token = until_ready(&mut first)
-        .await
-        .iter()
-        .find_map(|(kind, body)| (*kind == b'S').then(|| body.strip_prefix(name.as_bytes())).flatten())
-        .map(|value| String::from_utf8(value[..value.len() - 1].to_vec()).unwrap())
-        .expect("the first login gets a token");
-
-    // The second presents it: the worker puts the ticket in the shared table, and the
-    // validator, in the backend, takes it out.
-    let mut second = proxy.connect_with(Some(&token)).await;
-    send(&mut second, &startup_message("postgres", "postgres")).await;
-    let messages = until_ready(&mut second).await;
-    assert_eq!(messages[0], (b'R', vec![0, 0, 0, 0]));
-    send(&mut second, &server_message(b'Q', b"select system_user\0")).await;
-    let rows = until_ready(&mut second).await;
-    let row = &rows.iter().find(|(kind, _)| *kind == b'D').expect("a row").1;
-    let user = String::from_utf8_lossy(&row[6..]).into_owned();
+    // The first login goes over the socket and comes back with a token. The second presents
+    // it: the worker puts the ticket in the shared table, and the validator, in the backend,
+    // takes it out.
+    let token = token_of(&proxy, "postgres").await;
+    let user = system_user(&proxy, "postgres", &token).await;
     assert!(user.starts_with("oauth:postgrejs-gateway:"), "{user}");
 
     // A ticket the table does not hold is refused, by the validator in the backend.
@@ -403,4 +426,118 @@ async fn logs_a_token_in_through_the_shared_ticket_table() {
 
     reset(&admin).await;
     let _ = std::fs::remove_file(key);
+}
+
+#[tokio::test]
+async fn drops_tickets_a_full_table_cannot_take() {
+    let Some(server) = setup() else { return };
+    let (Ok(route), Ok(rejected)) = (
+        std::env::var("PGGATEWAY_TEST_TOKEN_ROUTE"),
+        std::env::var("PGGATEWAY_TEST_REJECTED_DATABASE"),
+    ) else {
+        eprintln!("skipped: PGGATEWAY_TEST_TOKEN_ROUTE and PGGATEWAY_TEST_REJECTED_DATABASE are not set");
+        return;
+    };
+    let _turn = TURN.lock().await;
+    let admin = admin(&server).await;
+    let max: i32 = admin
+        .query_one("select current_setting('postgrejs_agent.max_tickets')::int", &[])
+        .await
+        .unwrap()
+        .get(0);
+    if max > 64 {
+        eprintln!("skipped: postgrejs_agent.max_tickets is {max}, more than this test fills");
+        return;
+    }
+    // Before the worker starts, which reads the server's databases when it registers.
+    for statement in [
+        format!("drop database if exists {rejected} with (force)"),
+        format!("create database {rejected}"),
+    ] {
+        admin.batch_execute(&statement).await.unwrap();
+    }
+    let proxy = Proxy::start(Duration::from_secs(15), None).await;
+    let key = key_file(&proxy.key);
+    configure(
+        &admin,
+        &[
+            ("postgrejs_agent.gateway", &gateway(&proxy)),
+            ("postgrejs_agent.key_file", key.to_str().unwrap()),
+            ("postgrejs_agent.databases", "*"),
+            ("postgrejs_agent.token_address", &route),
+        ],
+    )
+    .await;
+    assert!(the_agent(&proxy).await.token_logins, "the worker found the token route");
+
+    // Token logins to the database the token route rejects: the worker keeps each one's ticket,
+    // the server refuses the login before it asks for the ticket, and the proxy sends the login
+    // along the usual route. The tickets stay in the table until they expire.
+    let token = token_of(&proxy, &rejected).await;
+    let filled = Instant::now();
+    for _ in 0..max {
+        let user = system_user(&proxy, &rejected, &token).await;
+        assert!(!user.starts_with("oauth:"), "{user}");
+    }
+
+    // The table is full: the next ticket is dropped, the validator refuses the login, and the
+    // proxy sends it along the usual route.
+    let token = token_of(&proxy, "postgres").await;
+    let user = system_user(&proxy, "postgres", &token).await;
+    assert!(!user.starts_with("oauth:"), "a full table took a ticket: {user}");
+    assert!(
+        filled.elapsed() < Duration::from_secs(25),
+        "the tickets expired before the check"
+    );
+
+    // Once the tickets expire, thirty seconds after they were issued, there is room again.
+    let deadline = filled + Duration::from_secs(45);
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let user = system_user(&proxy, "postgres", &token).await;
+        if user.starts_with("oauth:postgrejs-gateway:") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the table had no room after the tickets expired"
+        );
+    }
+
+    reset(&admin).await;
+    admin
+        .batch_execute(&format!("drop database {rejected} with (force)"))
+        .await
+        .unwrap();
+    let _ = std::fs::remove_file(key);
+}
+
+#[tokio::test]
+async fn refuses_tokens_where_the_library_is_not_preloaded() {
+    let (Ok(server), Ok(route)) = (
+        std::env::var("PGGATEWAY_TEST_UNLOADED_PG"),
+        std::env::var("PGGATEWAY_TEST_UNLOADED_ROUTE"),
+    ) else {
+        eprintln!("skipped: PGGATEWAY_TEST_UNLOADED_PG and PGGATEWAY_TEST_UNLOADED_ROUTE are not set");
+        return;
+    };
+    let error = refused_on(&route, "never-issued").await;
+    assert!(error.contains("C28000"), "{error}");
+
+    // The reason is in the server's log, and only there.
+    assert!(!error.contains("shared_preload_libraries"), "{error}");
+    let admin = admin(&server).await;
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let log: String = admin
+            .query_one("select pg_read_file(pg_current_logfile())", &[])
+            .await
+            .unwrap()
+            .get(0);
+        if log.contains("postgrejs_agent must be in shared_preload_libraries for token logins") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the server's log does not say why");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }

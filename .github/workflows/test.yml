@@ -634,7 +634,10 @@ jobs:
 
       # The worker relays to the server's own socket as the server's OS user, which the socket
       # trusts here, as it does the tests' connections over 127.0.0.1. ::1 is the token route,
-      # which pg_hba.conf sends to the extension's own validator.
+      # which pg_hba.conf sends to the extension's own validator, except for the database
+      # postgrejs_full, which it rejects there. The table holds 16 tickets, so that a test can
+      # fill it with logins to that database. A second server, on port 5433, loads the library as
+      # its validator alone.
       - name: Build and preload the extension
         working-directory: gateway
         run: |
@@ -645,14 +648,25 @@ jobs:
             "listen_addresses = '127.0.0.1,::1'" \
             "shared_preload_libraries = 'postgrejs_agent'" \
             "oauth_validator_libraries = 'postgrejs_agent'" \
+            "postgrejs_agent.max_tickets = 16" \
             | sudo tee -a $conf/postgresql.conf
           printf '%s\n' \
             'local all all trust' \
+            'host postgrejs_full all ::1/128 reject' \
             'host all all ::1/128 oauth issuer="https://gateway.test" scope="postgrejs" validator=postgrejs_agent delegate_ident_mapping=1' \
             'host all all 127.0.0.1/32 trust' \
             | sudo tee $conf/pg_hba.conf
           sudo systemctl restart postgresql
           pg_isready
+          sudo pg_createcluster 18 unloaded -p 5433
+          printf '%s\n' \
+            "listen_addresses = '127.0.0.1,::1'" \
+            "oauth_validator_libraries = 'postgrejs_agent'" \
+            "logging_collector = on" \
+            | sudo tee -a /etc/postgresql/18/unloaded/postgresql.conf
+          sudo cp $conf/pg_hba.conf /etc/postgresql/18/unloaded/pg_hba.conf
+          sudo pg_ctlcluster 18 unloaded start
+          pg_isready -p 5433
 
       - name: Run the extension's tests
         working-directory: gateway
@@ -664,6 +678,9 @@ jobs:
           PGGATEWAY_TEST_PG: 127.0.0.1:5432
           PGGATEWAY_TEST_EXTENSION: 1
           PGGATEWAY_TEST_TOKEN_ROUTE: '[::1]:5432'
+          PGGATEWAY_TEST_UNLOADED_PG: 127.0.0.1:5433
+          PGGATEWAY_TEST_UNLOADED_ROUTE: '[::1]:5433'
+          PGGATEWAY_TEST_REJECTED_DATABASE: postgrejs_full
 
   # The release builds both binaries for Windows as well, and nothing else here builds them there:
   # the agent's Unix socket, SIGHUP and file permissions each have a fallback that only a Windows

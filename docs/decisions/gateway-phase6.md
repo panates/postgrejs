@@ -145,8 +145,10 @@ The worker is registered from `_PG_init` when the library is in `shared_preload_
 standalone agent registers replicas too, and the proxy routes logins to primaries only.
 
 A library that is loaded later, by `oauth_validator_libraries` alone, registers no worker and has no
-shared memory. Its validator then refuses every ticket and logs that the library must be in
-`shared_preload_libraries`.
+shared memory, and does not define `max_tickets`: PostgreSQL ends a backend that defines a
+server-start setting after the server has started, and the first version did, so every token login
+on such a server failed with FATAL. Its validator refuses every ticket and logs that the library
+must be in `shared_preload_libraries`.
 
 ## The workspace
 
@@ -299,9 +301,12 @@ Step 3 adds the ticket table and the validator that reads it. What it settled:
 - **Tested** end to end: a login through the proxy comes back with a token, the next presents
   it, the worker puts the ticket in the table, and the backend's validator takes it out and lets
   the login in as `oauth:postgrejs-gateway:<session>`. A ticket the table does not hold is
-  refused with 28000. A full table and a library loaded without the preload are not tested
-  against a server: the first is `max_tickets` at server start, the second needs a server of
-  its own.
+  refused with 28000. A full table is tested with `max_tickets = 16`, filled with token logins
+  to a database that `pg_hba.conf` rejects on the token route, so that no backend takes their
+  tickets: the next ticket is dropped and its login goes through the usual route, until the
+  tickets expire. A second server, on port 5433, loads the library through
+  `oauth_validator_libraries` alone, and refuses a ticket with the reason in its log. That test
+  found the FATAL described under "Starting".
 
 Step 4 runs the driver's suite through the worker: `pnpm run test:gateway:extension`.
 

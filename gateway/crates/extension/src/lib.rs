@@ -19,14 +19,15 @@ mod worker;
 pgrx::pg_module_magic!();
 
 /// Registers the settings and, when the server is preloading the library, the ticket table and
-/// the worker. A library loaded later, by `oauth_validator_libraries` alone, has neither: its
-/// validator then refuses every ticket.
+/// the worker. A library loaded later, by `oauth_validator_libraries` alone, has neither, nor
+/// `max_tickets`: its validator then refuses every ticket.
 #[pg_guard]
 pub extern "C-unwind" fn _PG_init() {
-    settings::register();
     // SAFETY: a flag the postmaster sets while it loads shared_preload_libraries, read on the
     // thread that loads this library.
-    if !unsafe { pg_sys::process_shared_preload_libraries_in_progress } {
+    let preloading = unsafe { pg_sys::process_shared_preload_libraries_in_progress };
+    settings::register(preloading);
+    if !preloading {
         return;
     }
     tickets::request();

@@ -2,7 +2,10 @@
 # Builds the extension, preloads it into a PostgreSQL 18 and runs its tests, all inside one
 # throwaway Linux container. pgrx builds against the server's own headers, and the worker dials a
 # proxy in the test's process at 127.0.0.1, so the tests run beside the server. ::1 is the token
-# route, which pg_hba.conf sends to the extension's own validator.
+# route, which pg_hba.conf sends to the extension's own validator, except for the database
+# postgrejs_full, which it rejects there. The table holds 16 tickets, so that a test can fill it
+# with logins to that database. A second server, on port 5433, loads the library as its validator
+# alone.
 #
 #   gateway/crates/extension/docker-test.sh
 #   gateway/crates/extension/docker-test.sh registers   # only the tests whose names match
@@ -43,16 +46,28 @@ exec docker run --rm \
 listen_addresses = '"'"'127.0.0.1,::1'"'"'
 shared_preload_libraries = '"'"'postgrejs_agent'"'"'
 oauth_validator_libraries = '"'"'postgrejs_agent'"'"'
+postgrejs_agent.max_tickets = 16
 EOF
     cat > $conf/pg_hba.conf <<EOF
 local all all trust
+host  postgrejs_full all ::1/128 reject
 host  all all ::1/128      oauth issuer="https://gateway.test" scope="postgrejs" validator=postgrejs_agent delegate_ident_mapping=1
 host  all all 127.0.0.1/32 trust
 EOF
     pg_ctlcluster 18 main start
+    pg_createcluster 18 unloaded -p 5433 > /dev/null
+    cat >> /etc/postgresql/18/unloaded/postgresql.conf <<EOF
+listen_addresses = '"'"'127.0.0.1,::1'"'"'
+oauth_validator_libraries = '"'"'postgrejs_agent'"'"'
+logging_collector = on
+EOF
+    cp $conf/pg_hba.conf /etc/postgresql/18/unloaded/pg_hba.conf
+    pg_ctlcluster 18 unloaded start
 
     echo "----- cargo test -----"
     PGGATEWAY_TEST_PG=127.0.0.1:5432 PGGATEWAY_TEST_EXTENSION=1 PGGATEWAY_TEST_TOKEN_ROUTE=[::1]:5432 \
+    PGGATEWAY_TEST_UNLOADED_PG=127.0.0.1:5433 PGGATEWAY_TEST_UNLOADED_ROUTE=[::1]:5433 \
+    PGGATEWAY_TEST_REJECTED_DATABASE=postgrejs_full \
       cargo test --locked -p postgrejs-agent --test extension -- "$@" \
       || { tail -n 40 /var/log/postgresql/postgresql-18-main.log; exit 1; }
     echo "----- The server log -----"
