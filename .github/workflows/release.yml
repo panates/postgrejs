@@ -116,10 +116,13 @@ jobs:
     with:
       build_script: rman build --ignore gateway
 
-  # postgrejs-gateway and postgrejs-agent for linux musl (x86_64 and arm64), both macOS targets
+  # postgrejs-gateway and postgrejs-agent for linux musl (x86_64 and arm64), macOS on Apple silicon
   # and Windows, attached to the GitHub Release the job above created, with a SHA256SUMS. It builds
   # from the `v*` tag `rman version` left on main, so each binary reports the version that was
   # released. The agent on Windows reaches its server over TCP only: Unix sockets need a Unix system.
+  # The reusable workflow's default list also builds x86_64-apple-darwin; it is left out here
+  # because no Intel Mac is left to run it on, and a target nobody runs is one more build that can
+  # fail a release.
   binaries:
     needs: release
     if: needs.release.outputs.released == 'true'
@@ -129,6 +132,13 @@ jobs:
     with:
       workspace: gateway
       binaries: postgrejs-gateway postgrejs-agent
+      targets: >-
+        [
+          {"target":"x86_64-unknown-linux-musl","os":"ubuntu-latest"},
+          {"target":"aarch64-unknown-linux-musl","os":"ubuntu-24.04-arm"},
+          {"target":"aarch64-apple-darwin","os":"macos-latest"},
+          {"target":"x86_64-pc-windows-msvc","os":"windows-latest"}
+        ]
 
   # The OAuth validator module for PostgreSQL 18, for Linux on x86_64 and arm64, attached to the
   # same GitHub Release as `postgrejs_gateway-<tag>-pg18-<arch>-linux-gnu.tar.gz`, each with a
