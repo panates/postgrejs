@@ -34,6 +34,11 @@ runs the test suite with the WebSocket tests going through it.
 certificate it makes with `openssl`, and `pnpm run test:gateway:agent` with no
 upstream, `postgrejs-agent` relaying every session to the server. The Rust
 tests that need a server read its `host:port` from `PGGATEWAY_TEST_PG`.
+`gateway/validator/` holds the OAuth validator module for PostgreSQL 18, in C.
+Its tests need it loaded into a server that can reach the agent's Unix socket,
+which Docker Desktop cannot pass from a Mac into a container, so
+`gateway/validator/docker-test.sh` runs the Rust tests on Linux beside such a
+server, all in one throwaway container. Its arguments go to `cargo test`.
 
 ## Development Workflow
 

@@ -272,6 +272,37 @@ settled:
   a second connection presents the token, and a fake PostgreSQL asks the agent's validator
   socket about the ticket, as the C module will. The module and a real server come in step 3.
 
+Step 3 is the validator module, `gateway/validator/postgrejs_gateway.c`, built with PGXS. What it
+settled:
+
+- **One setting.** `postgrejs_gateway.agent_socket` is `PGC_SIGHUP`, like
+  `oauth_validator_libraries`, and has no default: a module whose setting is empty refuses every
+  ticket and says why in the log. A client cannot set it, since the startup's options are
+  applied only after authentication.
+- **Refused and failed are told apart.** When the agent says `no`, the module returns `true` with
+  `authorized` false, and logs the agent's reason beside the role and the database. When it cannot
+  ask (no socket, nobody listening, no answer within two seconds, an answer it cannot read), it
+  returns `false`, and the server adds its own "internal error in OAuth validator module". Both
+  end in `28000`, which the proxy takes as its cue to fall back. The module logs at
+  `LOG_SERVER_ONLY`, so nothing it says reaches the client.
+- **Waiting.** The socket is non-blocking, and every wait goes through `WaitLatchOrSocket` with
+  `WL_EXIT_ON_PM_DEATH`, so the backend still answers its interrupts while the agent thinks.
+- **The routes in a test.** `pg_hba.conf` matches the address a connection comes *from*. A second
+  loopback address such as `127.0.0.2` is therefore no route of its own: Linux connects to it from
+  `127.0.0.1`. The tests use `::1` for the token route and `127.0.0.1` for the usual one. In CI
+  the `oauth` line goes in only for the module's own step, the job's last, because the driver's
+  suite connects to `localhost` too, and Node tries `::1` first.
+- **Tests on a Mac.** Docker Desktop cannot pass a Unix socket between the host and a container,
+  so a server in the local `postgres` container cannot reach an agent on the host.
+  `gateway/validator/docker-test.sh` runs the Rust tests inside one throwaway Linux container,
+  beside a PostgreSQL 18 with the module loaded.
+- **The tests**, in `crates/agent/tests/validator.rs`: a ticket that gets in once and shows as
+  `oauth:postgrejs-gateway:<sid>` in `system_user`; a used ticket, one for another database and
+  one never issued, all refused; an agent that does not answer, one that has stopped and one
+  whose socket is gone; and the whole chain from a WebSocket client through the proxy and the
+  agent to PostgreSQL. An expired ticket reaches the module as the same `no` a used one does, so
+  the agent's unit tests cover it.
+
 ## Decided
 
 The user accepted every proposal on this page on 2026-12-05:

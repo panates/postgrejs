@@ -500,6 +500,37 @@ jobs:
           LOGIN_MD5: postgrejs_test_md5
           LOGIN_SCRAM: postgrejs_test_scram
 
+      # The OAuth validator module, built against this server and loaded into it, answering a
+      # real agent. pg_hba.conf matches the client's address and not the one it connected to, so
+      # the token route is ::1 and the usual one 127.0.0.1. This step comes last: the suite's own
+      # connections to localhost, which Node resolves to ::1 first, would meet the oauth line.
+      # The server joins the runner's group, so that the agent's socket can be that group's.
+      - name: Run the validator module's tests
+        run: |
+          sudo apt-get -y install postgresql-server-dev-18
+          pg_config=/usr/lib/postgresql/18/bin/pg_config
+          make -C gateway/validator PG_CONFIG=$pg_config COPT=-Werror
+          sudo make -C gateway/validator PG_CONFIG=$pg_config install
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0755 /run/postgrejs-gateway
+          sudo usermod -aG "$(id -gn)" postgres
+          conf=/etc/postgresql/18/main
+          printf '%s\n' \
+            "oauth_validator_libraries = 'postgrejs_gateway'" \
+            "postgrejs_gateway.agent_socket = '$PGGATEWAY_TEST_VALIDATOR_SOCKET'" \
+            | sudo tee -a $conf/postgresql.conf
+          sudo sed -i '1i host all all ::1/128 oauth issuer="https://gateway.test" scope="postgrejs" validator=postgrejs_gateway delegate_ident_mapping=1' \
+            $conf/pg_hba.conf
+          sudo systemctl restart postgresql
+          pg_isready
+          export PGGATEWAY_TEST_VALIDATOR_UID=$(id -u postgres) PGGATEWAY_TEST_VALIDATOR_GROUP=$(id -g)
+          cd gateway
+          cargo test --locked -p postgrejs-agent --test validator \
+            || { sudo tail -n 40 /var/log/postgresql/postgresql-18-main.log; exit 1; }
+        env:
+          PGGATEWAY_TEST_PG: 127.0.0.1:5432
+          PGGATEWAY_TEST_TOKEN_ROUTE: '[::1]:5432'
+          PGGATEWAY_TEST_VALIDATOR_SOCKET: /run/postgrejs-gateway/validator.sock
+
   # The release builds both binaries for Windows as well, and nothing else here builds them there:
   # the agent's Unix socket, SIGHUP and file permissions each have a fallback that only a Windows
   # build compiles. A break found here costs a push; found by the release, it comes after npm has
