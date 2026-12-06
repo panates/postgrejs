@@ -505,9 +505,10 @@ jobs:
       # the token route is ::1 and the usual one 127.0.0.1. This step comes last: the suite's own
       # connections to localhost, which Node resolves to ::1 first, would meet the oauth line.
       # The server joins the runner's group, so that the agent's socket can be that group's.
+      # libpq-be.h includes the Kerberos headers, which postgresql-server-dev-18 does not bring.
       - name: Run the validator module's tests
         run: |
-          sudo apt-get -y install postgresql-server-dev-18
+          sudo apt-get -y install postgresql-server-dev-18 libkrb5-dev
           pg_config=/usr/lib/postgresql/18/bin/pg_config
           make -C gateway/validator PG_CONFIG=$pg_config COPT=-Werror
           sudo make -C gateway/validator PG_CONFIG=$pg_config install

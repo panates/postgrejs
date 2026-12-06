@@ -26,7 +26,7 @@ exec docker run --rm \
     echo "deb [signed-by=/etc/apt/keyrings/pgdg.gpg] http://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" \
       > /etc/apt/sources.list.d/pgdg.list
     apt-get -qq update
-    DEBIAN_FRONTEND=noninteractive apt-get -qq -y install postgresql-18 postgresql-server-dev-18 > /dev/null
+    DEBIAN_FRONTEND=noninteractive apt-get -qq -y install postgresql-18 postgresql-server-dev-18 libssl-dev libkrb5-dev > /dev/null
 
     echo "----- The validator module -----"
     cp -r /src/validator /tmp/validator
