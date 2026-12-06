@@ -723,12 +723,14 @@ jobs:
         shell: bash
         run: cargo build --locked --bin postgrejs-gateway --bin postgrejs-agent
 
-  # The container images the release pushes (gateway/Dockerfile), built here from an x86_64 musl
-  # binary and run: a static binary that does not run in distroless, a listener bound to
-  # 127.0.0.1 inside the container, or a missing CA bundle would each pass every other job. A
-  # debug build, because the image only copies the binary and the checks do not time anything.
+  # The two ways the release is installed, from an x86_64 musl binary: the container images it
+  # pushes (gateway/Dockerfile), and gateway/install.sh with the systemd services, on a runner
+  # where systemd really runs. A static binary that does not run in distroless, a listener bound
+  # to 127.0.0.1 inside the container, a missing CA bundle, an archive installed without its
+  # checksum or a service that cannot start would each pass every other job. A debug build,
+  # because both only copy the binary and nothing here times it.
   gateway-image:
-    name: Gateway images
+    name: Gateway images and installer
     if: >
       github.event_name == 'workflow_dispatch' ||
       (
@@ -758,3 +760,6 @@ jobs:
 
       - name: Build and run the images
         run: gateway/test-image.sh
+
+      - name: Install with install.sh and run the service
+        run: sudo gateway/test-install.sh

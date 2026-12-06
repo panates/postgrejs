@@ -144,7 +144,8 @@ jobs:
   # linux/amd64 and linux/arm64, tagged with the version and `latest`. They hold the musl binaries
   # the binaries job above built, taken from its artifacts, so the images run the same bytes as the
   # archives on the release; gateway/Dockerfile only copies them, so neither platform is compiled
-  # or emulated here. test.yml's "Gateway images" job runs the same Dockerfile before a release.
+  # or emulated here. test.yml's "Gateway images and installer" job runs the same Dockerfile
+  # before a release.
   images:
     name: Container images
     needs: [release, binaries]

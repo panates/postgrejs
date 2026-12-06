@@ -82,7 +82,8 @@ wss.on('connection', ws => {
 The proxy this repository is building (see `docs/decisions/gateway.md`). Releases after 3.17.1
 attach a binary of it to the GitHub Release for each platform: Linux (static, x86_64 and arm64),
 macOS (Apple silicon) and Windows, with a `SHA256SUMS`, and pushes [container images](#container-images) of
-it and the agent. 3.17.1 and earlier have none. To build one yourself, run
+it and the agent. [`install.sh`](#installing-the-proxy-and-the-agent) installs the binaries and the
+systemd services. 3.17.1 and earlier have none. To build one yourself, run
 `cargo build --release` in `gateway/`.
 
 ```bash
@@ -286,6 +287,51 @@ open. It reports `postgrejs_agent_tunnel_up{gateway}`, 1 or 0 for each proxy it 
 inside PostgreSQL serves none: PostgreSQL itself is what is watched there.
 
 A change to `listen` takes a restart.
+
+### Installing the proxy and the agent
+
+`gateway/install.sh` downloads the binaries of a release for Linux (x86_64 and arm64) or macOS on
+Apple silicon, checks each archive against the release's `SHA256SUMS`, and installs them to
+`/usr/local/bin`. On Linux, `--systemd` also installs the services:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/panates/postgrejs/main/gateway/install.sh | sudo sh -s -- --systemd
+```
+
+- `--version 3.18.0` installs that release instead of the latest.
+- `--binary gateway` or `--binary agent` installs one of the two. The default is both.
+- `--prefix /opt/postgrejs` installs to `/opt/postgrejs/bin`, and the services run them from
+  there.
+
+`--systemd` creates the system user `postgrejs` and `/etc/postgrejs`, owned by root and readable
+by the group, and installs `postgrejs-gateway.service` and `postgrejs-agent.service` to
+`/etc/systemd/system`. It starts nothing. The services run as `postgrejs`, read
+`/etc/postgrejs/gateway.toml` and `/etc/postgrejs/agent.toml`, and restart after a failure.
+`systemctl reload` sends `SIGHUP`, which reads the file again (see
+[The configuration file](#the-configuration-file)). Write the file, then start the service:
+
+```bash
+sudo chown postgrejs: /etc/postgrejs/gateway.toml
+```
+
+```bash
+sudo chmod 600 /etc/postgrejs/gateway.toml
+```
+
+```bash
+sudo systemctl enable --now postgrejs-gateway
+```
+
+A file that holds a password must belong to `postgrejs` and be mode `0600`: the binaries refuse
+one that others can read. The agent's registration key goes in a `key_file` with the same owner
+and mode, not in `PGAGENT_KEY`. A reload reads the key file again, but a service's environment
+stays as it was at start. The agent's service has `/run/postgrejs-agent` for the validator socket
+of [token logins](#token-logins-on-postgresql-18): set `socket =
+"/run/postgrejs-agent/validator.sock"` under `[validator]`.
+
+Both services run with a read-only filesystem and no capabilities, except that the proxy may bind
+a port below 1024. The proxy's open-file limit is 65536, two for each connection. On Windows,
+take the `.zip` from the release page; Intel Macs have no binary, so build one there.
 
 ### Container images
 

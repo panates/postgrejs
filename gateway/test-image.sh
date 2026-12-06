@@ -6,7 +6,8 @@
 #
 #   gateway/test-image.sh            # from anywhere; needs Docker with buildx and curl
 #
-# CI runs it in the "Gateway image" job of test.yml; the release builds the same Dockerfile.
+# CI runs it in the "Gateway images and installer" job of test.yml; the release builds the same
+# Dockerfile.
 set -euo pipefail
 
 cd "$(dirname "$0")"
