@@ -204,7 +204,7 @@ main() {
   if [ "$systemd" = yes ]; then
     install_systemd "$units"
     say ""
-    say "Next: write /etc/postgrejs/<gateway|agent>.toml (docs/BROWSER.md), then"
+    say "Next: write /etc/postgrejs/<gateway|agent>.toml (docs/GATEWAY.md), then"
     for name in $names; do
       say "  systemctl enable --now postgrejs-$name"
     done

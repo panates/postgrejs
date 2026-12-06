@@ -8,7 +8,8 @@ opening a port of its own. The first of these, postgrejs in the browser, is done
 The agent is not built yet. This page records what was decided on 2026-11-28
 and 2026-11-29, why, and what was set aside.
 
-`docs/BROWSER.md` is the user's guide to the browser build and to the relay it connects through.
+`docs/BROWSER.md` is the user's guide to the browser build and to the relay it connects through, and
+`docs/GATEWAY.md`, with the `docs/GATEWAY-*.md` files beside it, the guide to the proxy and the agent.
 
 ## What already exists, and what is left to add
 
@@ -404,7 +405,7 @@ the hash of, and opens a connection to its server for each login the proxy route
 Along the way the proxy began refusing any login a server lets in without a password, in every
 mode, unless `allow_passwordless` is set. What each step settled is in
 [gateway-phase4.md](gateway-phase4.md); how to run the agent is in
-[BROWSER.md](../BROWSER.md#agents-a-server-the-proxy-cannot-reach).
+[GATEWAY-AGENT.md](../GATEWAY-AGENT.md#agents-a-server-the-proxy-cannot-reach).
 
 ## Still open
 

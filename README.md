@@ -175,6 +175,11 @@ host and the bundler picks the package's browser build on its own. CI builds tha
 every push, and it was run by hand in Chrome against PostgreSQL 18. What the relay must do and what it exposes are
 in [docs/BROWSER.md](docs/BROWSER.md).
 
+The relay can be `postgrejs-gateway`, the proxy this repository builds in Rust. It checks the page's origin, keeps
+a session for each login, limits connections, and through `postgrejs-agent` reaches a database that takes no
+connections from outside. Releases after 3.17.1 carry its binaries and container images; see
+[docs/GATEWAY.md](docs/GATEWAY.md).
+
 ## Installation
 
 ```bash

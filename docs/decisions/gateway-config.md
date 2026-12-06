@@ -78,7 +78,7 @@ lifetime = "12h"
 [state]
 # Or url = "postgres://...". Without this section, sessions stay in memory.
 url_file = "/run/secrets/gateway-state-url"
-# Certificates to check the state database's against; see docs/BROWSER.md on sslmode.
+# Certificates to check the state database's against; see docs/GATEWAY.md on sslmode.
 # ca_file = "/etc/postgrejs-gateway/state-ca.pem"
 
 [monitor]
