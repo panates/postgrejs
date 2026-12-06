@@ -194,8 +194,8 @@ connection is open, a fresh token follows every `--token-renewal`. A login that 
 token.
 
 A client that opens another WebSocket with the subprotocols `postgrejs.v1` and
-`postgrejs.token.<token>` joins the same session. It still logs in to PostgreSQL as usual. The
-proxy first checks the token, and the role and database of the login against it. A token that is
+`postgrejs.token.<token>` joins the same session. It still logs in to PostgreSQL as usual, unless
+its agent takes [token logins](#token-logins-on-postgresql-18). The proxy first checks the token, and the role and database of the login against it. A token that is
 expired, unknown or for an ended session closes the WebSocket with code `4003`. A token for another
 role or database closes it with `1008`. PostgreSQL sees neither.
 
@@ -335,6 +335,100 @@ gives the address agents reach it at directly with `--agents-advertise 10.0.1.7:
 dials the first through its `--gateway` name, which may be a load balancer, learns the others from
 it, and dials them directly. All of them must present a certificate for that name. A proxy that
 stops tells its agents first, and routes no new login to them.
+
+### Token logins on PostgreSQL 18
+
+A connection that joins a session still answers PostgreSQL's password request, so the page has to
+keep the password for every reconnect and every new connection of a `Pool`. On PostgreSQL 18,
+behind an agent, it need not: the connection can log in with its token alone, through
+PostgreSQL's `oauth` authentication and a validator module that asks the agent.
+
+For each such login the proxy issues a one-time ticket that lives 30 seconds, hands it to the
+agent with the login, and presents it to PostgreSQL as the bearer token. The module asks the
+agent whether the ticket is good for that role and database, and PostgreSQL lets the login in as
+the role it names. The client sees an `AuthenticationOk` where it used to see a SCRAM request.
+Nothing in the browser changes, and the first login of a session still uses the password.
+
+`pg_hba.conf` picks a method from how a connection arrives, not from what the client can send, so
+token logins need a route of their own. A Unix socket for token logins and TCP for the rest, for
+example:
+
+```
+# TYPE  DATABASE  USER  ADDRESS        METHOD
+local   all       all                  oauth issuer="https://gateway.example.com" scope="postgrejs" validator=postgrejs_gateway delegate_ident_mapping=1
+host    all       all   127.0.0.1/32   scram-sha-256
+```
+
+PostgreSQL requires `issuer` and `scope` but only shows them to a client whose token it refuses.
+`delegate_ident_mapping=1` lets the module's answer stand for the requested role. Anything that
+can reach the token route can only present tickets, which are useless without the agent.
+
+The module, `postgrejs_gateway`, is attached to each GitHub Release for PostgreSQL 18 on Linux,
+`x86_64` and `aarch64`, with a `.sha256` beside it. Copy `postgrejs_gateway.so` into the server's
+`pg_config --pkglibdir`. To build it instead, from `gateway/validator/` in the repository, with
+the server's headers and those of OpenSSL and Kerberos installed (`postgresql-server-dev-18`,
+`libssl-dev` and `libkrb5-dev` on Debian and Ubuntu):
+
+```bash
+make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config
+```
+
+```bash
+sudo make install PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config
+```
+
+Then load it in `postgresql.conf` and reload the server. Neither setting needs a restart:
+
+```
+oauth_validator_libraries = 'postgrejs_gateway'
+postgrejs_gateway.agent_socket = '/run/postgrejs-agent/validator.sock'
+```
+
+The agent gets the route and the socket the module asks:
+
+```bash
+PGAGENT_KEY=pgak_... postgrejs-agent --gateway wss://gateway.example.com:9443 \
+  --backend-address 127.0.0.1:5432 --backend-token-socket /var/run/postgresql \
+  --validator-socket /run/postgrejs-agent/validator.sock \
+  --validator-group 120 --validator-uid 113 \
+  --database shop --monitor-url postgres://monitor@127.0.0.1/shop
+```
+
+- `--backend-token-socket` is the token route's socket directory, or the socket file.
+  `--backend-token-address` takes `host:port` instead.
+- `--validator-socket` is where the agent listens for the module. It replaces a socket a stopped
+  agent left there, and refuses to start if anything else is in the way.
+- Without `--validator-group` only the agent's own user can connect to the socket. When
+  PostgreSQL runs as another user, give a group id both users are in, which gives the socket mode
+  `0660`, and give PostgreSQL's user id as `--validator-uid`. The agent checks the user behind
+  every connection to the socket and answers only its own and that one. Both flags take numbers,
+  which `id -g postgres` and `id -u postgres` print.
+- In a configuration file these are `token_socket` or `token_address` under `[backend]`, and
+  `socket`, `group` and `uid` under `[validator]`.
+
+At startup the agent logs in on the token route as the monitor URL's role and expects PostgreSQL
+to ask for a bearer token. It then logs `token logins go through ...` and tells the proxies it
+takes token logins. A route that asks for anything else gets a warning, and the agent does
+without token logins.
+
+A token login that fails costs the client nothing. Maybe the module is not loaded, or the agent
+restarted and lost its tickets. Either way the proxy logs the reason at `warn` and logs in again
+through the agent's usual route, where the client answers SCRAM as before. PostgreSQL logs the
+module's reason for a refused ticket on its side. A login that got in shows up in
+`log_connections`, and `system_user` reads `oauth:postgrejs-gateway:<session>` in it.
+
+With token logins working, postgrejs needs the password only for the first login of a session and
+after the session has ended. `password` may be a function, which postgrejs calls only when the
+server asks for a password, so an application that would rather not keep the password in memory
+can ask the user for it there:
+
+```ts
+const db = new Pool({
+  host: 'wss://gateway.example.com',
+  user: 'alice',
+  password: () => askForPassword(),
+});
+```
 
 ## Security
 

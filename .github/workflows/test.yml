@@ -524,7 +524,9 @@ jobs:
             $conf/pg_hba.conf
           sudo systemctl restart postgresql
           pg_isready
-          export PGGATEWAY_TEST_VALIDATOR_UID=$(id -u postgres) PGGATEWAY_TEST_VALIDATOR_GROUP=$(id -g)
+          PGGATEWAY_TEST_VALIDATOR_UID=$(id -u postgres)
+          PGGATEWAY_TEST_VALIDATOR_GROUP=$(id -g)
+          export PGGATEWAY_TEST_VALIDATOR_UID PGGATEWAY_TEST_VALIDATOR_GROUP
           cd gateway
           cargo test --locked -p postgrejs-agent --test validator \
             || { sudo tail -n 40 /var/log/postgresql/postgresql-18-main.log; exit 1; }
@@ -538,7 +540,9 @@ jobs:
       # reaches the server without its password.
       - name: Run the suite with token logins
         run: |
-          export PGGATEWAY_TEST_VALIDATOR_UID=$(id -u postgres) PGGATEWAY_TEST_VALIDATOR_GROUP=$(id -g)
+          PGGATEWAY_TEST_VALIDATOR_UID=$(id -u postgres)
+          PGGATEWAY_TEST_VALIDATOR_GROUP=$(id -g)
+          export PGGATEWAY_TEST_VALIDATOR_UID PGGATEWAY_TEST_VALIDATOR_GROUP
           pnpm run test:gateway:token
         env:
           PGUSER: postgres

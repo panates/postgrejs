@@ -1,9 +1,10 @@
 # Gateway phase 5: logging in with the token
 
-Status: decided on 2026-12-05, not built yet. This page fills in the paragraph of
-[gateway.md](gateway.md) that starts "Opening another connection as the user". As in
-[gateway-phase3.md](gateway-phase3.md) and [gateway-phase4.md](gateway-phase4.md), each section
-first describes the problem and then what was chosen and why. The list at the end records the
+Status: decided on 2026-12-05 and built by 2026-12-06; "Built so far" records where the build
+departed from the design. This page fills in the paragraph of [gateway.md](gateway.md) that starts
+"Opening another connection as the user". As in [gateway-phase3.md](gateway-phase3.md) and
+[gateway-phase4.md](gateway-phase4.md), each section first describes the problem and then what was
+chosen and why. The list at the end records the
 decisions themselves.
 
 ## What phase 5 delivers, and what it does not
@@ -321,6 +322,20 @@ token logins. What it settled:
 - **Where it runs.** In CI, after the module's tests, which leave the module loaded. On a Mac
   it needs the same kind of Linux container as `docker-test.sh`, with Node beside Rust; the
   run that measured this step used one, but the repository does not carry it yet.
+
+Step 5 is the release and the user's guide. What it settled:
+
+- **Prebuilt modules.** The release workflow builds the module on Ubuntu 22.04 for `x86_64` and
+  `aarch64` and attaches each as `postgrejs_gateway-<tag>-pg18-<arch>-linux-gnu.tar.gz`. Built
+  there, the module needs `GLIBC_2.17` and nothing but libc, so it loads on any Linux with a
+  PostgreSQL 18 built with the default ABI settings. Each archive gets a `.sha256` of its own:
+  the binaries' `SHA256SUMS` is rewritten by their own job, and a second writer would race it.
+- **No LLVM bitcode** in the archives (`with_llvm=no`). The module is too small for JIT inlining
+  to matter, and building without it needs no clang on the runner.
+- **The guide.** `docs/BROWSER.md` has a section on token logins: the two routes in
+  `pg_hba.conf`, installing and loading the module, the agent's flags, what the logs say, and
+  `password` as a function, which postgrejs calls only when the server asks: with token logins,
+  for a session's first login and after the session has ended.
 
 ## Decided
 

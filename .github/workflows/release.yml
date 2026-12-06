@@ -129,3 +129,75 @@ jobs:
     with:
       workspace: gateway
       binaries: postgrejs-gateway postgrejs-agent
+
+  # The OAuth validator module for PostgreSQL 18, for Linux on x86_64 and arm64, attached to the
+  # same GitHub Release as `postgrejs_gateway-<tag>-pg18-<arch>-linux-gnu.tar.gz`, each with a
+  # `.sha256` of its own: the binaries job above rewrites `SHA256SUMS` from its own files. Built on
+  # Ubuntu 22.04, the oldest runner PGDG builds 18 for, so that it asks for an old glibc. Built
+  # there on arm64, it needed GLIBC_2.17 and nothing but libc (measured on 2026-12-06). It loads
+  # into any PostgreSQL 18 built with the default ABI settings, which PGDG's packages and the
+  # official images are.
+  validator:
+    name: Validator module for ${{ matrix.arch }}
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-22.04 }
+          - { arch: aarch64, os: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      # The release commit `rman version --push` left on the branch, as the binaries job finds it.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+
+      - name: Find the release tag
+        id: tag
+        run: |
+          tag=$(git tag --points-at HEAD --list 'v*' | sort -V | tail -1)
+          if [ -z "$tag" ]; then
+            echo "::error::No v* tag on $(git rev-parse --short HEAD), though the release job published."
+            exit 1
+          fi
+          git checkout -q "$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      # libpq-be.h includes the OpenSSL and Kerberos headers as well as the server's.
+      - name: PostgreSQL 18 headers
+        run: |
+          sudo install -d -m 0755 /etc/apt/keyrings
+          wget --quiet -O - https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/pgdg.gpg
+          echo "deb [signed-by=/etc/apt/keyrings/pgdg.gpg] http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update
+          sudo apt-get -y install postgresql-server-dev-18 libkrb5-dev libssl-dev
+
+      # No LLVM bitcode: the module is too small for JIT inlining to matter.
+      - name: Build
+        run: |
+          make -C gateway/validator PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config COPT=-Werror with_llvm=no
+          echo "glibc versions it needs:"
+          objdump -T gateway/validator/postgrejs_gateway.so | grep -o 'GLIBC_[0-9.]*' | sort -uV
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          name="postgrejs_gateway-$TAG-pg18-$ARCH-linux-gnu"
+          mkdir "$name"
+          cp gateway/validator/postgrejs_gateway.so "$name/"
+          tar -czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          cat "$name.tar.gz.sha256"
+          gh release upload "$TAG" --clobber --repo "$GITHUB_REPOSITORY" "$name.tar.gz" "$name.tar.gz.sha256"

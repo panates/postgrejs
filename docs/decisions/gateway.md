@@ -141,6 +141,8 @@ properly - `pg_hba.conf` names the method, `oauth_validator_libraries` loads a v
 PostgreSQL validates the token at connect time, and the backend runs as the real user. The validator
 belongs in the agent's extension and checks the session there; the proxies push session openings
 and revocations to the agents over the tunnel, and the extension keeps them in shared memory.
+Phase 5 built the validator first, as a small module of its own that asks the running agent over a
+Unix socket. It needs no restart and no extension; phase 6 moves the lookup into shared memory.
 
 Before PostgreSQL 18 there is no equally clean path. Token mode is offered on 18 and later; on older
 servers every new connection runs SCRAM again, with the password held in the tab's memory.
@@ -293,7 +295,8 @@ esbuild does, can come later and needs nothing new from rman.
    connections. Designed in [gateway-phase3.md](gateway-phase3.md).
 4. The agent binary and the tunnel protocol, with a tunnel to every proxy. Designed in
    [gateway-phase4.md](gateway-phase4.md). Done, on `dev`.
-5. The PostgreSQL 18 `oauth` validator. Designed in [gateway-phase5.md](gateway-phase5.md).
+5. The PostgreSQL 18 `oauth` validator. Designed in [gateway-phase5.md](gateway-phase5.md). Done,
+   on `dev`.
 6. The agent as a pgrx extension.
 
 Phase 2 has started. Its first slice is on `dev`: `postgrejs-gateway` relays plain `ws://`
