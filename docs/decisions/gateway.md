@@ -297,7 +297,7 @@ esbuild does, can come later and needs nothing new from rman.
    [gateway-phase4.md](gateway-phase4.md). Done, on `dev`.
 5. The PostgreSQL 18 `oauth` validator. Designed in [gateway-phase5.md](gateway-phase5.md). Done,
    on `dev`.
-6. The agent as a pgrx extension.
+6. The agent as a pgrx extension. Designed in [gateway-phase6.md](gateway-phase6.md).
 
 Phase 2 has started. Its first slice is on `dev`: `postgrejs-gateway` relays plain `ws://`
 connections to one PostgreSQL server given on the command line, sends binary frames only, closes on
