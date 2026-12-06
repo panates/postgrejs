@@ -502,8 +502,9 @@ jobs:
 
       # The OAuth validator module, built against this server and loaded into it, answering a
       # real agent. pg_hba.conf matches the client's address and not the one it connected to, so
-      # the token route is ::1 and the usual one 127.0.0.1. This step comes last: the suite's own
-      # connections to localhost, which Node resolves to ::1 first, would meet the oauth line.
+      # the token route is ::1 and the usual one 127.0.0.1. This step and the next come last: the
+      # suites above connect to localhost too, which Node resolves to ::1 first, and would meet
+      # the oauth line. test:gateway:token tells Node to try IPv4 first.
       # The server joins the runner's group, so that the agent's socket can be that group's.
       # libpq-be.h includes the Kerberos headers, which postgresql-server-dev-18 does not bring.
       - name: Run the validator module's tests
@@ -529,6 +530,23 @@ jobs:
             || { sudo tail -n 40 /var/log/postgresql/postgresql-18-main.log; exit 1; }
         env:
           PGGATEWAY_TEST_PG: 127.0.0.1:5432
+          PGGATEWAY_TEST_TOKEN_ROUTE: '[::1]:5432'
+          PGGATEWAY_TEST_VALIDATOR_SOCKET: /run/postgrejs-gateway/validator.sock
+
+      # Again through the proxy and the agent, which now takes token logins through ::1 and the
+      # module the step above loaded: every reconnect and every pool connection after the first
+      # reaches the server without its password.
+      - name: Run the suite with token logins
+        run: |
+          export PGGATEWAY_TEST_VALIDATOR_UID=$(id -u postgres) PGGATEWAY_TEST_VALIDATOR_GROUP=$(id -g)
+          pnpm run test:gateway:token
+        env:
+          PGUSER: postgres
+          PGSOCKET: /var/run/postgresql
+          PGDATABASE: postgrejs_test
+          INIT_PG: true
+          LOGIN_MD5: postgrejs_test_md5
+          LOGIN_SCRAM: postgrejs_test_scram
           PGGATEWAY_TEST_TOKEN_ROUTE: '[::1]:5432'
           PGGATEWAY_TEST_VALIDATOR_SOCKET: /run/postgrejs-gateway/validator.sock
 

@@ -39,6 +39,10 @@ Its tests need it loaded into a server that can reach the agent's Unix socket,
 which Docker Desktop cannot pass from a Mac into a container, so
 `gateway/validator/docker-test.sh` runs the Rust tests on Linux beside such a
 server, all in one throwaway container. Its arguments go to `cargo test`.
+`pnpm run test:gateway:token` runs the suite through the proxy and an agent
+that takes token logins through that module. It reads the same
+`PGGATEWAY_TEST_TOKEN_ROUTE` and `PGGATEWAY_TEST_VALIDATOR_*` variables as the
+Rust tests, so it needs such a server too.
 
 ## Development Workflow
 

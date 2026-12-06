@@ -154,6 +154,21 @@ describe('Connecting through a WebSocket relay', function () {
         .filter(m => m)
         .map(m => m![1]);
 
+    /**
+     * Checks how the logins that joined a session reached the server: through
+     * the token route under `test:gateway:token`, with the password otherwise,
+     * and never through the token route first and the password after it.
+     */
+    const expectJoinedWithToken = (joined: number) => {
+      const withToken = relay.log.filter(line => / with its token$/.test(line));
+      expect(withToken.length).toStrictEqual(
+        process.env.PGGATEWAY_TOKEN_LOGINS ? joined : 0,
+      );
+      expect(
+        relay.log.filter(line => / logs in with its password: /.test(line)),
+      ).toStrictEqual([]);
+    };
+
     beforeEach(function () {
       // The Node relay has no sessions and hands out no token.
       if (!relay.gateway) this.skip();
@@ -170,6 +185,7 @@ describe('Connecting through a WebSocket relay', function () {
         await second.close();
         const [a, b] = sessions();
         expect(b).toStrictEqual(a);
+        expectJoinedWithToken(1);
       } finally {
         await pool.close(0);
       }
@@ -185,6 +201,7 @@ describe('Connecting through a WebSocket relay', function () {
       await other.connect();
       const [a, b] = sessions();
       expect(b).toStrictEqual(a);
+      expectJoinedWithToken(1);
       const closed = new Promise<any>(resolve => other.once('close', resolve));
       await connection.close({ logout: true });
       const reason = await closed;
@@ -213,6 +230,7 @@ describe('Connecting through a WebSocket relay', function () {
       expect(r.rows?.[0][0]).toStrictEqual(1);
       const [a, b] = sessions();
       expect(b).toStrictEqual(a);
+      expectJoinedWithToken(1);
     });
   });
 });

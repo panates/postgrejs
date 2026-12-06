@@ -303,6 +303,25 @@ settled:
   agent to PostgreSQL. An expired ticket reaches the module as the same `no` a used one does, so
   the agent's unit tests cover it.
 
+Step 4 is `pnpm run test:gateway:token`, the suite through the proxy and an agent that takes
+token logins. What it settled:
+
+- **The same variables as the Rust tests.** `support/test-gateway.mjs --token` reads
+  `PGGATEWAY_TEST_TOKEN_ROUTE` and the `PGGATEWAY_TEST_VALIDATOR_*` variables, and hands them
+  to the agent the suite starts as its own `PGAGENT_*` settings. CI sets them once for both.
+- **Proof that the token was used.** A token login that fails falls back to the password
+  without the client noticing, so a passing suite alone would not show that any login used its
+  token. In this mode the proxy logs at `debug`, where it names a login that went through the
+  token route. The WebSocket tests that join a session (a pool's second connection, a second
+  connection with the first one's token, a reconnect) check that each did, and that no login
+  fell back. In the other modes they check that none used the token.
+- **`localhost` in the suite.** Node tries `::1` first, which is the token route here, so a
+  connection the suite makes to `localhost` would meet the `oauth` line. The mode starts the
+  suite with `--dns-result-order=ipv4first`.
+- **Where it runs.** In CI, after the module's tests, which leave the module loaded. On a Mac
+  it needs the same kind of Linux container as `docker-test.sh`, with Node beside Rust; the
+  run that measured this step used one, but the repository does not carry it yet.
+
 ## Decided
 
 The user accepted every proposal on this page on 2026-12-05:
