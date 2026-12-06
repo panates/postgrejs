@@ -1,23 +1,24 @@
 #!/bin/sh
-# Renders postgrejs-gateway.ico from the SVGs beside it: postgrejs-small.svg, without the arrows,
-# at 16 and 24 pixels, and postgrejs-gateway.svg at 32 to 256.
-# Each size is a PNG inside the .ico, which Windows reads from Vista on. The .ico is committed, so
-# a build needs neither tool; run this after changing an SVG. Needs rsvg-convert (librsvg) and
-# python3.
+# Renders postgrejs-gateway.ico and postgrejs-agent.ico from the SVGs beside them: <name>-small.svg,
+# without the arrows, at 16 and 24 pixels, and <name>.svg at 32 to 256.
+# Each size is a PNG inside the .ico, which Windows reads from Vista on. The .ico files are
+# committed, so a build needs neither tool; run this after changing an SVG. Needs rsvg-convert
+# (librsvg) and python3.
 set -eu
 
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-for size in 16 24; do
-  rsvg-convert -w "$size" -h "$size" postgrejs-small.svg -o "$tmp/$size.png"
-done
-for size in 32 48 64 128 256; do
-  rsvg-convert -w "$size" -h "$size" postgrejs-gateway.svg -o "$tmp/$size.png"
-done
+for name in postgrejs-gateway postgrejs-agent; do
+  for size in 16 24; do
+    rsvg-convert -w "$size" -h "$size" "$name-small.svg" -o "$tmp/$size.png"
+  done
+  for size in 32 48 64 128 256; do
+    rsvg-convert -w "$size" -h "$size" "$name.svg" -o "$tmp/$size.png"
+  done
 
-python3 - "$tmp" postgrejs-gateway.ico <<'EOF'
+  python3 - "$tmp" "$name.ico" <<'EOF'
 import struct, sys
 from pathlib import Path
 
@@ -33,4 +34,5 @@ for size, png in zip(sizes, images):
     offset += len(png)
 Path(sys.argv[2]).write_bytes(out + b"".join(images))
 EOF
-echo "wrote $(pwd)/postgrejs-gateway.ico"
+  echo "wrote $(pwd)/$name.ico"
+done

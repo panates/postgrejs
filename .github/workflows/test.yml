@@ -724,8 +724,8 @@ jobs:
         run: cargo build --locked --bin postgrejs-gateway --bin postgrejs-agent
 
       # What each crate's build.rs embeds (gateway/windows): the version information, the
-      # application manifest, and the gateway's icon. A build script that silently skipped them
-      # would leave an exe that still runs.
+      # application manifest and the icon. A build script that silently skipped them would leave
+      # an exe that still runs.
       - name: Check the embedded resources
         working-directory: gateway
         shell: pwsh
@@ -742,10 +742,9 @@ jobs:
             foreach ($setting in 'longPathAware', 'activeCodePage', 'asInvoker') {
               if (-not $text.Contains($setting)) { throw "$bin's manifest has no $setting" }
             }
+            # The icon's images are PNGs, and nothing else in the exe is.
+            if (-not $text.Contains('IHDR')) { throw "$bin has no icon" }
           }
-          # The icon's images are PNGs, and nothing else in the exe is.
-          $gateway = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes('target/debug/postgrejs-gateway.exe'))
-          if (-not $gateway.Contains("IHDR")) { throw "postgrejs-gateway.exe has no icon" }
 
   # The two ways the release is installed, from an x86_64 musl binary: the container images it
   # pushes (gateway/Dockerfile), and gateway/install.sh with the systemd services, on a runner
