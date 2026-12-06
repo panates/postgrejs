@@ -5,9 +5,11 @@
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use clap::Parser;
 use hyper::Uri;
+use postgrejs_gateway_core::duration;
 use postgrejs_gateway_core::log::{Format, Level};
 use postgrejs_gateway_core::pg_tls::PgTls;
 use postgrejs_gateway_core::secret::{has_password, mask, readable_by_others, secret};
@@ -53,6 +55,11 @@ pub struct Args {
     /// system's. For wss:// only.
     #[arg(long, value_name = "FILE", env = "PGAGENT_CA_FILE")]
     pub ca_file: Option<PathBuf>,
+
+    /// How often --ca-file is read to see whether it changed. The next tunnel checks the proxy's
+    /// certificate against what it holds then, with no SIGHUP. Default: 1m.
+    #[arg(long, value_name = "DURATION", value_parser = duration::parse, env = "PGAGENT_CERTIFICATE_CHECK_INTERVAL")]
+    pub certificate_check_interval: Option<Duration>,
 
     /// The local server's Unix socket: the directory PostgreSQL puts it in, such as
     /// /var/run/postgresql, for port 5432, or the socket file itself.
@@ -132,6 +139,8 @@ pub struct Settings {
     /// Where the key came from, when it was a file: a reload reads it again.
     pub key_file: Option<PathBuf>,
     pub ca_file: Option<PathBuf>,
+    /// How often `ca_file` is read to see whether it changed.
+    pub certificate_check_interval: Duration,
     pub backend: Backend,
     /// The route for token logins, when the agent takes them.
     pub token_backend: Option<Backend>,
@@ -280,6 +289,11 @@ impl Settings {
             gateway: self.gateway.url.clone(),
             key_file: self.key_file.as_ref().map(|p| p.display().to_string()),
             ca_file: self.ca_file.as_ref().map(|p| p.display().to_string()),
+            // Only wss:// has a certificate to check.
+            certificate_check_interval: self
+                .gateway
+                .tls
+                .then(|| duration::print(self.certificate_check_interval)),
             backend: PrintedBackend {
                 socket,
                 address,
@@ -306,12 +320,11 @@ impl Settings {
     }
 
     /// The settings in `self` that differ from `old` and that a running agent cannot take: all
-    /// but the key and the log level.
+    /// but the key, the CA file, how often it is checked, and the log level.
     pub fn needs_restart(&self, old: &Settings) -> Vec<&'static str> {
         let mut changed = Vec::new();
         for (name, differs) in [
             ("gateway", self.gateway != old.gateway),
-            ("ca_file", self.ca_file != old.ca_file),
             ("backend", self.backend != old.backend),
             (
                 "backend.token_socket/token_address",
@@ -330,6 +343,9 @@ impl Settings {
         changed
     }
 }
+
+/// How often the CA file is read when no setting says.
+pub const DEFAULT_CERTIFICATE_CHECK: Duration = Duration::from_secs(60);
 
 /// The extension's setting for `key`, a key of the configuration file as [`load`]'s errors
 /// and [`Settings::needs_restart`] name it: `backend.databases` is `postgrejs_agent.databases`.
@@ -417,6 +433,15 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
             errors.push(format!("{}: {e}", at("ca_file")));
         }
     }
+
+    let certificate_check_interval = match (args.certificate_check_interval, &file.certificate_check_interval) {
+        (Some(flag), _) => flag,
+        (None, Some(text)) => duration::parse(text).unwrap_or_else(|e| {
+            errors.push(format!("{}: {e}", at("certificate_check_interval")));
+            DEFAULT_CERTIFICATE_CHECK
+        }),
+        (None, None) => DEFAULT_CERTIFICATE_CHECK,
+    };
 
     let socket = args.backend_socket.clone().or(file.backend.socket.clone());
     let address = args.backend_address.clone().or(file.backend.address.clone());
@@ -586,6 +611,7 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
         key: key.expect("checked above"),
         key_file,
         ca_file,
+        certificate_check_interval,
         backend: backend.expect("checked above"),
         token_backend,
         validator,
@@ -663,6 +689,7 @@ struct File {
     gateway: Option<String>,
     key_file: Option<PathBuf>,
     ca_file: Option<PathBuf>,
+    certificate_check_interval: Option<String>,
     #[serde(default)]
     backend: BackendSection,
     #[serde(default)]
@@ -707,6 +734,8 @@ struct Printed {
     key_file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ca_file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    certificate_check_interval: Option<String>,
     backend: PrintedBackend,
     #[serde(skip_serializing_if = "Option::is_none")]
     validator: Option<PrintedValidator>,
@@ -1177,11 +1206,59 @@ mod tests {
     }
 
     #[test]
+    fn reads_how_often_the_ca_file_is_checked() {
+        let s = load(&flags()).unwrap();
+        assert_eq!(s.certificate_check_interval, DEFAULT_CERTIFICATE_CHECK);
+        assert!(
+            s.to_toml().contains("certificate_check_interval = \"1m\"\n"),
+            "{}",
+            s.to_toml()
+        );
+        let plain = load(&Args {
+            gateway: Some("ws://gw.example.com".into()),
+            ..flags()
+        })
+        .unwrap();
+        assert!(!plain.to_toml().contains("certificate_check_interval"));
+
+        let five = file("interval.toml", "version = 1\ncertificate_check_interval = \"5m\"\n");
+        let s = load(&Args {
+            config: Some(five),
+            ..flags()
+        })
+        .unwrap();
+        assert_eq!(s.certificate_check_interval, std::time::Duration::from_secs(300));
+
+        let zero = file(
+            "zero-interval.toml",
+            "version = 1\ncertificate_check_interval = \"0s\"\n",
+        );
+        let errors = load(&Args {
+            config: Some(zero.clone()),
+            ..flags()
+        })
+        .unwrap_err();
+        assert_eq!(
+            errors,
+            [format!(
+                "certificate_check_interval in {}: a duration must be longer than zero",
+                zero.display()
+            )]
+        );
+        assert_eq!(
+            extension_setting("certificate_check_interval"),
+            "postgrejs_agent.certificate_check_interval"
+        );
+    }
+
+    #[test]
     fn says_what_needs_a_restart() {
         let old = load(&flags()).unwrap();
         let mut new = old.clone();
         new.key = Key(format!("{KEY}B"));
         new.log_level = Level::Debug;
+        new.ca_file = Some("/etc/ca.pem".into());
+        new.certificate_check_interval = std::time::Duration::from_secs(1);
         assert!(new.needs_restart(&old).is_empty());
         new.gateway.port = 1;
         new.databases = Grant::All;

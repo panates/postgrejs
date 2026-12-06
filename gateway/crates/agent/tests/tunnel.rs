@@ -130,6 +130,41 @@ async fn dials_over_tls_with_its_ca_file() {
     assert!(why.contains("TLS"), "{why}");
 }
 
+/// A CA file renewed in place is read again with no `SIGHUP`, and the next tunnel trusts what it
+/// holds then.
+#[tokio::test]
+async fn trusts_a_renewed_ca_file_without_a_signal() {
+    let Some(server) = test_pg() else { return };
+    let certified = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
+    let dir = std::env::temp_dir().join(format!("postgrejs-agent-renewed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (cert, key, ca) = (dir.join("cert.pem"), dir.join("key.pem"), dir.join("ca.pem"));
+    std::fs::write(&cert, certified.cert.pem()).unwrap();
+    std::fs::write(&key, certified.signing_key.serialize_pem()).unwrap();
+    let other = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
+    std::fs::write(&ca, other.cert.pem()).unwrap();
+    let proxy = Proxy::start(
+        Duration::from_secs(15),
+        Some(postgrejs_gateway_core::tls::server_config(&cert, &key).unwrap()),
+    )
+    .await;
+
+    let mut settings = proxy.settings(Backend::Address(server.clone()), Grant::All, monitor_url(&server));
+    settings.gateway = proxy.gateway(true);
+    settings.ca_file = Some(ca.clone());
+    settings.certificate_check_interval = Duration::from_millis(100);
+    let agent = Agent::new(&settings, "test/1".into(), quick()).unwrap();
+    tokio::spawn(run(agent.clone()));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        proxy.agents.links().is_empty(),
+        "trusted a certificate it does not know"
+    );
+
+    std::fs::write(&ca, certified.cert.pem()).unwrap();
+    proxy.wait_for_agents(1).await;
+}
+
 #[tokio::test]
 async fn registers_only_the_databases_the_server_has() {
     let Some(server) = test_pg() else { return };

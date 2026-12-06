@@ -25,3 +25,4 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 tokio = { workspace = true, features = ["process"] }
+tokio-rustls.workspace = true

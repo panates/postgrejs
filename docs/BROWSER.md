@@ -94,7 +94,12 @@ postgrejs-gateway --listen 0.0.0.0:8443 --upstream 10.0.0.5:5432 \
   database.
 - `--tls-cert` and `--tls-key` turn on `wss://`. They take PEM files: the certificate chain with
   the proxy's own certificate first, and the private key. Without them the proxy serves plain
-  `ws://`, and it warns when that address is not a loopback one.
+  `ws://`, and it warns when that address is not a loopback one. The proxy reads both files again
+  every `--certificate-check-interval` (`1m` by default), and serves a renewed pair from the next
+  connection on, so certbot or cert-manager can replace them in place with no restart and no
+  signal. A certificate that does not go with its key, as when the new certificate is written
+  before the new key, is logged, and the pair before stays in use until the files agree. The same
+  goes for the agents' listener's certificate.
 - `--allow-origin` names a page origin that may connect. Repeat it for each one. A browser always
   sends its page's origin, and a handshake from any other origin gets `403`. Without the flag no
   browser can connect at all. `*` allows every page, which is meant only for development. A client
@@ -112,6 +117,8 @@ postgrejs-gateway --listen 0.0.0.0:8443 --upstream 10.0.0.5:5432 \
 - `--allow-passwordless` lets a login go on when the server lets it in without asking for a
   password. By default the proxy refuses such a login: the client gets the error a failed login
   gets (`28000`), and the log says why. See "Security" below.
+- `--connections-per-role`, `--handshakes-per-second` and `--handshakes-per-second-per-address`
+  set [limits](#limits). There are none by default.
 - `--token-lifetime`, `--token-renewal`, `--session-idle` and `--session-lifetime` set how long
   sessions and their tokens live (below). They take a number with `s`, `m` or `h`, and default to
   `10m`, `6m`, `30m` and `12h`.
@@ -181,10 +188,35 @@ other users can read it. A misspelt key is an error, and so is a file without `v
   exits without listening.
 - `--print-config` prints the configuration in effect, after flags and variables, with every
   password replaced by `***`.
-- On `SIGHUP` the proxy reads the file again and applies the origins, the TLS certificate (read
-  from its files again, so a renewed one needs no restart), the monitor interval and the log level.
-  It logs any other change as needing a restart and leaves it alone. A file that no longer parses
-  changes nothing. Windows has no `SIGHUP`.
+- On `SIGHUP` the proxy reads the file again and applies the origins, the limits, the TLS
+  certificates (read from their files again), the registration keys, the monitor interval and the
+  log level. It logs any other change as needing a restart and leaves it alone. A file that no
+  longer parses changes nothing. Windows has no `SIGHUP`; there the certificate check above is how
+  a renewed certificate gets in.
+
+### Limits
+
+```toml
+[limits]
+connections_per_role = 20
+handshakes_per_second = 200
+handshakes_per_second_per_address = 20
+```
+
+- `connections_per_role` is how many connections one role may hold open on this proxy, logins
+  still in progress included. One more gets the error PostgreSQL sends a role with too many
+  connections, `53300`, before the proxy connects anywhere. A role is counted by its name, across
+  every database and server the proxy relays to.
+- `handshakes_per_second` is how many new connections a second the proxy accepts in all, and
+  `handshakes_per_second_per_address` how many from one client address. Each lets a burst of that
+  many through at once. A connection over either is dropped as soon as it is accepted, before its
+  TLS handshake, which is the work a flood makes the proxy do; the log says so once for each run
+  of dropped connections. Behind a load balancer every client has the balancer's address, so
+  there the limit per address works as a second limit in all.
+- Each proxy counts on its own: three proxies with `connections_per_role = 20` let a role hold
+  up to 60 connections between them.
+- `SIGHUP` applies a change to any of them from the next connection on. Connections already open
+  stay open.
 
 ### Sessions
 
@@ -321,7 +353,10 @@ PGAGENT_KEY=pgak_... postgrejs-agent --gateway wss://gateway.example.com:9443 \
 ```
 
 - `--gateway` is the proxy's agents' listener. The agent checks its certificate against the
-  system's roots, or against `--ca-file`.
+  system's roots, or against `--ca-file`. The agent reads that file again every
+  `--certificate-check-interval` (`1m` by default) and on `SIGHUP`, and the next tunnel checks
+  against what it holds then. A file that no longer reads is logged, and the certificates read
+  before stay.
 - The key comes from `PGAGENT_KEY` or from the file `--key-file` names, never from a flag, which
   would show it in the process list.
 - `--backend-socket` is PostgreSQL's socket directory, or the socket file. `--backend-address`
@@ -479,6 +514,8 @@ them except `max_tickets` take effect on a reload:
 
 - `gateway`, `ca_file`, `databases` and `monitor_ca_file` mean what `--gateway`, `--ca-file`,
   `--database` and `--monitor-ca-file` mean. `databases` is a comma-separated list, or `*`.
+- `certificate_check_interval` is how often `ca_file` is read to see whether it changed, in
+  seconds or with a unit such as `'5min'`, `60s` by default.
 - `key_file` is the only way to give the key; the server's OS user must be able to read the file.
   A key is never a setting, because a setting can be read from any superuser session and `ALTER
   SYSTEM` writes it to `postgresql.auto.conf`.
@@ -492,7 +529,8 @@ them except `max_tickets` take effect on a reload:
   about 240 kB of shared memory. It is read when the server starts. A ticket that finds the table
   full is dropped, with a warning, and its login falls back to the password.
 
-A reload reads the key file again and follows `log_min_messages`, without stopping the agent. A
+A reload reads the key file and `ca_file` again, and follows `certificate_check_interval` and
+`log_min_messages`, without stopping the agent. A
 change to any other setting makes the worker exit, and the postmaster starts it again five seconds later with
 the new settings. A reload whose settings have errors changes nothing and logs why. A worker that
 starts with errors in its settings waits for a reload that fixes them.
@@ -523,7 +561,9 @@ the database and the reason.
 
 **A relay reachable from the internet makes the database reachable from the internet.** Anyone who
 can open the WebSocket can try to log in. PostgreSQL's own authentication still applies to every
-connection, but the server is now exposed to whoever finds the address.
+connection, but the server is now exposed to whoever finds the address. [Limits](#limits) on how
+fast connections arrive and how many one role holds slow a password guesser down; they do not stop
+one.
 
 **A server that trusts the proxy would let anyone in.** If `pg_hba.conf` says `trust` for the
 address the proxy connects from, or `trust` or `peer` for the socket an agent uses, as many images

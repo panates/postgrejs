@@ -71,7 +71,11 @@ impl Proxy {
             .unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
         let line = timeout(WAIT, stdout.next_line()).await.unwrap().unwrap().unwrap();
-        let addr = line.strip_prefix("listening on ws://").unwrap().to_string();
+        let addr = line
+            .strip_prefix("listening on ws://")
+            .or_else(|| line.strip_prefix("listening on wss://"))
+            .unwrap()
+            .to_string();
         let stderr = BufReader::new(child.stderr.take().unwrap()).lines();
         Proxy {
             child,

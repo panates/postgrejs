@@ -1,0 +1,109 @@
+//! The relay's limits against a fake PostgreSQL: a role over its limit is refused with `53300`
+//! before the proxy connects anywhere, and a connection over a rate is dropped before its
+//! handshake.
+
+mod common;
+
+use std::net::SocketAddr;
+
+use common::{WAIT, config, connect, fake_upstream, handshake_over, read_n, send, startup_message, stays_unconnected};
+use fastwebsockets::OpCode;
+use postgrejs_gateway_core::limits::Limits;
+use postgrejs_gateway_core::session::Sessions;
+use postgrejs_gateway_core::{Config, Live, serve_live};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
+
+/// Starts the relay with `limits`, and returns its address and the handle that changes them.
+async fn start(config: Config, limits: Limits) -> (SocketAddr, Live) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let live = Live::new(&config);
+    live.set_limits(limits);
+    let sessions = Sessions::new(config.sessions);
+    tokio::spawn(serve_live(listener, config, sessions, live.clone()));
+    (addr, live)
+}
+
+/// The fields of an `ErrorResponse` body, by their one-letter code.
+fn error_field(body: &[u8], code: u8) -> String {
+    body.split(|b| *b == 0)
+        .find(|field| field.first() == Some(&code))
+        .map(|field| String::from_utf8_lossy(&field[1..]).into_owned())
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn refuses_a_role_over_its_limit_until_one_of_its_connections_ends() {
+    let (upstream, addr) = fake_upstream().await;
+    let (relay, live) = start(
+        config(addr),
+        Limits {
+            connections_per_role: Some(1),
+            ..Limits::default()
+        },
+    )
+    .await;
+
+    let startup = startup_message("alice", Some("shop"));
+    let mut first = connect(relay).await;
+    send(&mut first, &startup).await;
+    let (mut pg, _) = timeout(WAIT, upstream.accept()).await.unwrap().unwrap();
+    assert_eq!(read_n(&mut pg, startup.len()).await, startup);
+    assert_eq!(live.limiter().held_by("alice"), 1);
+
+    let mut second = connect(relay).await;
+    send(&mut second, &startup).await;
+    let frame = timeout(WAIT, second.read_frame()).await.unwrap().unwrap();
+    assert!(matches!(frame.opcode, OpCode::Binary));
+    assert_eq!(frame.payload[0], b'E');
+    assert_eq!(error_field(&frame.payload[5..], b'C'), "53300");
+    assert_eq!(
+        error_field(&frame.payload[5..], b'M'),
+        "too many connections for role \"alice\""
+    );
+    assert!(stays_unconnected(&upstream).await);
+
+    // Another role has its own count.
+    let mut bob = connect(relay).await;
+    send(&mut bob, &startup_message("bob", Some("shop"))).await;
+    let (_bob_pg, _) = timeout(WAIT, upstream.accept()).await.unwrap().unwrap();
+
+    // PostgreSQL hangs up on the first; its place comes back once the relay has let it go.
+    drop(pg);
+    let close = timeout(WAIT, first.read_frame()).await.unwrap().unwrap();
+    assert!(matches!(close.opcode, OpCode::Close));
+    timeout(WAIT, async {
+        while live.limiter().held_by("alice") > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the first connection gives its place back");
+    let mut third = connect(relay).await;
+    send(&mut third, &startup).await;
+    timeout(WAIT, upstream.accept()).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn drops_connections_from_an_address_over_its_rate() {
+    let (_upstream, addr) = fake_upstream().await;
+    let (relay, live) = start(
+        config(addr),
+        Limits {
+            handshakes_per_second_per_address: Some(2),
+            ..Limits::default()
+        },
+    )
+    .await;
+    // A test that ran over a second would see a token come back; the rate is far below that.
+    let _a = connect(relay).await;
+    let _b = connect(relay).await;
+    let stream = TcpStream::connect(relay).await.unwrap();
+    let refused = timeout(WAIT, handshake_over(stream, relay, None)).await.unwrap();
+    assert!(refused.is_err(), "a third connection within the second was let through");
+
+    // A reload that lifts the limit applies to the next connection.
+    live.set_limits(Limits::default());
+    let _c = connect(relay).await;
+}

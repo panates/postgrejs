@@ -12,8 +12,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Parser;
-use config::{Args, Command, Settings};
+use config::{Args, Command, Settings, TlsFiles};
 use postgrejs_gateway_core::agents::Agents;
+use postgrejs_gateway_core::files::Watched;
 use postgrejs_gateway_core::log::{self, Level};
 use postgrejs_gateway_core::session::Sessions;
 use postgrejs_gateway_core::state::StateDb;
@@ -167,6 +168,7 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
         }
     }
     let live = Live::new(&config);
+    live.set_limits(settings.limits);
     let reloads = reload_on_hangup(
         args.clone(),
         settings,
@@ -212,21 +214,26 @@ async fn leave(
 }
 
 /// Reads the configuration again on every `SIGHUP` and applies what can change while the proxy
-/// runs: the origins, the TLS certificates of the relay and of the agents' listener (read from
-/// their files again even when their names are the same), the registration keys, the monitor
-/// interval and the log level. Everything else is reported as needing a restart. A configuration with errors leaves the running one as it was.
-#[cfg(unix)]
+/// runs: the origins, the limits, the TLS certificates of the relay and of the agents' listener
+/// (read from their files again even when their names are the same), the registration keys, the
+/// monitor interval and the log level. Everything else is reported as needing a restart. A
+/// configuration with errors leaves the running one as it was.
+///
+/// Between signals it reads the certificate files every `certificate_check_interval`, and serves a
+/// pair that changed from the next connection on. Windows has no `SIGHUP`, so there this check is
+/// the only reload.
 fn reload_on_hangup(args: Args, mut current: Settings, running: Running) -> Option<tokio::task::JoinHandle<()>> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut hangups = match signal(SignalKind::hangup()) {
-        Ok(hangups) => hangups,
-        Err(e) => {
-            event!(Warn, "reload_unavailable", { error: e.to_string() }, "cannot watch for SIGHUP: {e}");
-            return None;
-        }
-    };
+    let mut hangups = hangups();
     Some(tokio::spawn(async move {
-        while hangups.recv().await.is_some() {
+        let mut certificates = Certificates::new(&current);
+        loop {
+            tokio::select! {
+                () = next_hangup(&mut hangups) => {}
+                () = tokio::time::sleep(current.certificate_check_interval) => {
+                    certificates.check(&mut current, &running);
+                    continue;
+                }
+            }
             let next = match config::load(&args) {
                 Ok(next) => next,
                 Err(errors) => {
@@ -243,17 +250,98 @@ fn reload_on_hangup(args: Args, mut current: Settings, running: Running) -> Opti
                 }
             };
             apply(&mut current, &next, &running);
+            certificates = Certificates::new(&current);
         }
     }))
 }
 
+/// The `SIGHUP`s to the process, where there are any.
+#[cfg(unix)]
+fn hangups() -> Option<tokio::signal::unix::Signal> {
+    use tokio::signal::unix::{SignalKind, signal};
+    match signal(SignalKind::hangup()) {
+        Ok(hangups) => Some(hangups),
+        Err(e) => {
+            event!(Warn, "reload_unavailable", { error: e.to_string() }, "cannot watch for SIGHUP: {e}");
+            None
+        }
+    }
+}
+
 #[cfg(not(unix))]
-fn reload_on_hangup(_: Args, _: Settings, _: Running) -> Option<tokio::task::JoinHandle<()>> {
+fn hangups() -> Option<()> {
     None
 }
 
-/// Applies to the running proxy what can change in `next`, and records it in `current`.
+/// Resolves on the next `SIGHUP`; never, where there are none.
 #[cfg(unix)]
+async fn next_hangup(hangups: &mut Option<tokio::signal::unix::Signal>) {
+    if let Some(signals) = hangups
+        && signals.recv().await.is_some()
+    {
+        return;
+    }
+    std::future::pending().await
+}
+
+#[cfg(not(unix))]
+async fn next_hangup(_: &mut Option<()>) {
+    std::future::pending().await
+}
+
+/// The certificate files the proxy serves, as last read.
+struct Certificates {
+    relay: Option<Watched>,
+    agents: Option<Watched>,
+}
+
+impl Certificates {
+    fn new(current: &Settings) -> Self {
+        let watch = |files: &TlsFiles| Watched::new(&[&files.cert, &files.key]);
+        Self {
+            relay: current.tls.as_ref().map(watch),
+            agents: current.agents.as_ref().and_then(|a| a.tls.as_ref()).map(watch),
+        }
+    }
+
+    /// Serves each certificate whose files changed since they were last read.
+    fn check(&mut self, current: &mut Settings, running: &Running) {
+        if let (Some(watched), Some(files)) = (&mut self.relay, &current.tls)
+            && watched.changed()
+        {
+            renew(files, &running.live, "the relay's");
+        }
+        let agents_files = current.agents.as_ref().and_then(|a| a.tls.as_ref());
+        if let (Some(watched), Some(files), Some(live)) = (&mut self.agents, agents_files, &running.agents_live)
+            && watched.changed()
+        {
+            renew(files, live, "the agents' listener's");
+        }
+    }
+}
+
+/// Reads the certificate and key `files` again and serves them through `live`: `whose` names
+/// them in the log.
+fn renew(files: &TlsFiles, live: &Live, whose: &str) -> bool {
+    match tls::server_config(&files.cert, &files.key).and_then(|c| live.set_tls(c)) {
+        Ok(()) => {
+            event!(
+                Info, "certificate_renewed", { cert: files.cert.display().to_string() },
+                "serving {whose} certificate from {} again", files.cert.display()
+            );
+            true
+        }
+        Err(e) => {
+            event!(
+                Error, "certificate_failed", { cert: files.cert.display().to_string(), error: e.to_string() },
+                "cannot serve {whose} certificate from {}: {e}; the one before stays", files.cert.display()
+            );
+            false
+        }
+    }
+}
+
+/// Applies to the running proxy what can change in `next`, and records it in `current`.
 fn apply(current: &mut Settings, next: &Settings, running: &Running) {
     let Running {
         live,
@@ -274,11 +362,10 @@ fn apply(current: &mut Settings, next: &Settings, running: &Running) {
             current.allow_origins = next.allow_origins.clone();
         }
     }
-    if let (Some(files), Some(_)) = (&next.tls, &current.tls) {
-        match tls::server_config(&files.cert, &files.key).and_then(|c| live.set_tls(c)) {
-            Ok(()) => current.tls = next.tls.clone(),
-            Err(e) => event!(Error, "reload_failed", { error: e.to_string() }, "reload: TLS: {e}"),
-        }
+    if let (Some(files), Some(_)) = (&next.tls, &current.tls)
+        && renew(files, live, "the relay's")
+    {
+        current.tls = next.tls.clone();
     }
     if let (Some(next_agents), Some(current_agents)) = (&next.agents, &mut current.agents) {
         // Read again even when the file name is the same: the file is what changes.
@@ -298,13 +385,17 @@ fn apply(current: &mut Settings, next: &Settings, running: &Running) {
                 }
             }
         }
-        if let (Some(files), Some(_), Some(live)) = (&next_agents.tls, &current_agents.tls, agents_live) {
-            match tls::server_config(&files.cert, &files.key).and_then(|c| live.set_tls(c)) {
-                Ok(()) => current_agents.tls = next_agents.tls.clone(),
-                Err(e) => event!(Error, "reload_failed", { error: e.to_string() }, "reload: agents' TLS: {e}"),
-            }
+        if let (Some(files), Some(_), Some(live)) = (&next_agents.tls, &current_agents.tls, agents_live)
+            && renew(files, live, "the agents' listener's")
+        {
+            current_agents.tls = next_agents.tls.clone();
         }
     }
+    if next.limits != current.limits {
+        live.set_limits(next.limits);
+        current.limits = next.limits;
+    }
+    current.certificate_check_interval = next.certificate_check_interval;
     if next.monitor_interval != current.monitor_interval {
         let _ = interval.send(next.monitor_interval);
         current.monitor_interval = next.monitor_interval;
@@ -327,7 +418,6 @@ struct Running {
     /// The agents, and the keys they are checked against.
     agents: Arc<Agents>,
     /// The agents' listener's certificate, when there is that listener.
-    #[cfg_attr(not(unix), allow(dead_code))]
     agents_live: Option<Live>,
     /// The monitors' interval.
     interval: watch::Sender<std::time::Duration>,

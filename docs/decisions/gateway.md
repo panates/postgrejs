@@ -308,7 +308,9 @@ the whole test suite with the WebSocket tests going through it.
 
 The second slice adds `wss://` and the `Origin` check. TLS uses rustls on the `ring` provider, so the
 release builds need no cmake or NASM. The certificate and key are PEM files given on the command
-line, and they are read once, so a renewed certificate takes effect only when the proxy restarts. The
+line. They were read once at first; since then a `SIGHUP`, and on 2026-12-06 a check of the files
+every minute, serve a renewed certificate without a restart (see
+[gateway-config.md](gateway-config.md#certificates)). The
 `Origin` check is an allowlist, and an empty one admits no browser. A request with no `Origin` header
 is let through, because only a non-browser client omits it, and such a client can forge the header
 anyway. CI runs the suite through the proxy over both `ws://` and `wss://`.
@@ -402,9 +404,8 @@ mode, unless `allow_passwordless` is set. What each step settled is in
 The state database, the token's lifetime and where the browser keeps the token were settled for
 phase 3 on 2026-12-04: see [gateway-phase3.md](gateway-phase3.md). How agents find every proxy
 where DNS does not list them all was settled for phase 4 on 2026-12-05: see
-[gateway-phase4.md](gateway-phase4.md).
+[gateway-phase4.md](gateway-phase4.md). Who issues the certificates and how they rotate, and the
+limits at the proxy, were settled on 2026-12-06: see
+[gateway-config.md](gateway-config.md#certificates).
 
-
-- Certificates for `wss` and for the tunnel: who issues them and how they rotate.
-- Rate limiting and per-role connection limits at the proxy.
 - The product's name.

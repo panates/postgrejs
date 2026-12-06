@@ -133,6 +133,7 @@ impl Proxy {
             key: Key(self.key.clone()),
             key_file: None,
             ca_file: None,
+            certificate_check_interval: postgrejs_agent::config::DEFAULT_CERTIFICATE_CHECK,
             backend,
             token_backend: None,
             validator: None,

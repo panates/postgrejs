@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
+use postgrejs_gateway_core::duration::{parse as duration, print as print_duration};
+use postgrejs_gateway_core::limits::Limits;
 use postgrejs_gateway_core::log::{Format, Level};
 use postgrejs_gateway_core::pg_tls::PgTls;
 use postgrejs_gateway_core::secret::{has_password, mask, readable_by_others, secret};
@@ -67,6 +69,12 @@ pub struct Args {
     /// PEM file with the private key for wss://.
     #[arg(long, value_name = "FILE", env = "PGGATEWAY_TLS_KEY")]
     pub tls_key: Option<PathBuf>,
+
+    /// How often the certificate and key files, of wss:// and of the agents' listener, are read
+    /// to see whether they were renewed. A renewed pair is served from the next connection on,
+    /// with no SIGHUP. Default: 1m.
+    #[arg(long, value_name = "DURATION", value_parser = duration, env = "PGGATEWAY_CERTIFICATE_CHECK_INTERVAL")]
+    pub certificate_check_interval: Option<Duration>,
 
     /// How long a session token is accepted, such as 10m. Units: s, m, h. Default: 10m.
     #[arg(long, value_name = "DURATION", value_parser = duration, env = "PGGATEWAY_TOKEN_LIFETIME")]
@@ -150,6 +158,26 @@ pub struct Args {
     /// that trusts the connection would let anyone in as any role.
     #[arg(long, env = "PGGATEWAY_ALLOW_PASSWORDLESS")]
     pub allow_passwordless: bool,
+
+    /// How many connections one role may hold open on this proxy, logins in progress included.
+    /// One more is refused with 53300. Default: no limit.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..), env = "PGGATEWAY_CONNECTIONS_PER_ROLE")]
+    pub connections_per_role: Option<u32>,
+
+    /// How many new connections a second the proxy accepts from every address together, with a
+    /// burst of as many. One more is dropped before its TLS handshake. Default: no limit.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..), env = "PGGATEWAY_HANDSHAKES_PER_SECOND")]
+    pub handshakes_per_second: Option<u32>,
+
+    /// How many new connections a second the proxy accepts from one address, with a burst of as
+    /// many. Behind a load balancer every client has the balancer's address. Default: no limit.
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = clap::value_parser!(u32).range(1..),
+        env = "PGGATEWAY_HANDSHAKES_PER_SECOND_PER_ADDRESS"
+    )]
+    pub handshakes_per_second_per_address: Option<u32>,
 }
 
 /// What the proxy can do besides relaying.
@@ -170,6 +198,8 @@ pub struct Settings {
     pub listen: String,
     pub allow_origins: Vec<String>,
     pub tls: Option<TlsFiles>,
+    /// How often the certificate files are read to see whether they changed.
+    pub certificate_check_interval: Duration,
     pub upstreams: Vec<Upstream>,
     pub token_lifetime: Duration,
     pub token_renewal: Duration,
@@ -185,6 +215,8 @@ pub struct Settings {
     /// Whether a login the server lets in without a password may go on, for every upstream and
     /// agent. It is read from `[agents]`, where the risk is greatest.
     pub allow_passwordless: bool,
+    /// The relay's limits, which a reload applies.
+    pub limits: Limits,
 }
 
 /// The agents' listener.
@@ -239,6 +271,11 @@ impl Settings {
                     key: t.key.display().to_string(),
                 }),
             },
+            certificates: (self.tls.is_some() || self.agents.as_ref().is_some_and(|a| a.tls.is_some())).then(|| {
+                PrintedCertificates {
+                    check_interval: print_duration(self.certificate_check_interval),
+                }
+            }),
             upstream: self
                 .upstreams
                 .iter()
@@ -266,6 +303,11 @@ impl Settings {
                 format: self.log_format.as_str(),
                 level: self.log_level.as_str(),
             },
+            limits: (self.limits != Limits::default()).then_some(PrintedLimits {
+                connections_per_role: self.limits.connections_per_role,
+                handshakes_per_second: self.limits.handshakes_per_second,
+                handshakes_per_second_per_address: self.limits.handshakes_per_second_per_address,
+            }),
             agents: (self.agents.is_some() || self.allow_passwordless).then(|| {
                 let a = self.agents.as_ref();
                 PrintedAgents {
@@ -373,6 +415,10 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
         .session_lifetime
         .or_else(|| file_duration("sessions.lifetime", file.sessions.lifetime.as_ref()))
         .unwrap_or(Duration::from_secs(43_200));
+    let certificate_check_interval = args
+        .certificate_check_interval
+        .or_else(|| file_duration("certificates.check_interval", file.certificates.check_interval.as_ref()))
+        .unwrap_or(Duration::from_secs(60));
     let monitor_interval = args
         .monitor_interval
         .or_else(|| file_duration("monitor.interval", file.monitor.interval.as_ref()))
@@ -580,6 +626,32 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
         }
     }
 
+    let file_limits = file.limits.as_ref();
+    let mut limit = |flag: Option<u32>, key: &str, value: Option<u32>| match flag.or(value) {
+        Some(0) => {
+            errors.push(format!("{}: 0 refuses everything; leave it out for no limit", at(key)));
+            None
+        }
+        n => n,
+    };
+    let limits = Limits {
+        connections_per_role: limit(
+            args.connections_per_role,
+            "limits.connections_per_role",
+            file_limits.and_then(|l| l.connections_per_role),
+        ),
+        handshakes_per_second: limit(
+            args.handshakes_per_second,
+            "limits.handshakes_per_second",
+            file_limits.and_then(|l| l.handshakes_per_second),
+        ),
+        handshakes_per_second_per_address: limit(
+            args.handshakes_per_second_per_address,
+            "limits.handshakes_per_second_per_address",
+            file_limits.and_then(|l| l.handshakes_per_second_per_address),
+        ),
+    };
+
     let settings = Settings {
         listen: args
             .listen
@@ -588,6 +660,7 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
             .unwrap_or_else(|| "127.0.0.1:8080".to_string()),
         allow_origins,
         tls,
+        certificate_check_interval,
         upstreams,
         token_lifetime,
         token_renewal,
@@ -601,6 +674,7 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
         log_level: log_level.unwrap_or(Level::Info),
         agents,
         allow_passwordless: args.allow_passwordless || file_agents.and_then(|a| a.allow_passwordless).unwrap_or(false),
+        limits,
     };
     if let Err(e) = settings.routes() {
         errors.push(e);
@@ -637,42 +711,12 @@ fn check_address(address: &str) -> Result<(), String> {
     }
 }
 
-/// Reads a duration such as `90s`, `10m` or `12h`.
-pub fn duration(text: &str) -> Result<Duration, String> {
-    let (number, unit) = text.split_at(text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len()));
-    let n: u64 = number
-        .parse()
-        .map_err(|_| format!("{text} is not a duration such as 10m"))?;
-    let seconds = match unit {
-        "s" => n,
-        "m" => n * 60,
-        "h" => n * 3600,
-        _ => return Err(format!("{text} is not a duration such as 10m: use s, m or h")),
-    };
-    if seconds == 0 {
-        return Err("a duration must be longer than zero".to_string());
-    }
-    Ok(Duration::from_secs(seconds))
-}
-
 fn format(text: &str) -> Result<Format, String> {
     text.parse()
 }
 
 fn level(text: &str) -> Result<Level, String> {
     text.parse()
-}
-
-/// A duration as the file writes it, in the largest unit that divides it.
-fn print_duration(d: Duration) -> String {
-    let s = d.as_secs();
-    if s.is_multiple_of(3600) {
-        format!("{}h", s / 3600)
-    } else if s.is_multiple_of(60) {
-        format!("{}m", s / 60)
-    } else {
-        format!("{s}s")
-    }
 }
 
 /// Reads the configuration file, adding to `errors` what is wrong with it beyond its syntax.
@@ -691,16 +735,11 @@ fn read_file(path: &Path, errors: &mut Vec<String>) -> Result<File, Vec<String>>
         )),
         None => errors.push(format!("{}: version = 1 is missing", path.display())),
     }
-    for (section, set, when) in [
-        ("limits", file.limits.is_some(), "a later version"),
-        ("metrics", file.metrics.is_some(), "a later version"),
-    ] {
-        if set {
-            errors.push(format!(
-                "{}: [{section}] is reserved for {when} and not read yet",
-                path.display()
-            ));
-        }
+    if file.metrics.is_some() {
+        errors.push(format!(
+            "{}: [metrics] is reserved for a later version and not read yet",
+            path.display()
+        ));
     }
     let inline_passwords = file
         .state
@@ -723,6 +762,8 @@ struct File {
     version: Option<i64>,
     #[serde(default)]
     listen: ListenSection,
+    #[serde(default)]
+    certificates: CertificatesSection,
     #[serde(default, rename = "upstream")]
     upstreams: Vec<UpstreamSection>,
     #[serde(default)]
@@ -733,7 +774,7 @@ struct File {
     #[serde(default)]
     log: LogSection,
     agents: Option<AgentsSection>,
-    limits: Option<toml::Value>,
+    limits: Option<LimitsSection>,
     metrics: Option<toml::Value>,
 }
 
@@ -743,6 +784,12 @@ struct ListenSection {
     address: Option<String>,
     allow_origins: Option<Vec<String>>,
     tls: Option<TlsSection>,
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(deny_unknown_fields)]
+struct CertificatesSection {
+    check_interval: Option<String>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -795,6 +842,14 @@ struct AgentsSection {
     tls: Option<TlsSection>,
 }
 
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct LimitsSection {
+    connections_per_role: Option<u32>,
+    handshakes_per_second: Option<u32>,
+    handshakes_per_second_per_address: Option<u32>,
+}
+
 #[derive(Deserialize, Default, Debug)]
 #[serde(deny_unknown_fields)]
 struct LogSection {
@@ -806,6 +861,8 @@ struct LogSection {
 struct Printed {
     version: u32,
     listen: PrintedListen,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    certificates: Option<PrintedCertificates>,
     upstream: Vec<PrintedUpstream>,
     sessions: PrintedSessions,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -814,6 +871,18 @@ struct Printed {
     log: PrintedLog,
     #[serde(skip_serializing_if = "Option::is_none")]
     agents: Option<PrintedAgents>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limits: Option<PrintedLimits>,
+}
+
+#[derive(Serialize)]
+struct PrintedLimits {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connections_per_role: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handshakes_per_second: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handshakes_per_second_per_address: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -836,6 +905,11 @@ struct PrintedListen {
     allow_origins: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tls: Option<PrintedTls>,
+}
+
+#[derive(Serialize)]
+struct PrintedCertificates {
+    check_interval: String,
 }
 
 #[derive(Serialize)]
@@ -1116,13 +1190,104 @@ listen = "127.0.0.1:9090"
         let none = load(&with_file(file("none.toml", "[[upstream]]\naddress = \"a:1\"\n"))).unwrap_err();
         assert!(none[0].contains("version = 1 is missing"), "{none:?}");
 
-        let limits = load(&with_file(file("limits.toml", "version = 1\n[limits]\nx = 1\n"))).unwrap_err();
+        let metrics = load(&with_file(file("metrics.toml", "version = 1\n[metrics]\nx = 1\n"))).unwrap_err();
         assert!(
-            limits
+            metrics
                 .iter()
-                .any(|e| e.contains("[limits] is reserved for a later version")),
-            "{limits:?}"
+                .any(|e| e.contains("[metrics] is reserved for a later version")),
+            "{metrics:?}"
         );
+    }
+
+    #[test]
+    fn reads_how_often_the_certificates_are_checked() {
+        let path = file(
+            "certificates.toml",
+            "version = 1\n[[upstream]]\naddress = \"a:1\"\n[certificates]\ncheck_interval = \"5m\"\n",
+        );
+        let s = load(&with_file(path.clone())).unwrap();
+        assert_eq!(s.certificate_check_interval, Duration::from_secs(300));
+        // Printed only where there is a certificate to check.
+        assert!(!s.to_toml().contains("[certificates]"));
+        let mut with_tls = s.clone();
+        with_tls.tls = Some(TlsFiles {
+            cert: "c".into(),
+            key: "k".into(),
+        });
+        assert!(with_tls.to_toml().contains("[certificates]\ncheck_interval = \"5m\"\n"));
+        let mut next = s.clone();
+        next.certificate_check_interval = Duration::from_secs(1);
+        assert!(next.needs_restart(&s).is_empty());
+        let flag = load(&Args {
+            certificate_check_interval: Some(Duration::from_secs(2)),
+            ..with_file(path)
+        })
+        .unwrap();
+        assert_eq!(flag.certificate_check_interval, Duration::from_secs(2));
+        let default = load(&Args {
+            upstream: Some("a:1".into()),
+            ..Args::default()
+        })
+        .unwrap();
+        assert_eq!(default.certificate_check_interval, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn reads_the_limits() {
+        let path = file(
+            "limits.toml",
+            "version = 1\n[[upstream]]\naddress = \"a:1\"\n[limits]\nconnections_per_role = 20\nhandshakes_per_second = 50\n",
+        );
+        let s = load(&Args {
+            handshakes_per_second: Some(40),
+            handshakes_per_second_per_address: Some(5),
+            ..with_file(path.clone())
+        })
+        .unwrap();
+        assert_eq!(
+            s.limits,
+            Limits {
+                connections_per_role: Some(20),
+                handshakes_per_second: Some(40),
+                handshakes_per_second_per_address: Some(5),
+            }
+        );
+        // A reload applies them, and --print-config shows them.
+        let mut next = s.clone();
+        next.limits.connections_per_role = None;
+        assert!(next.needs_restart(&s).is_empty());
+        assert!(
+            s.to_toml()
+                .contains("[limits]\nconnections_per_role = 20\nhandshakes_per_second = 40\nhandshakes_per_second_per_address = 5\n"),
+            "{}",
+            s.to_toml()
+        );
+        assert!(!load(&with_file(path)).unwrap().to_toml().contains("per_address"));
+        let default = load(&Args {
+            upstream: Some("a:1".into()),
+            ..Args::default()
+        })
+        .unwrap();
+        assert_eq!(default.limits, Limits::default());
+        assert!(!default.to_toml().contains("[limits]"));
+
+        let zero = load(&with_file(file(
+            "zero.toml",
+            "version = 1\n[[upstream]]\naddress = \"a:1\"\n[limits]\nhandshakes_per_second = 0\nx = 1\n",
+        )))
+        .unwrap_err();
+        assert!(zero[0].contains("unknown field `x`"), "{zero:?}");
+        let zero = load(&with_file(file(
+            "zero.toml",
+            "version = 1\n[[upstream]]\naddress = \"a:1\"\n[limits]\nhandshakes_per_second = 0\n",
+        )))
+        .unwrap_err();
+        assert!(
+            zero[0].starts_with("limits.handshakes_per_second in ")
+                && zero[0].ends_with(": 0 refuses everything; leave it out for no limit"),
+            "{zero:?}"
+        );
+        assert!(Args::try_parse_from(["postgrejs-gateway", "--connections-per-role", "0"]).is_err());
     }
 
     #[test]

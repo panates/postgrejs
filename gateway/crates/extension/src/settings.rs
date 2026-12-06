@@ -6,6 +6,7 @@
 
 use std::ffi::{CStr, CString};
 use std::path::PathBuf;
+use std::time::Duration;
 
 use pgrx::guc::{GucContext, GucFlags, GucRegistry, GucSetting};
 use pgrx::pg_sys;
@@ -22,6 +23,7 @@ static BACKEND_ADDRESS: GucSetting<Option<CString>> = GucSetting::<Option<CStrin
 static TOKEN_SOCKET: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::new(None);
 static TOKEN_ADDRESS: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::new(None);
 static MAX_TICKETS: GucSetting<i32> = GucSetting::<i32>::new(1024);
+static CERTIFICATE_CHECK_INTERVAL: GucSetting<i32> = GucSetting::<i32>::new(60);
 
 /// Defines the settings and reserves the `postgrejs_agent.` prefix. `max_tickets` only while
 /// the server is `preloading` the library: PostgreSQL ends any backend that defines a
@@ -77,6 +79,16 @@ pub fn register(preloading: bool) {
         c"postgrejs_agent.token_address",
         c"The host:port for token logins, in place of token_socket.",
         &TOKEN_ADDRESS,
+    );
+    GucRegistry::define_int_guc(
+        c"postgrejs_agent.certificate_check_interval",
+        c"How often ca_file is read to see whether it changed.",
+        c"The next tunnel checks the proxy's certificate against what the file holds then.",
+        &CERTIFICATE_CHECK_INTERVAL,
+        1,
+        86_400,
+        GucContext::Sighup,
+        GucFlags::SUPERUSER_ONLY | GucFlags::UNIT_S,
     );
     if !preloading {
         // SAFETY: called from _PG_init, on the thread that loads the library.
@@ -136,6 +148,10 @@ pub fn args() -> Args {
         gateway: text(&GATEWAY),
         key_file: text(&KEY_FILE).map(PathBuf::from),
         ca_file: text(&CA_FILE).map(PathBuf::from),
+        // Between 1 and 86400 seconds, which PostgreSQL checks.
+        certificate_check_interval: Some(Duration::from_secs(
+            CERTIFICATE_CHECK_INTERVAL.get().unsigned_abs().into(),
+        )),
         backend_socket,
         backend_address,
         databases: text(&DATABASES).map(|list| {

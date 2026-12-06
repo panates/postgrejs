@@ -7,11 +7,13 @@
 //! validator module about the ticket.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use postgrejs_gateway_core::error_response;
 use postgrejs_gateway_core::event;
+use postgrejs_gateway_core::files::Watched;
 use postgrejs_gateway_core::log::{self, Level};
 use postgrejs_gateway_core::tunnel::send;
 use postgrejs_gateway_core::wire::{first_message_len, take_ticket};
@@ -76,7 +78,7 @@ pub struct Agent {
     pub token_backend: Option<Backend>,
     /// The tickets of token logins on their way to the server.
     pub tickets: Arc<dyn TicketStore>,
-    tls: Option<Arc<ClientConfig>>,
+    tunnel_tls: RwLock<TunnelTls>,
     key: RwLock<String>,
     /// Whether the token route asks for an `OAUTHBEARER` token, once a check could tell.
     token_route: OnceCell<bool>,
@@ -107,9 +109,14 @@ impl Agent {
         options: Options,
         tickets: Arc<dyn TicketStore>,
     ) -> Result<Arc<Self>, String> {
-        let tls = match settings.gateway.tls {
-            true => Some(client_config(settings.ca_file.as_deref())?),
-            false => None,
+        let tunnel_tls = TunnelTls {
+            config: match settings.gateway.tls {
+                true => Some(client_config(settings.ca_file.as_deref())?),
+                false => None,
+            },
+            watched: watch(settings.ca_file.as_ref()),
+            ca_file: settings.ca_file.clone(),
+            check_every: settings.certificate_check_interval,
         };
         let monitor: tokio_postgres::Config = settings.monitor_url.parse().map_err(|e| format!("monitor URL: {e}"))?;
         let monitor_tls = PgTls::new(&monitor, settings.monitor_ca_file.as_deref())?;
@@ -125,7 +132,7 @@ impl Agent {
             options,
             token_backend: settings.token_backend.clone(),
             tickets,
-            tls,
+            tunnel_tls: RwLock::new(tunnel_tls),
             key: RwLock::new(settings.key.0.clone()),
             token_route: OnceCell::new(),
             #[cfg(unix)]
@@ -173,8 +180,17 @@ impl Agent {
         *self.key.write().expect("not poisoned") = key;
     }
 
+    /// Reads the CA file again when it holds something else than when last read, so that the next
+    /// tunnel checks the proxy's certificate against what it holds now. Returns whether it did.
+    /// A file that no longer reads is reported, and the certificates read before stay.
+    pub fn check_certificates(&self) -> bool {
+        let mut tls = self.tunnel_tls.write().expect("not poisoned");
+        tls.config.is_some() && tls.watched.changed() && tls.renew()
+    }
+
     /// Applies `next`, the settings read again on a reload, to the running agent: the registration
-    /// key from the next tunnel on, and the log level at once. Every other change is logged as
+    /// key and the CA file from the next tunnel on, and the log level and how often the CA file
+    /// is checked at once. Every other change is logged as
     /// needing a restart and left out. `current` is what applies from now on. What triggers a
     /// reload is the caller's: `SIGHUP` for the binary, PostgreSQL's reload for the extension.
     pub fn reload(&self, current: &mut Settings, next: &Settings) {
@@ -194,6 +210,20 @@ impl Agent {
                 "reload: the next tunnel uses the new registration key"
             );
         }
+        {
+            let mut tls = self.tunnel_tls.write().expect("not poisoned");
+            tls.check_every = next.certificate_check_interval;
+            current.certificate_check_interval = next.certificate_check_interval;
+            if next.ca_file != current.ca_file && tls.config.is_some() {
+                let before = std::mem::replace(&mut tls.ca_file, next.ca_file.clone());
+                if tls.renew() {
+                    tls.watched = watch(next.ca_file.as_ref());
+                    current.ca_file = next.ca_file.clone();
+                } else {
+                    tls.ca_file = before;
+                }
+            }
+        }
         if next.log_level != current.log_level {
             log::set_level(next.log_level);
             current.log_level = next.log_level;
@@ -204,6 +234,64 @@ impl Agent {
 
     fn key(&self) -> String {
         self.key.read().expect("not poisoned").clone()
+    }
+
+    /// The TLS the next tunnel dials with.
+    fn tunnel_tls(&self) -> Option<Arc<ClientConfig>> {
+        self.tunnel_tls.read().expect("not poisoned").config.clone()
+    }
+}
+
+/// The TLS of the tunnels, and the CA file it checks the proxy's certificate against.
+struct TunnelTls {
+    /// `None` for `ws://`.
+    config: Option<Arc<ClientConfig>>,
+    ca_file: Option<PathBuf>,
+    watched: Watched,
+    check_every: Duration,
+}
+
+impl TunnelTls {
+    /// Reads `ca_file` again, or the system's certificates without one.
+    fn renew(&mut self) -> bool {
+        let from = self
+            .ca_file
+            .as_ref()
+            .map_or_else(|| "the system's certificates".to_string(), |p| p.display().to_string());
+        match client_config(self.ca_file.as_deref()) {
+            Ok(config) => {
+                self.config = Some(config);
+                event!(
+                    Info, "ca_renewed", { ca_file: from.clone() },
+                    "the next tunnel checks the proxy's certificate against {from}"
+                );
+                true
+            }
+            Err(e) => {
+                event!(
+                    Error, "ca_failed", { ca_file: from.clone(), error: e.clone() },
+                    "{e}; the next tunnel checks the proxy's certificate against what was read before"
+                );
+                false
+            }
+        }
+    }
+}
+
+/// Watches the CA file, when there is one.
+fn watch(ca_file: Option<&PathBuf>) -> Watched {
+    match ca_file {
+        Some(path) => Watched::new(&[path]),
+        None => Watched::default(),
+    }
+}
+
+/// Reads the CA file every [`Settings::certificate_check_interval`] for as long as the agent runs.
+async fn watch_certificates(agent: Arc<Agent>) {
+    loop {
+        let every = agent.tunnel_tls.read().expect("not poisoned").check_every;
+        tokio::time::sleep(every).await;
+        agent.check_certificates();
     }
 }
 
@@ -246,6 +334,7 @@ enum News {
 /// stops dialling one once it is off the list.
 pub async fn run(agent: Arc<Agent>) {
     tokio::spawn(warn_if_passwordless(agent.clone()));
+    tokio::spawn(watch_certificates(agent.clone()));
     #[cfg(unix)]
     if let Some(socket) = agent.validator.lock().expect("not poisoned").take() {
         tokio::spawn(socket.serve(agent.tickets.clone()));
@@ -353,7 +442,7 @@ async fn once(
         databases: found.databases,
         token_logins: agent.token_logins().await,
     };
-    let tunnel = dial(gateway, agent.tls.as_ref(), &agent.key(), &hello)
+    let tunnel = dial(gateway, agent.tunnel_tls().as_ref(), &agent.key(), &hello)
         .await
         .map_err(|e| match e {
             DialError::Refused(why) => format!("the proxy refused this agent: {why}"),
@@ -693,6 +782,63 @@ mod tests {
         assert_eq!(current.gateway.port, 9443);
         assert_eq!(agent.gateway.port, 9443);
         log::set_level(Level::Info);
+    }
+
+    #[test]
+    fn reads_the_ca_file_again_when_it_changes_or_a_reload_names_another() {
+        let dir = std::env::temp_dir().join(format!("postgrejs-agent-ca-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pem = || {
+            rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()])
+                .unwrap()
+                .cert
+                .pem()
+        };
+        let (ca, other) = (dir.join("ca.pem"), dir.join("other.pem"));
+        std::fs::write(&ca, pem()).unwrap();
+        std::fs::write(&other, pem()).unwrap();
+        let args = crate::config::Args {
+            gateway: Some("wss://127.0.0.1:9443".into()),
+            key: Some("pgak_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into()),
+            ca_file: Some(ca.clone()),
+            backend_address: Some("127.0.0.1:5432".into()),
+            databases: Some(vec!["shop".into()]),
+            monitor_url: Some("postgres://monitor@127.0.0.1/shop".into()),
+            ..Default::default()
+        };
+        let mut current = crate::config::load(&args).unwrap();
+        let agent = Agent::new(&current, "test/1".into(), Options::default()).unwrap();
+        let config = || agent.tunnel_tls().unwrap();
+        let first = config();
+        assert!(!agent.check_certificates());
+
+        std::fs::write(&ca, pem()).unwrap();
+        assert!(agent.check_certificates());
+        let renewed = config();
+        assert!(!Arc::ptr_eq(&first, &renewed));
+        assert!(!agent.check_certificates());
+
+        // A file that no longer holds a certificate leaves the one read before.
+        std::fs::write(&ca, "not a certificate").unwrap();
+        assert!(!agent.check_certificates());
+        assert!(Arc::ptr_eq(&renewed, &config()));
+
+        let next = crate::config::load(&crate::config::Args {
+            ca_file: Some(other.clone()),
+            certificate_check_interval: Some(Duration::from_secs(5)),
+            ..args
+        })
+        .unwrap();
+        agent.reload(&mut current, &next);
+        assert_eq!(current.ca_file.as_ref(), Some(&other));
+        assert_eq!(current.certificate_check_interval, Duration::from_secs(5));
+        assert_eq!(agent.tunnel_tls.read().unwrap().check_every, Duration::from_secs(5));
+        assert!(!Arc::ptr_eq(&renewed, &config()));
+        // The file watched now is the new one.
+        std::fs::write(&ca, pem()).unwrap();
+        assert!(!agent.check_certificates());
+        std::fs::write(&other, pem()).unwrap();
+        assert!(agent.check_certificates());
     }
 
     #[test]

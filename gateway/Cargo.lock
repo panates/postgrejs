@@ -1260,6 +1260,7 @@ dependencies = [
  "serde",
  "tokio",
  "tokio-postgres",
+ "tokio-rustls",
  "toml",
 ]
 

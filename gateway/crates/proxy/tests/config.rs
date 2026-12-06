@@ -243,3 +243,101 @@ async fn reloads_on_sighup() {
     line_containing(&mut proxy, "nothing changed").await;
     assert!(proxy.try_connect(Some("https://b.test")).await.is_ok());
 }
+
+/// A role over `[limits] connections_per_role` gets `53300`, and a reload that lifts the limit
+/// applies to the next login.
+#[cfg(unix)]
+#[tokio::test]
+async fn limits_a_role_until_a_reload_lifts_it() {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let text = |limits: &str| {
+        format!(
+            "version = 1\nlisten.address = \"127.0.0.1:0\"\n[[upstream]]\naddress = \"{}\"\n{limits}",
+            upstream.local_addr().unwrap()
+        )
+    };
+    let path = config_file("limited.toml", &text("[limits]\nconnections_per_role = 1\n"));
+    let mut proxy = start_with(&path).await;
+
+    let _first = send_login(&proxy, "shop").await;
+    let (_pg, _) = timeout(WAIT, upstream.accept()).await.unwrap().unwrap();
+    let mut second = send_login(&proxy, "shop").await;
+    let frame = timeout(WAIT, second.read_frame()).await.unwrap().unwrap();
+    assert_eq!(frame.payload[0], b'E');
+    assert!(
+        String::from_utf8_lossy(&frame.payload).contains("C53300\0Mtoo many connections for role \"alice\"\0"),
+        "{:?}",
+        String::from_utf8_lossy(&frame.payload)
+    );
+    line_containing(
+        &mut proxy,
+        "role alice has reached its connection limit of 1 on this proxy",
+    )
+    .await;
+
+    std::fs::write(&path, text("")).unwrap();
+    let status = tokio::process::Command::new("kill")
+        .args(["-HUP", &proxy.child.id().unwrap().to_string()])
+        .status()
+        .await
+        .unwrap();
+    assert!(status.success());
+    line_containing(&mut proxy, "reloaded the configuration").await;
+    let _third = send_login(&proxy, "shop").await;
+    timeout(WAIT, upstream.accept()).await.unwrap().unwrap();
+}
+
+/// Whether a TLS handshake with the proxy at `addr` succeeds trusting `certified` alone.
+async fn trusts(addr: &str, certified: &rcgen::CertifiedKey<rcgen::KeyPair>) -> bool {
+    use std::sync::Arc;
+    use tokio_rustls::rustls::crypto::ring;
+    use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
+    use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from(certified.cert.der().to_vec())).unwrap();
+    let config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let name = ServerName::try_from("127.0.0.1").unwrap();
+    tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(name, stream)
+        .await
+        .is_ok()
+}
+
+/// A certificate renewed in place is served from the next connection on, with no `SIGHUP`. A
+/// pair caught halfway through being written is reported, and the one before stays.
+#[tokio::test]
+async fn serves_a_renewed_certificate_without_a_signal() {
+    let first = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    let cert = config_file("renewed-cert.pem", &first.cert.pem());
+    let key = config_file("renewed-key.pem", &first.signing_key.serialize_pem());
+    let mut command = gateway();
+    command
+        .args(["--listen", "127.0.0.1:0", "--upstream", "127.0.0.1:1"])
+        .args(["--certificate-check-interval", "1s", "--tls-cert"])
+        .arg(&cert)
+        .arg("--tls-key")
+        .arg(&key);
+    let mut proxy = Proxy::spawn(command).await;
+    assert!(trusts(&proxy.addr, &first).await);
+
+    // The new certificate without its key does not go with the old key.
+    let second = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    std::fs::write(&cert, second.cert.pem()).unwrap();
+    line_containing(&mut proxy, "cannot serve the relay's certificate").await;
+    assert!(trusts(&proxy.addr, &first).await);
+
+    std::fs::write(&key, second.signing_key.serialize_pem()).unwrap();
+    let line = line_containing(&mut proxy, "certificate from").await;
+    assert_eq!(
+        line,
+        format!("serving the relay's certificate from {} again", cert.display())
+    );
+    assert!(trusts(&proxy.addr, &second).await);
+    assert!(!trusts(&proxy.addr, &first).await);
+}

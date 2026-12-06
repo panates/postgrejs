@@ -43,6 +43,17 @@ allow_origins = ["https://app.example.com"]
 cert = "/etc/postgrejs-gateway/cert.pem"
 key = "/etc/postgrejs-gateway/key.pem"
 
+[certificates]
+# How often the certificate files of [listen.tls] and [agents.tls] are read to see whether they
+# were renewed.
+check_interval = "1m"
+
+[limits]
+# None of them by default.
+connections_per_role = 20
+handshakes_per_second = 200
+handshakes_per_second_per_address = 20
+
 # One table per PostgreSQL server; see "Several upstreams" below.
 [[upstream]]
 database = "accounting"
@@ -90,6 +101,10 @@ Durations are strings with `s`, `m` or `h`, as the flags take them.
 | `listen.allow_origins`          | `--allow-origin`           | `PGGATEWAY_ALLOW_ORIGIN`           |
 | `listen.tls.cert`               | `--tls-cert`               | `PGGATEWAY_TLS_CERT`               |
 | `listen.tls.key`                | `--tls-key`                | `PGGATEWAY_TLS_KEY`                |
+| `certificates.check_interval`   | `--certificate-check-interval` | `PGGATEWAY_CERTIFICATE_CHECK_INTERVAL` |
+| `limits.connections_per_role`   | `--connections-per-role`   | `PGGATEWAY_CONNECTIONS_PER_ROLE`   |
+| `limits.handshakes_per_second`  | `--handshakes-per-second`  | `PGGATEWAY_HANDSHAKES_PER_SECOND`  |
+| `limits.handshakes_per_second_per_address` | `--handshakes-per-second-per-address` | `PGGATEWAY_HANDSHAKES_PER_SECOND_PER_ADDRESS` |
 | `upstream`                      | `--upstream`               | `PGGATEWAY_UPSTREAM`               |
 | `sessions.token_lifetime`       | `--token-lifetime`         | `PGGATEWAY_TOKEN_LIFETIME`         |
 | `sessions.token_renewal`        | `--token-renewal`          | `PGGATEWAY_TOKEN_RENEWAL`          |
@@ -160,10 +175,12 @@ is skipped.
 ## Reloading
 
 On `SIGHUP` the proxy reads the file again and applies what can change without dropping
-connections: the TLS certificate and key, `allow_origins`, `monitor.interval`, the log level, the
-registration key file and the agents' certificate. A
-renewed certificate then needs no restart, which matters with certificates that live 90 days. A
-change to anything else (`listen.address`, `upstream`, `state`, `sessions`) is reported in the log
+connections: the TLS certificate and key, `allow_origins`, `[limits]`,
+`certificates.check_interval`, `monitor.interval`, the log level, the registration key file and the
+agents' certificate. A renewed certificate then needs no restart, which matters with certificates
+that live 90 days. Between signals the proxy reads the certificate files every
+`certificates.check_interval` and serves a pair that changed, so a renewal needs no signal either
+(see "Certificates" below). A change to anything else (`listen.address`, `upstream`, `state`, `sessions`) is reported in the log
 as needing a restart and is not applied. A file that no longer parses leaves the running
 configuration as it was. Windows has no `SIGHUP`; there a reload is a restart.
 
@@ -185,14 +202,10 @@ cert = "/etc/postgrejs-gateway/tunnel-cert.pem"
 key = "/etc/postgrejs-gateway/tunnel-key.pem"
 ```
 
-The ones still reserved:
+`[limits]`, reserved here at first, came on 2026-12-06 (see "Limits" below). The one still
+reserved:
 
 ```toml
-# Still open in gateway.md: limits at the proxy.
-[limits]
-connections_per_role = 20
-handshakes_per_second = 50
-
 [metrics]
 listen = "127.0.0.1:9090" # Prometheus and a health check
 ```
@@ -204,6 +217,44 @@ On 2026-12-05 the user decided that the first version of the file brings both re
 flags, and renewing a certificate would still need a restart.
 
 The same day the user chose several upstreams over one, described above.
+
+## Certificates
+
+Decided by the user on 2026-12-06: the gateway issues no certificate itself. An outside tool
+issues and renews them (certbot, cert-manager, a company CA), and the gateway notices a renewal on
+its own:
+
+- The proxy reads the certificate and key of `[listen.tls]` and of `[agents.tls]` every
+  `certificates.check_interval` (`1m`), hashing what the files hold, and serves a pair that changed
+  from the next connection on. The contents rather than the time or the size, because Kubernetes
+  swaps a secret by switching a symbolic link, and a tool may keep both. A certificate that does
+  not go with its key, as halfway through a renewal, is logged and the pair before stays; the
+  check after the key arrives serves the new pair.
+- The agent reads its `ca_file` the same way (`certificate_check_interval`, or
+  `postgrejs_agent.certificate_check_interval` in the extension), and the next tunnel checks the
+  proxy's certificate against what it holds. A reload that names another `ca_file` applies it too,
+  where it used to need a restart. The open tunnel keeps the certificates it was made with.
+- ACME in the proxy was set aside: it would need port 80 or 443, or a DNS provider's API, inside a
+  process that otherwise needs neither, and the tunnel's certificate would still come from a file.
+
+## Limits
+
+Decided by the user on 2026-12-06:
+
+- `connections_per_role` is counted by each proxy on its own, in memory. A count shared through
+  the state database would bind every proxy's every login to one more round trip and make the
+  state database a requirement. A role is counted by its name, across every server the proxy
+  relays to, from its `StartupMessage` until the connection closes, so a login in progress holds
+  a place. One more gets `53300`, `too many connections for role "<role>"`, as PostgreSQL words it.
+- `handshakes_per_second` caps new connections in all, and `handshakes_per_second_per_address`
+  from one address, so that one address cannot use up what everyone shares. Both are token
+  buckets that hold a second's worth. A connection over either is dropped as soon as it is
+  accepted, before TLS; an HTTP `429` would need the TLS handshake first, which is the cost the
+  limit is there to avoid. The log line comes once for each run of dropped connections, not for
+  every one.
+- The client's address is the TCP peer's. `X-Forwarded-For` is not read: anyone can send it, and
+  trusting it only from named balancers is a setting nobody has asked for yet.
+- No limit by default, so that an upgrade changes nothing for a proxy already running.
 
 ## Settled in the code
 

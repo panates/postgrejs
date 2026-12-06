@@ -23,6 +23,9 @@
 //! server whose backend it names, or to every server when the relay does not know the backend.
 
 pub mod agents;
+pub mod duration;
+pub mod files;
+pub mod limits;
 pub mod log;
 pub mod monitor;
 mod oauth;
@@ -56,6 +59,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode, header};
 use hyper_util::rt::TokioIo;
+use limits::{Admission, Limiter, Limits, Refusal};
 use session::{Membership, Sessions};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -167,6 +171,23 @@ pub async fn serve_live(
                 continue;
             }
         };
+        if let Admission::Refused { why, first } = shared.live.limiter.admit(peer.ip()) {
+            if first {
+                let ip = peer.ip().to_string();
+                match why {
+                    Refusal::Address(n) => event!(
+                        Warn, "handshakes_limited", { peer: ip, limit: n },
+                        "dropping connections from {ip}: more than {n} a second from one address"
+                    ),
+                    Refusal::All(n) => event!(
+                        Warn, "handshakes_limited", { limit: n },
+                        "dropping connections: more than {n} a second in all"
+                    ),
+                }
+            }
+            drop(stream);
+            continue;
+        }
         let _ = stream.set_nodelay(true);
         let shared = shared.clone();
         let acceptor = shared.live.acceptor();
@@ -195,6 +216,7 @@ pub async fn serve_live(
 #[derive(Clone)]
 pub struct Live {
     inner: Arc<RwLock<LiveSettings>>,
+    limiter: Arc<Limiter>,
 }
 
 struct LiveSettings {
@@ -216,7 +238,18 @@ impl Live {
                 origins,
                 tls: tls.map(TlsAcceptor::from),
             })),
+            limiter: Limiter::new(),
         }
+    }
+
+    /// Applies these limits from the next connection on (see [`limits`]).
+    pub fn set_limits(&self, limits: Limits) {
+        self.limiter.set_limits(limits);
+    }
+
+    /// What counts connections against the limits.
+    pub fn limiter(&self) -> &Arc<Limiter> {
+        &self.limiter
     }
 
     /// Admits these origins from the next handshake on.
@@ -255,6 +288,7 @@ impl std::fmt::Debug for Live {
         f.debug_struct("Live")
             .field("origins", &live.origins)
             .field("tls", &live.tls.is_some())
+            .field("limits", &self.limiter.limits())
             .finish()
     }
 }
@@ -335,6 +369,7 @@ async fn handle(
                     agents: &shared.config.agents,
                     keys: &shared.keys,
                     allow_passwordless: shared.config.allow_passwordless,
+                    limiter: &shared.live.limiter,
                 };
                 relay(ws, route, id, shared.sessions.clone(), token).await
             }
@@ -385,6 +420,8 @@ pub struct Route<'a> {
     /// Whether a login the server lets in without a password may go on (see
     /// [`Config::allow_passwordless`]).
     pub allow_passwordless: bool,
+    /// What counts each role's connections against its limit.
+    pub limiter: &'a Arc<Limiter>,
 }
 
 impl Route<'_> {
@@ -406,7 +443,9 @@ impl Route<'_> {
 /// WebSocket's own TLS is what protects the client's side. A malformed first message closes the
 /// connection with code 1002, and so does a `StartupMessage` that names a parameter the proxy
 /// keeps for the tickets of token logins. A login for a database no server takes gets the `ErrorResponse`
-/// PostgreSQL sends for one that does not exist, `3D000`, and connects nowhere.
+/// PostgreSQL sends for one that does not exist, `3D000`, and connects nowhere, and one for a role
+/// that holds as many connections as `route.limiter` allows gets the `53300` of a role with too
+/// many connections.
 ///
 /// A cancel request goes to the server holding the backend it names, or, when no connection on
 /// this relay has that backend, to every server: one that does not know the key ignores it.
@@ -441,7 +480,7 @@ where
     let Some((first, received)) = read_first_message(&mut ws).await? else {
         return Ok(());
     };
-    let (pending, upstream) = match first {
+    let (pending, upstream, _slot) = match first {
         FirstMessage::Startup(startup) => {
             let Some(upstream) = route.target(&startup.database) else {
                 let database = &startup.database;
@@ -455,6 +494,23 @@ where
                     .await;
                 let _ = ws.write_frame(Frame::close(1000, b"")).await;
                 return Ok(());
+            };
+            // Held until the connection ends: a role's login in progress takes a place as well.
+            let slot = match route.limiter.enter_role(&startup.user) {
+                Ok(slot) => slot,
+                Err(limit) => {
+                    let user = &startup.user;
+                    event!(
+                        Warn, "role_limited", { connection: id, role: user, limit: limit },
+                        "connection {id} refused: role {user} has reached its connection limit of {limit} on this proxy"
+                    );
+                    let message = format!("too many connections for role \"{user}\"");
+                    let _ = ws
+                        .write_frame(Frame::binary(Payload::Owned(error_response("53300", &message))))
+                        .await;
+                    let _ = ws.write_frame(Frame::close(1000, b"")).await;
+                    return Ok(());
+                }
             };
             let checked = match token {
                 Some(t) => Some(sessions.check(&t).await),
@@ -495,12 +551,12 @@ where
                 }
                 Some(Ok(claims)) => Some(claims.sid),
             };
-            (Some(Pending { startup, joining }), upstream)
+            (Some(Pending { startup, joining }), upstream, Some(slot))
         }
         FirstMessage::Cancel(key) => {
             event!(Info, "cancel_request", { connection: id }, "connection {id} is a cancel request");
             match route.keys.find(&key) {
-                Some(upstream) => (None, upstream),
+                Some(upstream) => (None, upstream, None),
                 None => return broadcast_cancel(ws, route, &received).await,
             }
         }
