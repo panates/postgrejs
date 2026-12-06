@@ -16,7 +16,7 @@ use std::time::Duration;
 use common::{Client, Proxy, WAIT, monitor_url, receive, send, server_message, startup_message, test_pg};
 use postgrejs_agent::config::{Backend, Validator};
 use postgrejs_agent::run::{Agent, Options, run};
-use postgrejs_agent::token::bind;
+use postgrejs_agent::token::{TicketStore, bind};
 use postgrejs_gateway_core::TOKEN_PARAMETER;
 use postgrejs_gateway_core::wire::{
     FirstMessage, TICKET_PARAMETER, first_message_len, parse_first_message, with_ticket,
@@ -170,6 +170,51 @@ async fn sends_a_ticketed_login_through_the_token_route() {
     timeout(WAIT, stream.read_to_end(&mut rest)).await.unwrap().unwrap();
     assert!(rest.is_empty());
     assert!(normal_logins.try_recv().is_err() && token_logins.try_recv().is_err());
+}
+
+/// A ticket store that records what it was given, as the extension's shared table will.
+#[derive(Default)]
+struct Recorded(std::sync::Mutex<Vec<[String; 4]>>);
+
+impl TicketStore for Recorded {
+    fn insert(&self, ticket: String, role: String, database: String, session: String) {
+        self.0.lock().unwrap().push([ticket, role, database, session]);
+    }
+
+    fn take(&self, _: &str, _: &str, _: &str) -> Result<String, &'static str> {
+        Err("not asked here")
+    }
+
+    fn len(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+}
+
+#[tokio::test]
+async fn keeps_tickets_in_the_store_it_is_given() {
+    let Some(server) = test_pg() else { return };
+    let (normal, _) = fake_server(scram()).await;
+    let (token, mut token_logins) = fake_server(oauth()).await;
+    let proxy = Proxy::start(Duration::from_secs(15), None).await;
+    let mut settings = proxy.settings(Backend::Address(normal), Grant::All, monitor_url(&server));
+    settings.token_backend = Some(Backend::Address(token));
+    let store = Arc::new(Recorded::default());
+    let agent = Agent::with_tickets(&settings, "test/1".into(), quick(), store.clone()).unwrap();
+    tokio::spawn(run(agent.clone()));
+    proxy.wait_for_agents(1).await;
+
+    let plain = startup_message("alice", "shop");
+    let mut stream = proxy.agents.links()[0].open().await.unwrap();
+    stream
+        .write_all(&with_ticket(&plain, "t1ck3t", "8f0c").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(timeout(WAIT, token_logins.recv()).await.unwrap().unwrap(), plain);
+    assert_eq!(
+        store.0.lock().unwrap().as_slice(),
+        [["t1ck3t", "alice", "shop", "8f0c"].map(String::from)]
+    );
+    assert_eq!(agent.tickets.len(), 1);
 }
 
 #[tokio::test]

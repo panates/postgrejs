@@ -9,7 +9,7 @@ use clap::Parser;
 use postgrejs_agent::config::{self, Args, Settings};
 use postgrejs_agent::run::{Agent, Options, run};
 use postgrejs_gateway_core::event;
-use postgrejs_gateway_core::log::{self, Level};
+use postgrejs_gateway_core::log;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -66,8 +66,8 @@ fn agent_name() -> String {
     format!("{host}/{}", std::process::id())
 }
 
-/// Reads the settings again on every `SIGHUP` and applies the key and the log level. Everything
-/// else is reported as needing a restart, and settings with errors change nothing.
+/// Reads the settings again on every `SIGHUP` and hands them to [`Agent::reload`]. Settings with
+/// errors change nothing.
 #[cfg(unix)]
 fn reload_on_hangup(args: Args, mut current: Settings, agent: Arc<Agent>) -> Option<tokio::task::JoinHandle<()>> {
     use tokio::signal::unix::{SignalKind, signal};
@@ -100,28 +100,7 @@ fn reload_on_hangup(args: Args, mut current: Settings, agent: Arc<Agent>) -> Opt
                     continue;
                 }
             };
-            for name in next.needs_restart(&current) {
-                event!(
-                    Warn, "restart_needed", { setting: name },
-                    "reload: {name} changed; restart the agent to apply it"
-                );
-            }
-            if next.key != current.key {
-                agent.set_key(next.key.0.clone());
-                current.key = next.key.clone();
-                event!(
-                    Info,
-                    "key_changed",
-                    {},
-                    "reload: the next tunnel uses the new registration key"
-                );
-            }
-            if next.log_level != current.log_level {
-                log::set_level(next.log_level);
-                current.log_level = next.log_level;
-            }
-            let level: Level = current.log_level;
-            event!(Info, "reloaded", { log_level: level.as_str() }, "reloaded the configuration");
+            agent.reload(&mut current, &next);
         }
     }))
 }

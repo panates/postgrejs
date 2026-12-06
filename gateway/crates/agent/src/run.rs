@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use postgrejs_gateway_core::error_response;
 use postgrejs_gateway_core::event;
+use postgrejs_gateway_core::log::{self, Level};
 use postgrejs_gateway_core::tunnel::send;
 use postgrejs_gateway_core::wire::{first_message_len, take_ticket};
 use postgrejs_gateway_protocol::control::{Database, Message, ServerRole};
@@ -28,7 +29,7 @@ use tokio_yamux::StreamHandle;
 use crate::config::{Backend, Gateway, Settings};
 use crate::dial::{DialError, Tunnel, client_config, dial};
 use crate::discover::{Found, discover, lets_in_without_a_password, locked_roles, offers_oauth};
-use crate::token::Tickets;
+use crate::token::{TicketStore, Tickets};
 
 /// The agent's timings.
 #[derive(Debug, Clone, Copy)]
@@ -71,7 +72,7 @@ pub struct Agent {
     /// The route for token logins, when the agent takes them.
     pub token_backend: Option<Backend>,
     /// The tickets of token logins on their way to the server.
-    pub tickets: Arc<Tickets>,
+    pub tickets: Arc<dyn TicketStore>,
     tls: Option<Arc<ClientConfig>>,
     key: RwLock<String>,
     /// Whether the token route asks for an `OAUTHBEARER` token, once a check could tell.
@@ -89,6 +90,20 @@ impl Agent {
     /// When `wss://` needs certificates that cannot be read, or the validator's socket cannot be
     /// made.
     pub fn new(settings: &Settings, name: String, options: Options) -> Result<Arc<Self>, String> {
+        Self::with_tickets(settings, name, options, Arc::new(Tickets::new()))
+    }
+
+    /// [`Agent::new`], keeping the tickets of token logins in `tickets`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Agent::new`].
+    pub fn with_tickets(
+        settings: &Settings,
+        name: String,
+        options: Options,
+        tickets: Arc<dyn TicketStore>,
+    ) -> Result<Arc<Self>, String> {
         let tls = match settings.gateway.tls {
             true => Some(client_config(settings.ca_file.as_deref())?),
             false => None,
@@ -103,7 +118,7 @@ impl Agent {
             monitor_url: settings.monitor_url.clone(),
             options,
             token_backend: settings.token_backend.clone(),
-            tickets: Arc::new(Tickets::new()),
+            tickets,
             tls,
             key: RwLock::new(settings.key.0.clone()),
             token_route: OnceCell::new(),
@@ -150,6 +165,35 @@ impl Agent {
     /// Dials with `key` from the next tunnel on. The open one keeps the key it was opened with.
     pub fn set_key(&self, key: String) {
         *self.key.write().expect("not poisoned") = key;
+    }
+
+    /// Applies `next`, the settings read again on a reload, to the running agent: the registration
+    /// key from the next tunnel on, and the log level at once. Every other change is logged as
+    /// needing a restart and left out. `current` is what applies from now on. What triggers a
+    /// reload is the caller's: `SIGHUP` for the binary, PostgreSQL's reload for the extension.
+    pub fn reload(&self, current: &mut Settings, next: &Settings) {
+        for name in next.needs_restart(current) {
+            event!(
+                Warn, "restart_needed", { setting: name },
+                "reload: {name} changed; restart the agent to apply it"
+            );
+        }
+        if next.key != current.key {
+            self.set_key(next.key.0.clone());
+            current.key = next.key.clone();
+            event!(
+                Info,
+                "key_changed",
+                {},
+                "reload: the next tunnel uses the new registration key"
+            );
+        }
+        if next.log_level != current.log_level {
+            log::set_level(next.log_level);
+            current.log_level = next.log_level;
+        }
+        let level: Level = current.log_level;
+        event!(Info, "reloaded", { log_level: level.as_str() }, "reloaded the configuration");
     }
 
     fn key(&self) -> String {
@@ -497,7 +541,7 @@ async fn warn_if_passwordless(agent: Arc<Agent>) {
 /// With a `token` route, the stream's first message is read whole first. One that carries a
 /// ticket goes to the token route without it, and the ticket is kept for the validator; any other
 /// goes to `backend` as it came.
-async fn relay(mut stream: StreamHandle, backend: Backend, token: Option<(Backend, Arc<Tickets>)>) {
+async fn relay(mut stream: StreamHandle, backend: Backend, token: Option<(Backend, Arc<dyn TicketStore>)>) {
     let (route, first) = match token {
         None => (backend, Vec::new()),
         Some((token_backend, tickets)) => match read_first_message(&mut stream).await {
@@ -614,6 +658,35 @@ mod tests {
             missing: vec!["shop".into()],
         });
         assert_eq!(changed(&gateway, &mut registered, gone), Some(Vec::new()));
+    }
+
+    #[test]
+    fn applies_the_key_and_the_log_level_on_a_reload() {
+        let args = crate::config::Args {
+            gateway: Some("ws://127.0.0.1:9443".into()),
+            key: Some("pgak_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into()),
+            backend_address: Some("127.0.0.1:5432".into()),
+            databases: Some(vec!["shop".into()]),
+            monitor_url: Some("postgres://monitor@127.0.0.1/shop".into()),
+            ..Default::default()
+        };
+        let mut current = crate::config::load(&args).unwrap();
+        let agent = Agent::new(&current, "test/1".into(), Options::default()).unwrap();
+        let next = crate::config::load(&crate::config::Args {
+            gateway: Some("ws://127.0.0.1:9444".into()),
+            key: Some("pgak_BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB".into()),
+            log_level: Some(Level::Debug),
+            ..args
+        })
+        .unwrap();
+        agent.reload(&mut current, &next);
+        assert_eq!(agent.key(), next.key.0);
+        assert_eq!((&current.key, current.log_level), (&next.key, Level::Debug));
+        assert!(log::enabled(Level::Debug));
+        // The gateway needs a restart, so it stays as it was.
+        assert_eq!(current.gateway.port, 9443);
+        assert_eq!(agent.gateway.port, 9443);
+        log::set_level(Level::Info);
     }
 
     #[test]

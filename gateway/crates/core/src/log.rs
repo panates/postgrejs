@@ -7,10 +7,12 @@
 //! sentence goes in `msg` as well.
 //!
 //! The format and the level are process-wide and can change while the proxy runs, which is how a
-//! reload applies a new `[log]` section.
+//! reload applies a new `[log]` section. A program that has a log of its own, as PostgreSQL has
+//! for the agent's extension, sends the lines there with [`set_sink`].
 
 use std::fmt;
 use std::io::Write;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -91,6 +93,17 @@ impl std::str::FromStr for Format {
 
 static LEVEL: AtomicU8 = AtomicU8::new(Level::Info as u8);
 static FORMAT: AtomicU8 = AtomicU8::new(Format::Text as u8);
+static SINK: OnceLock<Sink> = OnceLock::new();
+
+/// Takes each line in place of standard error: its level, the event's name and the line, in the
+/// format [`set_format`] chose.
+pub type Sink = fn(Level, &str, &str);
+
+/// Sends every line to `sink` from now on, rather than to standard error. Only the first call
+/// sets one, for as long as the process runs; the result says whether this call did.
+pub fn set_sink(sink: Sink) -> bool {
+    SINK.set(sink).is_ok()
+}
 
 /// Sets the level from now on.
 pub fn set_level(level: Level) {
@@ -115,6 +128,10 @@ pub fn emit(level: Level, event: &str, fields: &[(&str, Value)], text: fmt::Argu
     } else {
         text.to_string()
     };
+    if let Some(sink) = SINK.get() {
+        sink(level, event, &line);
+        return;
+    }
     // One write per line, so lines from different tasks do not interleave.
     let mut stderr = std::io::stderr().lock();
     let _ = writeln!(stderr, "{line}");
@@ -175,6 +192,21 @@ mod tests {
         assert_eq!(v["role"], "alice");
         assert_eq!(v["msg"], "connection 3 logged in as alice");
         assert!(v["ts"].as_f64().unwrap() > 1.0e9);
+    }
+
+    static SUNK: std::sync::Mutex<Vec<(Level, String, String)>> = std::sync::Mutex::new(Vec::new());
+
+    fn sink(level: Level, event: &str, line: &str) {
+        SUNK.lock().unwrap().push((level, event.into(), line.into()));
+    }
+
+    #[test]
+    fn sends_the_lines_to_a_sink_once_one_is_set() {
+        assert!(set_sink(sink));
+        assert!(!set_sink(|_, _, _| {}), "a second sink is refused");
+        crate::event!(Warn, "sink_test", { n: 1 }, "the line for the sink");
+        let sunk = SUNK.lock().unwrap();
+        assert!(sunk.contains(&(Level::Warn, "sink_test".into(), "the line for the sink".into())));
     }
 
     #[test]

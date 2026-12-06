@@ -32,7 +32,32 @@ struct Issued {
     expires: Instant,
 }
 
-/// The tickets the proxies have sent, until the validator asks about them or they expire.
+/// Where the agent keeps the tickets the proxies send, until the validator asks about them or
+/// they expire. The standalone agent keeps them in [`Tickets`], and the validator module asks for
+/// them over a socket. The extension keeps them in shared memory, where the validator reads them
+/// itself.
+pub trait TicketStore: Send + Sync {
+    /// Keeps `ticket` for a login as `role` to `database` in `session`, for
+    /// [`TICKET_LIFETIME`].
+    fn insert(&self, ticket: String, role: String, database: String, session: String);
+
+    /// Uses `ticket` up, and returns the `authn_id` of its session when it was issued for `role`
+    /// and `database` and has not expired.
+    ///
+    /// # Errors
+    ///
+    /// Why the ticket does not let the login in, for the validator to log.
+    fn take(&self, ticket: &str, role: &str, database: &str) -> Result<String, &'static str>;
+
+    /// How many tickets are waiting.
+    fn len(&self) -> usize;
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// The standalone agent's tickets, in its own memory.
 #[derive(Debug, Default)]
 pub struct Tickets {
     issued: Mutex<HashMap<String, Issued>>,
@@ -42,10 +67,11 @@ impl Tickets {
     pub fn new() -> Self {
         Self::default()
     }
+}
 
-    /// Keeps `ticket` for a login as `role` to `database` in `session`, for
-    /// [`TICKET_LIFETIME`]. Tickets that have expired are dropped on the way.
-    pub fn insert(&self, ticket: String, role: String, database: String, session: String) {
+impl TicketStore for Tickets {
+    /// Tickets that have expired are dropped on the way.
+    fn insert(&self, ticket: String, role: String, database: String, session: String) {
         let now = Instant::now();
         let mut issued = self.issued.lock().expect("not poisoned");
         issued.retain(|_, i| i.expires > now);
@@ -60,13 +86,7 @@ impl Tickets {
         );
     }
 
-    /// Uses `ticket` up, and returns the `authn_id` of its session when it was issued for `role`
-    /// and `database` and has not expired.
-    ///
-    /// # Errors
-    ///
-    /// Why the ticket does not let the login in, for the validator to log.
-    pub fn take(&self, ticket: &str, role: &str, database: &str) -> Result<String, &'static str> {
+    fn take(&self, ticket: &str, role: &str, database: &str) -> Result<String, &'static str> {
         let issued = self
             .issued
             .lock()
@@ -82,19 +102,14 @@ impl Tickets {
         Ok(format!("postgrejs-gateway:{}", issued.session))
     }
 
-    /// How many tickets are waiting.
-    pub fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.issued.lock().expect("not poisoned").len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
     }
 }
 
 /// The answer to a question of `MAX_QUESTION` bytes or fewer, `question` being what has arrived:
 /// `None` until the three fields have.
-pub fn answer(tickets: &Tickets, question: &[u8]) -> Option<Vec<u8>> {
+pub fn answer(tickets: &dyn TicketStore, question: &[u8]) -> Option<Vec<u8>> {
     let mut fields = question.split(|&b| b == 0);
     let (ticket, role, database) = (fields.next()?, fields.next()?, fields.next()?);
     // A third zero byte ends the database: only then has the question arrived whole.
@@ -125,7 +140,7 @@ mod unix {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{UnixListener, UnixStream};
 
-    use super::{MAX_QUESTION, QUESTION_TIMEOUT, Tickets, answer};
+    use super::{MAX_QUESTION, QUESTION_TIMEOUT, TicketStore, answer};
     use crate::config::Validator;
 
     /// The validator's socket, bound and not yet served.
@@ -180,7 +195,7 @@ mod unix {
 
     impl ValidatorSocket {
         /// Answers the validator module's questions for as long as the agent runs.
-        pub async fn serve(self, tickets: Arc<Tickets>) {
+        pub async fn serve(self, tickets: Arc<dyn TicketStore>) {
             event!(Info, "validator_listening", { socket: self.path.clone() }, "listening for the validator at {}", self.path);
             let allowed = Arc::new(self.allowed);
             loop {
@@ -198,7 +213,7 @@ mod unix {
     }
 
     /// Reads one question and answers it, from a user `allowed` only.
-    async fn question(mut stream: UnixStream, tickets: Arc<Tickets>, allowed: Arc<Vec<u32>>) {
+    async fn question(mut stream: UnixStream, tickets: Arc<dyn TicketStore>, allowed: Arc<Vec<u32>>) {
         let uid = match stream.peer_cred() {
             Ok(cred) => cred.uid(),
             Err(e) => {
@@ -217,7 +232,7 @@ mod unix {
             let mut question = Vec::new();
             let mut buf = [0u8; 256];
             loop {
-                if let Some(reply) = answer(&tickets, &question) {
+                if let Some(reply) = answer(tickets.as_ref(), &question) {
                     return Ok(reply);
                 }
                 if question.len() > MAX_QUESTION {

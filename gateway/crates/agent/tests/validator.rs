@@ -19,7 +19,7 @@ use std::time::Duration;
 use common::{Client, Proxy, WAIT, monitor_url, receive, send, server_message, startup_message, test_pg};
 use postgrejs_agent::config::{Backend, Validator};
 use postgrejs_agent::run::{Agent, Options, run};
-use postgrejs_agent::token::{Tickets, bind};
+use postgrejs_agent::token::{TicketStore, Tickets, bind};
 use postgrejs_gateway_core::TOKEN_PARAMETER;
 use postgrejs_gateway_protocol::keys::Grant;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
