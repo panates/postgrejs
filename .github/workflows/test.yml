@@ -554,6 +554,35 @@ jobs:
           PGGATEWAY_TEST_TOKEN_ROUTE: '[::1]:5432'
           PGGATEWAY_TEST_VALIDATOR_SOCKET: /run/postgrejs-gateway/validator.sock
 
+      # Once more with the agent inside the server: the postgrejs_agent extension's worker, which
+      # the suite points at the proxy with ALTER SYSTEM, and its own validator on the ::1 route in
+      # place of the module the steps above used. The extension's own job lints it and runs its
+      # Rust tests; this step builds it again because this job has the suite's database.
+      - name: Run the suite through the extension's worker
+        run: |
+          sudo apt-get -y install libclang-dev clang
+          cargo build --locked --manifest-path gateway/Cargo.toml -p postgrejs-agent-extension
+          sudo install -m 0755 gateway/target/debug/libpostgrejs_agent.so "$($PGRX_PG_CONFIG_PATH --pkglibdir)/postgrejs_agent.so"
+          conf=/etc/postgresql/18/main
+          printf '%s\n' \
+            "shared_preload_libraries = 'postgrejs_agent'" \
+            "oauth_validator_libraries = 'postgrejs_agent'" \
+            | sudo tee -a $conf/postgresql.conf
+          sudo sed -i 's/validator=postgrejs_gateway/validator=postgrejs_agent/' $conf/pg_hba.conf
+          sudo systemctl restart postgresql
+          pg_isready
+          pnpm run test:gateway:extension \
+            || { sudo tail -n 40 /var/log/postgresql/postgresql-18-main.log; exit 1; }
+        env:
+          PGRX_PG_CONFIG_PATH: /usr/lib/postgresql/18/bin/pg_config
+          PGUSER: postgres
+          PGSOCKET: /var/run/postgresql
+          PGDATABASE: postgrejs_test
+          INIT_PG: true
+          LOGIN_MD5: postgrejs_test_md5
+          LOGIN_SCRAM: postgrejs_test_scram
+          PGGATEWAY_TEST_TOKEN_ROUTE: '[::1]:5432'
+
   # The agent as a background worker inside PostgreSQL (gateway/crates/extension). pgrx builds it
   # against PGDG's pg_config and headers, which is why it is not one of the workspace's default
   # members and has a job of its own. The tests point the preloaded worker at a proxy in their own

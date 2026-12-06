@@ -1,6 +1,6 @@
 # Gateway phase 6: the agent inside PostgreSQL
 
-Status: decided on 2026-12-06; steps 1 to 3 are built. This page fills in the sixth item of the phase list in
+Status: decided on 2026-12-06; steps 1 to 4 are built. This page fills in the sixth item of the phase list in
 [gateway.md](gateway.md), and the sentence in its "The agent" section that calls the extension "a
 packaging choice, not a second implementation". As in the earlier phase pages, each section first
 describes the problem and then what is proposed and why. The list at the end records the
@@ -300,6 +300,25 @@ Step 3 adds the ticket table and the validator that reads it. What it settled:
   refused with 28000. A full table and a library loaded without the preload are not tested
   against a server: the first is `max_tickets` at server start, the second needs a server of
   its own.
+
+Step 4 runs the driver's suite through the worker: `pnpm run test:gateway:extension`.
+
+- **The relay sets the worker up.** `ws-relay.ts` starts the proxy, writes the agent's key to a
+  file the server's OS user can read, and points the worker at the proxy with `ALTER SYSTEM` and
+  `pg_reload_conf()`. It sets the worker's settings back when it closes. The worker relays over
+  TCP to `PGHOST`, with `backend_address`, as the binary agent does in `--agent`, so that
+  `pg_hba.conf` still asks the MD5 and SCRAM test users for their passwords. `PGUSER` must be a
+  superuser.
+- **Token logins are always on**, through `PGGATEWAY_TEST_TOKEN_ROUTE` and the extension's own
+  validator. The WebSocket tests then check that every login that joined a session reached the
+  server with its token, as under `test:gateway:token`.
+- **In CI** the gateway job runs it last, after `test:gateway:token`. It builds the extension,
+  preloads it, and changes the `::1` line of `pg_hba.conf` to `validator=postgrejs_agent`. The
+  extension's own job builds it as well, for clippy and the Rust tests, because the suite needs
+  the gateway job's database.
+- **On a Mac**, `gateway/crates/extension/docker-suite.sh` sets up the same server in a container,
+  installs Node 22 and the packages there, and runs the suite. On 2026-12-06: 2417 passing and 2
+  pending.
 
 ## Decided
 

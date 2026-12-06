@@ -16,13 +16,20 @@
  * proxy then logs at `debug`, which is where it says a login used its token,
  * and the WebSocket tests check that every login that joined a session did.
  *
+ * With `--extension` the agent is the `postgrejs_agent` background worker
+ * inside the server, which must preload the library and be on this machine:
+ * the suite points it at the proxy with `ALTER SYSTEM`, as a superuser, and
+ * sets its settings back at the end. It takes token logins as `--token` does,
+ * through `PGGATEWAY_TEST_TOKEN_ROUTE` and the extension's own validator, so
+ * no validator socket is involved.
+ *
  * With `--tls` the proxy serves `wss://` with a self-signed certificate for
  * 127.0.0.1, made here with the `openssl` command, and the suite runs with
  * that certificate in `NODE_EXTRA_CA_CERTS`. Node reads that variable only at
  * startup, which is why this is a script and not something the relay can set
  * up for itself. Any other arguments go to mocha.
  *
- *   node support/test-gateway.mjs [--tls] [--agent | --token] [mocha arguments...]
+ *   node support/test-gateway.mjs [--tls] [--agent | --token | --extension] [mocha arguments...]
  */
 import { spawnSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
@@ -33,10 +40,11 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const target = path.join(root, 'gateway', 'target');
 const args = process.argv.slice(2);
 const tls = args.includes('--tls');
+const extension = args.includes('--extension');
 const token = args.includes('--token');
 const agent = token || args.includes('--agent');
 const mochaArgs = args.filter(
-  a => a !== '--tls' && a !== '--agent' && a !== '--token',
+  a => !['--tls', '--agent', '--token', '--extension'].includes(a),
 );
 const exe = process.platform === 'win32' ? '.exe' : '';
 
@@ -66,7 +74,14 @@ const env = {
 if (agent)
   env.PGAGENT_BIN = path.join(target, 'debug', `postgrejs-agent${exe}`);
 
-if (token) {
+if (extension) {
+  if (!process.env.PGGATEWAY_TEST_TOKEN_ROUTE) {
+    console.error('--extension needs PGGATEWAY_TEST_TOKEN_ROUTE');
+    process.exit(1);
+  }
+  // The relay reads the route itself and hands it to the worker.
+  env.PGAGENT_EXTENSION = '1';
+} else if (token) {
   const {
     PGGATEWAY_TEST_TOKEN_ROUTE: route,
     PGGATEWAY_TEST_VALIDATOR_SOCKET: socket,
@@ -88,6 +103,9 @@ if (token) {
   env.PGAGENT_VALIDATOR_SOCKET = socket;
   if (uid) env.PGAGENT_VALIDATOR_UID = uid;
   if (group) env.PGAGENT_VALIDATOR_GROUP = group;
+}
+
+if (token || extension) {
   env.PGGATEWAY_LOG_LEVEL = 'debug';
   env.PGGATEWAY_TOKEN_LOGINS = '1';
   /* The token route is usually ::1, which pg_hba.conf can tell apart from

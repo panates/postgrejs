@@ -50,6 +50,12 @@ builds with `cargo build -p postgrejs-agent-extension` where
 `PGRX_PG_CONFIG_PATH` names a PostgreSQL 18 `pg_config` and libclang is
 installed. `gateway/crates/extension/docker-test.sh` builds it, preloads it into
 a server and runs its tests, all in one throwaway Linux container.
+`pnpm run test:gateway:extension` runs the suite through the proxy and that
+worker, with token logins through the extension's own validator. It needs a
+local server that preloads the extension and sends `PGGATEWAY_TEST_TOKEN_ROUTE`
+to it, and it changes the worker's settings with `ALTER SYSTEM` as `PGUSER`,
+so that role must be a superuser. `gateway/crates/extension/docker-suite.sh`
+sets all of that up in a container and runs it.
 
 ## Development Workflow
 

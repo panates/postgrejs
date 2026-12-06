@@ -1,9 +1,10 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import { Client } from 'pg';
 import { WebSocketServer } from 'ws';
 
 /** A running relay: the address to use as host, and how to stop it. */
@@ -29,7 +30,11 @@ export interface WsRelay {
  * trust (`NODE_EXTRA_CA_CERTS`); `support/test-gateway.mjs --tls` sets all of
  * it up. With `PGAGENT_BIN` as well, the proxy has no upstream and a built
  * `postgrejs-agent` relays every session to the server through its tunnel
- * (`support/test-gateway.mjs --agent`).
+ * (`support/test-gateway.mjs --agent`). With `PGAGENT_EXTENSION` instead,
+ * the agent is the background worker of the `postgrejs_agent` extension,
+ * which the server must preload: the relay points it at the proxy with
+ * `ALTER SYSTEM` and sets its settings back on close
+ * (`support/test-gateway.mjs --extension`).
  * Without it, the relay is the simplest kind there is, in Node: one TCP
  * connection to PostgreSQL per WebSocket, bytes copied both ways unchanged.
  */
@@ -55,11 +60,13 @@ async function startGateway(
   port: number,
 ): Promise<WsRelay> {
   const agentBin = process.env.PGAGENT_BIN;
+  const extension = !!process.env.PGAGENT_EXTENSION;
   /* The test servers trust local connections (`POSTGRES_HOST_AUTH_METHOD:
      trust`), which the proxy refuses by default. */
   const args = ['--listen', '127.0.0.1:0', '--allow-passwordless'];
   let key = '';
-  if (agentBin) {
+  let keyFile = '';
+  if (agentBin || extension) {
     // `agent-key` prints the key, then the line of the key file that admits it.
     const [newKey, line] = execFileSync(bin, ['agent-key', '*'], {
       encoding: 'utf8',
@@ -68,11 +75,16 @@ async function startGateway(
       .trim()
       .split('\n');
     key = newKey;
-    const keys = path.join(
-      mkdtempSync(path.join(os.tmpdir(), 'postgrejs-agent-')),
-      'keys',
-    );
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'postgrejs-agent-'));
+    const keys = path.join(dir, 'keys');
     writeFileSync(keys, line + '\n', { mode: 0o600 });
+    if (extension) {
+      /* The worker runs as the server's OS user, which must be able to read
+         the agent's key file. */
+      chmodSync(dir, 0o755);
+      keyFile = path.join(dir, 'agent.key');
+      writeFileSync(keyFile, key + '\n', { mode: 0o644 });
+    }
     args.push(
       '--agents-listen',
       '127.0.0.1:0',
@@ -84,6 +96,7 @@ async function startGateway(
   if (cert && tlsKey) args.push('--tls-cert', cert, '--tls-key', tlsKey);
   const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
   let agent: ChildProcess | undefined;
+  let worker: Client | undefined;
   const exited = (proc: ChildProcess) =>
     new Promise<void>(resolve => {
       if (proc.exitCode !== null || proc.signalCode !== null) resolve();
@@ -101,6 +114,8 @@ async function startGateway(
     log: [],
     close: async () => {
       if (agent) await stop(agent);
+      if (worker)
+        await configureWorker(worker, {}).finally(() => worker!.end());
       await stop(child);
     },
   };
@@ -140,7 +155,41 @@ async function startGateway(
   const listening = /^listening on (wss?:\/\/\S+)$/.exec(await nextLine());
   if (!listening) throw new Error('Unexpected postgrejs-gateway output');
   relay.url = listening[1];
-  if (agentBin) {
+  if (extension) {
+    const agents = /^agents listening on (ws:\/\/\S+)$/.exec(await nextLine());
+    if (!agents) throw new Error('Unexpected postgrejs-gateway output');
+    worker = new Client({ host, port, database: 'postgres' });
+    await worker.connect();
+    const route = process.env.PGGATEWAY_TEST_TOKEN_ROUTE;
+    await configureWorker(worker, {
+      gateway: agents[1],
+      key_file: keyFile,
+      databases: '*',
+      // Over TCP, as the binary agent relays, so that pg_hba.conf asks the
+      // MD5 and SCRAM test users for their passwords.
+      backend_address: `${host}:${port}`,
+      ...(route
+        ? { [route.startsWith('/') ? 'token_socket' : 'token_address']: route }
+        : {}),
+    });
+    /* The worker that runs with other settings exits and is started again
+       five seconds later. */
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      registration,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                'The postgrejs_agent worker did not register: is the library in shared_preload_libraries?',
+              ),
+            ),
+          20_000,
+        );
+      }),
+    ]).finally(() => clearTimeout(timer));
+  } else if (agentBin) {
     const agents = /^agents listening on (ws:\/\/\S+)$/.exec(await nextLine());
     if (!agents) throw new Error('Unexpected postgrejs-gateway output');
     const user = encodeURIComponent(process.env.PGUSER || 'postgres');
@@ -181,6 +230,35 @@ async function startGateway(
     await Promise.race([registration, failed]);
   }
   return relay;
+}
+
+/** The extension's settings the relay sets, by their names after `postgrejs_agent.`. */
+const workerSettings = [
+  'gateway',
+  'key_file',
+  'databases',
+  'backend_address',
+  'token_socket',
+  'token_address',
+];
+
+/**
+ * Sets the extension's settings to `values`, resets the others, and has the
+ * server read its configuration again.
+ */
+async function configureWorker(
+  client: Client,
+  values: Record<string, string>,
+): Promise<void> {
+  for (const name of workerSettings) {
+    const value = values[name];
+    await client.query(
+      value === undefined
+        ? `alter system reset postgrejs_agent.${name}`
+        : `alter system set postgrejs_agent.${name} = '${value.replace(/'/g, "''")}'`,
+    );
+  }
+  await client.query('select pg_reload_conf()');
 }
 
 async function startNodeRelay(host: string, port: number): Promise<WsRelay> {
