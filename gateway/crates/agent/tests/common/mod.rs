@@ -142,6 +142,7 @@ impl Proxy {
             monitor_ca_file: None,
             log_format: Format::Text,
             log_level: Level::Info,
+            metrics_listen: None,
         }
     }
 

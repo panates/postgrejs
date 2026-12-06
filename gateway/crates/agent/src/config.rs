@@ -124,6 +124,12 @@ pub struct Args {
     #[arg(long, value_name = "LEVEL", value_parser = level, env = "PGAGENT_LOG_LEVEL")]
     pub log_level: Option<Level>,
 
+    /// Address to serve the metrics and health checks on, over plain HTTP: /metrics for
+    /// Prometheus, /healthz and /readyz. Keep it off the internet, such as 127.0.0.1:9091. Port 0
+    /// picks a free one, printed as `metrics on http://<address>`. Default: none, and no metrics.
+    #[arg(long, value_name = "ADDRESS", env = "PGAGENT_METRICS_LISTEN")]
+    pub metrics_listen: Option<String>,
+
     /// Set by the extension. Its settings are `postgrejs_agent.*` in `postgresql.conf`, which the
     /// errors then name in place of the flags, and its validator reads the tickets itself: token
     /// logins need no validator socket, and take none.
@@ -151,6 +157,9 @@ pub struct Settings {
     pub monitor_ca_file: Option<PathBuf>,
     pub log_format: Format,
     pub log_level: Level,
+    /// Where the metrics and health checks are served, when they are. The extension serves none:
+    /// PostgreSQL is what is watched there.
+    pub metrics_listen: Option<String>,
 }
 
 /// The socket the PostgreSQL validator module asks the agent through.
@@ -315,6 +324,10 @@ impl Settings {
                 format: self.log_format.as_str(),
                 level: self.log_level.as_str(),
             },
+            metrics: self
+                .metrics_listen
+                .as_ref()
+                .map(|listen| PrintedMetrics { listen: listen.clone() }),
         };
         toml::to_string(&printed).expect("the settings always serialize")
     }
@@ -335,6 +348,7 @@ impl Settings {
             ("backend.monitor_url", self.monitor_url != old.monitor_url),
             ("backend.monitor_ca_file", self.monitor_ca_file != old.monitor_ca_file),
             ("log.format", self.log_format != old.log_format),
+            ("metrics.listen", self.metrics_listen != old.metrics_listen),
         ] {
             if differs {
                 changed.push(name);
@@ -620,6 +634,7 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
         monitor_ca_file,
         log_format,
         log_level,
+        metrics_listen: args.metrics_listen.clone().or(file.metrics.listen.clone()),
     })
 }
 
@@ -696,6 +711,14 @@ struct File {
     validator: ValidatorSection,
     #[serde(default)]
     log: LogSection,
+    #[serde(default)]
+    metrics: MetricsSection,
+}
+
+#[derive(Deserialize, Default, Debug)]
+#[serde(deny_unknown_fields)]
+struct MetricsSection {
+    listen: Option<String>,
 }
 
 #[derive(Deserialize, Default, Debug)]
@@ -740,6 +763,13 @@ struct Printed {
     #[serde(skip_serializing_if = "Option::is_none")]
     validator: Option<PrintedValidator>,
     log: PrintedLog,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metrics: Option<PrintedMetrics>,
+}
+
+#[derive(Serialize)]
+struct PrintedMetrics {
+    listen: String,
 }
 
 #[derive(Serialize)]

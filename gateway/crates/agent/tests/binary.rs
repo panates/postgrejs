@@ -163,3 +163,99 @@ async fn runs_reloads_and_stops() {
     assert!(status.success());
     proxy.wait_for_agents(0).await;
 }
+
+/// The status code and body of `GET path` at `addr`.
+async fn get(addr: &str, path: &str) -> (u16, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    timeout(WAIT, stream.read_to_string(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    let status = response[9..12].parse().unwrap();
+    let body = response.split_once("\r\n\r\n").unwrap().1.to_string();
+    (status, body)
+}
+
+/// Starts the agent with `--metrics-listen` on a free port, and returns it with the metrics'
+/// address.
+async fn start_with_metrics(mut command: Command) -> (tokio::process::Child, String) {
+    command
+        .args(["--metrics-listen", "127.0.0.1:0"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = command.spawn().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
+    let line = timeout(WAIT, stdout.next_line()).await.unwrap().unwrap().unwrap();
+    let addr = line.strip_prefix("metrics on http://").expect(&line).to_string();
+    (child, addr)
+}
+
+/// With no tunnel open the agent is alive but not ready, and says why.
+#[tokio::test]
+async fn is_not_ready_without_a_tunnel() {
+    let mut command = agent();
+    command
+        .env("PGAGENT_KEY", KEY)
+        .args(["--gateway", "ws://127.0.0.1:1", "--backend-address", "127.0.0.1:1"])
+        .args([
+            "--database",
+            "postgres",
+            "--monitor-url",
+            "postgres://monitor@127.0.0.1:1/postgres",
+        ]);
+    let (_child, metrics) = start_with_metrics(command).await;
+    assert_eq!(get(&metrics, "/healthz").await, (200, "ok\n".to_string()));
+    assert_eq!(
+        get(&metrics, "/readyz").await,
+        (503, "no tunnel to a proxy is open\n".to_string())
+    );
+    let (_, text) = get(&metrics, "/metrics").await;
+    assert!(
+        text.contains("postgrejs_agent_tunnel_up{gateway=\"ws://127.0.0.1:1\"} 0\n"),
+        "{text}"
+    );
+    assert!(text.contains("postgrejs_agent_connections 0\n"), "{text}");
+}
+
+/// Once registered with a proxy, the agent is ready and reports the tunnel open.
+#[tokio::test]
+async fn is_ready_once_registered() {
+    let Some(server) = test_pg() else { return };
+    let proxy = Proxy::start(Duration::from_secs(15), None).await;
+    let mut command = agent();
+    command
+        .env("PGAGENT_KEY", &proxy.key)
+        .args([
+            "--gateway",
+            &format!("ws://{}", proxy.tunnel),
+            "--backend-address",
+            &server,
+        ])
+        .args(["--database", "postgres", "--monitor-url", &monitor_url(&server)]);
+    let (_child, metrics) = start_with_metrics(command).await;
+    proxy.wait_for_agents(1).await;
+    let ready = timeout(WAIT, async {
+        loop {
+            let answer = get(&metrics, "/readyz").await;
+            if answer.0 == 200 {
+                return answer;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(ready.1, "ready\n");
+    let (_, text) = get(&metrics, "/metrics").await;
+    let up = format!("postgrejs_agent_tunnel_up{{gateway=\"ws://{}\"}} 1\n", proxy.tunnel);
+    assert!(text.contains(&up), "{text}");
+    assert!(
+        text.contains("postgrejs_agent_events_total{event=\"registered\"} 1\n"),
+        "{text}"
+    );
+}

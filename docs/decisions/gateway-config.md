@@ -88,6 +88,10 @@ interval = "1m"
 [log]
 format = "text" # or "json", one object per line
 level = "info"  # error, warn, info or debug
+
+[metrics]
+# Plain HTTP: /metrics, /healthz and /readyz. None by default.
+listen = "127.0.0.1:9090"
 ```
 
 `[log]` is the one section with no flag behind it yet. It comes with the file, as `--log-format`
@@ -129,6 +133,7 @@ Durations are strings with `s`, `m` or `h`, as the flags take them.
 | `agents.registration_keys_file` | `--registration-keys-file` | `PGGATEWAY_REGISTRATION_KEYS_FILE` |
 | `agents.tls.cert`               | `--agents-tls-cert`        | `PGGATEWAY_AGENTS_TLS_CERT`        |
 | `agents.tls.key`                | `--agents-tls-key`         | `PGGATEWAY_AGENTS_TLS_KEY`         |
+| `metrics.listen`                | `--metrics-listen`         | `PGGATEWAY_METRICS_LISTEN`         |
 
 The flags and variables keep their names; nothing that runs today has to change. A flag fills
 only the upstream without a `database`: `--upstream 10.0.0.5:5432` and `--monitor-url` mean what
@@ -187,7 +192,7 @@ connections: the TLS certificate and key, `allow_origins`, `trusted_proxies`, `p
 agents' certificate. A renewed certificate then needs no restart, which matters with certificates
 that live 90 days. Between signals the proxy reads the certificate files every
 `certificates.check_interval` and serves a pair that changed, so a renewal needs no signal either
-(see "Certificates" below). A change to anything else (`listen.address`, `upstream`, `state`, `sessions`) is reported in the log
+(see "Certificates" below). A change to anything else (`listen.address`, `upstream`, `state`, `sessions`, `metrics`) is reported in the log
 as needing a restart and is not applied. A file that no longer parses leaves the running
 configuration as it was. Windows has no `SIGHUP`; there a reload is a restart.
 
@@ -209,13 +214,8 @@ cert = "/etc/postgrejs-gateway/tunnel-cert.pem"
 key = "/etc/postgrejs-gateway/tunnel-key.pem"
 ```
 
-`[limits]`, reserved here at first, came on 2026-12-06 (see "Limits" below). The one still
-reserved:
-
-```toml
-[metrics]
-listen = "127.0.0.1:9090" # Prometheus and a health check
-```
+`[limits]` and `[metrics]`, reserved here at first, came on 2026-12-06 (see "Limits" and
+"Metrics" below). Nothing is reserved now.
 
 ## Decided
 
@@ -269,6 +269,38 @@ Decided by the user on 2026-12-06:
   not a trusted proxy counts, since the client may have written the rest. The agents' listener
   takes no balancer's word: its peers are agents with a key.
 - No limit by default, so that an upgrade changes nothing for a proxy already running.
+
+## Metrics
+
+Decided by the user on 2026-12-06:
+
+- The metrics are served on an address of their own, `[metrics] listen`, over plain HTTP, and not
+  on the port browsers reach. On that port they would need an origin check, TLS and the limits, and
+  anyone on the internet could read them. Without the setting nothing is served.
+- Both the proxy and the agent binary serve them. The agent inside PostgreSQL does not: a second
+  HTTP port inside the server would be one more thing to secure there, and PostgreSQL is already
+  watched on its own.
+- `/healthz` answers whenever the process does. `/readyz` answers `503` while the proxy is stopping
+  and when its state database does not answer `select 1` within two seconds; for the agent, while
+  no tunnel is open.
+
+Settled in the code the same day:
+
+- The text format is written by hand rather than through the `prometheus` or `metrics` crates:
+  the proxy reports eight metrics, and hyper, which serves them, is already a dependency.
+- Every `event!` is counted by name before the log level is checked, so
+  `postgrejs_gateway_events_total` does not change with `log.level`, and refusals that already have
+  an event (`role_limited`, `origin_refused`, `token_refused`, `login_failed`) need no counter of
+  their own. A refusal by rate does: its event is logged once for each run, so it is counted apart.
+- A label takes its values only from a fixed set: an event's name, a listener, a direction, the
+  URL of a proxy the agent dials. Never a role, a database or a client's address, which would tell
+  anyone who reads the metrics who uses the database and give a series to each of them.
+- The certificate's expiry is recorded when it is loaded, at start and on every renewal that
+  succeeds, not read from the file at each scrape: after a renewal that fails, the file holds a
+  certificate the proxy does not serve.
+- An open connection is counted by a guard dropped when the connection ends, since a connection
+  can end at many places. The agent counts its bytes as they pass, so a connection
+  that ends in an error is counted too.
 
 ## Settled in the code
 

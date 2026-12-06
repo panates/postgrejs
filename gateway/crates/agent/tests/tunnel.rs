@@ -186,7 +186,7 @@ async fn relays_a_login_to_its_server() {
     let proxy = Proxy::start(Duration::from_secs(15), None).await;
     let fake = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let backend = Backend::Address(fake.local_addr().unwrap().to_string());
-    start_agent(&proxy, &server, backend, Grant::All).await;
+    let agent = start_agent(&proxy, &server, backend, Grant::All).await;
 
     let mut client = proxy.connect().await;
     let startup = startup_message("alice", "postgres");
@@ -202,6 +202,18 @@ async fn relays_a_login_to_its_server() {
     let ok = server_message(b'R', &0u32.to_be_bytes());
     pg.write_all(&ok).await.unwrap();
     assert_eq!(receive(&mut client).await, ok);
+
+    // The metrics count the connection while it is open, and its bytes both ways.
+    assert_eq!(agent.stats.open(), 1);
+    assert_eq!(agent.stats.relayed(), (startup.len() as u64, ok.len() as u64));
+    drop(pg);
+    timeout(WAIT, async {
+        while agent.stats.open() > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

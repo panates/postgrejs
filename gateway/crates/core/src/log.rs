@@ -9,11 +9,14 @@
 //! The format and the level are process-wide and can change while the proxy runs, which is how a
 //! reload applies a new `[log]` section. A program that has a log of its own, as PostgreSQL has
 //! for the agent's extension, sends the lines there with [`set_sink`].
+//!
+//! Every event is also counted by name, whatever the level, for the metrics (see [`counts`]).
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
@@ -120,6 +123,35 @@ pub fn enabled(level: Level) -> bool {
     level as u8 <= LEVEL.load(Ordering::Relaxed)
 }
 
+/* Process-wide, as the level is: an event has no handle to a proxy or an agent. Where both run
+in one process, as in the agent's tests, both counts are in it. */
+static COUNTS: RwLock<BTreeMap<&'static str, AtomicU64>> = RwLock::new(BTreeMap::new());
+
+/// Counts one event of the name `event`. [`event!`](crate::event) calls this.
+#[doc(hidden)]
+pub fn count(event: &'static str) {
+    if let Some(n) = COUNTS.read().expect("not poisoned").get(event) {
+        n.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    COUNTS
+        .write()
+        .expect("not poisoned")
+        .entry(event)
+        .or_default()
+        .fetch_add(1, Ordering::Relaxed);
+}
+
+/// How many events of each name the process has had, whatever the level let through, by name.
+pub fn counts() -> Vec<(&'static str, u64)> {
+    COUNTS
+        .read()
+        .expect("not poisoned")
+        .iter()
+        .map(|(event, n)| (*event, n.load(Ordering::Relaxed)))
+        .collect()
+}
+
 /// Writes one event. Use [`event!`](crate::event) rather than calling this.
 #[doc(hidden)]
 pub fn emit(level: Level, event: &str, fields: &[(&str, Value)], text: fmt::Arguments<'_>) {
@@ -158,10 +190,12 @@ fn json_line(level: Level, event: &str, fields: &[(&str, Value)], msg: &str) -> 
 /// event!(Info, "login", { connection: id, role: user }, "connection {id} logged in as {user}");
 /// ```
 ///
-/// Nothing is formatted when the level is not written.
+/// The event is counted whatever the level (see [`counts`]); nothing is formatted when the level
+/// is not written.
 #[macro_export]
 macro_rules! event {
-    ($level:ident, $event:literal, { $($key:ident : $value:expr),* $(,)? }, $($text:tt)+) => {
+    ($level:ident, $event:literal, { $($key:ident : $value:expr),* $(,)? }, $($text:tt)+) => {{
+        $crate::log::count($event);
         if $crate::log::enabled($crate::log::Level::$level) {
             $crate::log::emit(
                 $crate::log::Level::$level,
@@ -170,7 +204,7 @@ macro_rules! event {
                 format_args!($($text)+),
             );
         }
-    };
+    }};
 }
 
 #[cfg(test)]
@@ -207,6 +241,15 @@ mod tests {
         crate::event!(Warn, "sink_test", { n: 1 }, "the line for the sink");
         let sunk = SUNK.lock().unwrap();
         assert!(sunk.contains(&(Level::Warn, "sink_test".into(), "the line for the sink".into())));
+    }
+
+    #[test]
+    fn counts_events_the_level_leaves_out() {
+        let before = |name| counts().into_iter().find(|(e, _)| *e == name).map_or(0, |(_, n)| n);
+        let n = before("count_test");
+        crate::event!(Debug, "count_test", {}, "not written at the default level");
+        crate::event!(Debug, "count_test", {}, "nor this");
+        assert_eq!(before("count_test"), n + 2);
     }
 
     #[test]

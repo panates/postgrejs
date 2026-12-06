@@ -29,6 +29,8 @@ use tokio_rustls::rustls::pki_types::pem::PemObject;
 use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use tokio_rustls::rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
 
+use crate::der::der;
+
 /// The certificates in the PEM file at `path`, to check a server's against.
 ///
 /// # Errors
@@ -242,26 +244,6 @@ pub fn end_point_hash(cert: &[u8]) -> Option<Vec<u8>> {
         _ => return None,
     };
     Some(digest(hash, cert).as_ref().to_vec())
-}
-
-/// The contents of the DER element with `tag` at the start of `input`, and what follows it.
-fn der(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
-    let (&found, rest) = input.split_first()?;
-    if found != tag {
-        return None;
-    }
-    let (&first, rest) = rest.split_first()?;
-    let (len, rest) = match first {
-        0..=0x7f => (usize::from(first), rest),
-        0x81..=0x84 => {
-            let n = usize::from(first & 0x7f);
-            let bytes = rest.get(..n)?;
-            let len = bytes.iter().fold(0usize, |len, b| (len << 8) | usize::from(*b));
-            (len, &rest[n..])
-        }
-        _ => return None,
-    };
-    (rest.len() >= len).then(|| rest.split_at(len))
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for PgTlsStream<S> {

@@ -31,6 +31,7 @@ use tokio_yamux::StreamHandle;
 use crate::config::{Backend, Gateway, Settings};
 use crate::dial::{DialError, Tunnel, client_config, dial};
 use crate::discover::{Found, discover, lets_in_without_a_password, locked_roles, offers_oauth};
+use crate::metrics::{AgentStats, Dialling};
 use crate::token::{TicketStore, Tickets};
 use postgrejs_gateway_core::pg_tls::PgTls;
 
@@ -78,6 +79,8 @@ pub struct Agent {
     pub token_backend: Option<Backend>,
     /// The tickets of token logins on their way to the server.
     pub tickets: Arc<dyn TicketStore>,
+    /// What the agent counts, for its metrics.
+    pub stats: Arc<AgentStats>,
     tunnel_tls: RwLock<TunnelTls>,
     key: RwLock<String>,
     /// Whether the token route asks for an `OAUTHBEARER` token, once a check could tell.
@@ -132,6 +135,7 @@ impl Agent {
             options,
             token_backend: settings.token_backend.clone(),
             tickets,
+            stats: Arc::default(),
             tunnel_tls: RwLock::new(tunnel_tls),
             key: RwLock::new(settings.key.0.clone()),
             token_route: OnceCell::new(),
@@ -392,8 +396,12 @@ pub async fn run(agent: Arc<Agent>) {
 async fn keep_dialling(agent: Arc<Agent>, gateway: Gateway, role: Role, news: mpsc::UnboundedSender<News>) {
     let options = agent.options;
     let mut wait = options.backoff_min;
+    // Dropped when the task is aborted, as a proxy leaves the list: its series goes with it.
+    let dialling = agent.stats.dialling(&gateway.url);
     loop {
-        match once(&agent, &gateway, &role, &news).await {
+        let ended = once(&agent, &gateway, &role, &news, &dialling).await;
+        dialling.set_up(false);
+        match ended {
             Ok(reason) => {
                 event!(
                     Warn, "tunnel_ended", { gateway: gateway.url.clone(), reason: reason.clone() },
@@ -424,6 +432,7 @@ async fn once(
     gateway: &Gateway,
     role: &Role,
     news: &mpsc::UnboundedSender<News>,
+    dialling: &Dialling,
 ) -> Result<String, String> {
     let found = discover(&agent.monitor_url, &agent.monitor_tls, &agent.databases).await?;
     if !found.missing.is_empty() {
@@ -453,6 +462,7 @@ async fn once(
         "registered with {}: {}", gateway.url,
         if names.is_empty() { "no database".to_string() } else { names.join(", ") }
     );
+    dialling.set_up(true);
     let _ = news.send(News::Welcomed {
         role: role.clone(),
         address: tunnel.address.clone(),
@@ -537,7 +547,7 @@ async fn keep(
             stream = tunnel.incoming.recv() => match stream {
                 Some(stream) => {
                     let token = agent.token_backend.clone().map(|route| (route, agent.tickets.clone()));
-                    tokio::spawn(relay(stream, agent.backend.clone(), token));
+                    tokio::spawn(relay(stream, agent.backend.clone(), token, agent.stats.clone()));
                 }
                 None => return ended("the tunnel closed"),
             },
@@ -636,7 +646,13 @@ async fn warn_if_passwordless(agent: Arc<Agent>) {
 /// With a `token` route, the stream's first message is read whole first. One that carries a
 /// ticket goes to the token route without it, and the ticket is kept for the validator; any other
 /// goes to `backend` as it came.
-async fn relay(mut stream: StreamHandle, backend: Backend, token: Option<(Backend, Arc<dyn TicketStore>)>) {
+async fn relay(
+    mut stream: StreamHandle,
+    backend: Backend,
+    token: Option<(Backend, Arc<dyn TicketStore>)>,
+    stats: Arc<AgentStats>,
+) {
+    let _open = stats.relaying();
     let (route, first) = match token {
         None => (backend, Vec::new()),
         Some((token_backend, tickets)) => match read_first_message(&mut stream).await {
@@ -661,13 +677,16 @@ async fn relay(mut stream: StreamHandle, backend: Backend, token: Option<(Backen
         },
     };
     let result = match route.connect().await {
-        Ok(mut server) => match server.write_all(&first).await {
-            Ok(()) => {
-                copy(&mut stream, server).await;
-                Ok(())
+        Ok(server) => {
+            let mut server = stats.counting(server);
+            match server.write_all(&first).await {
+                Ok(()) => {
+                    copy(&mut stream, server).await;
+                    Ok(())
+                }
+                Err(e) => Err(e),
             }
-            Err(e) => Err(e),
-        },
+        }
         Err(e) => Err(e),
     };
     if let Err(e) = result {

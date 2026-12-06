@@ -6,13 +6,16 @@
 //! [`config`].
 
 mod config;
+mod metrics;
 
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use clap::Parser;
 use config::{Args, Command, Settings, TlsFiles};
+use metrics::ProxyMetrics;
 use postgrejs_gateway_core::agents::Agents;
 use postgrejs_gateway_core::files::Watched;
 use postgrejs_gateway_core::log::{self, Level};
@@ -61,10 +64,11 @@ async fn main() -> ExitCode {
 /// Listens, starts the monitors, and relays until the proxy is told to stop.
 async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_core::Error> {
     let origins = Origins::new(&settings.allow_origins)?;
-    let tls = match &settings.tls {
-        Some(files) => Some(tls::server_config(&files.cert, &files.key)?),
+    let certificate = match &settings.tls {
+        Some(files) => Some(tls::certificate(&files.cert, &files.key)?),
         None => None,
     };
+    let tls = certificate.as_ref().map(|c| c.config.clone());
     let upstreams = settings.routes()?;
     let listener = TcpListener::bind(&settings.listen)
         .await
@@ -80,6 +84,19 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
     }
     let scheme = if tls.is_some() { "wss" } else { "ws" };
     println!("listening on {scheme}://{addr}");
+    let metrics_listener = match &settings.metrics_listen {
+        Some(address) => {
+            let listener = TcpListener::bind(address)
+                .await
+                .map_err(|e| format!("cannot serve the metrics on {address}: {e}"))?;
+            let addr = listener
+                .local_addr()
+                .map_err(|e| format!("cannot read the metrics' address: {e}"))?;
+            println!("metrics on http://{addr}");
+            Some(listener)
+        }
+        None => None,
+    };
 
     let agents = Agents::new(match &settings.agents {
         Some(a) => config::read_keys(&a.registration_keys_file).map_err(|errors| errors.join("; "))?,
@@ -168,8 +185,26 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
         }
     }
     let live = Live::new(&config);
+    live.set_expiry(certificate.and_then(|c| c.not_after));
     live.set_limits(settings.limits);
     live.set_client_addresses(settings.client_addresses.clone());
+    let metrics = metrics_listener.map(|listener| {
+        let metrics = Arc::new(ProxyMetrics {
+            live: live.clone(),
+            agents_live: agents_live.clone(),
+            sessions: sessions.clone(),
+            agents: agents.clone(),
+            state: state.clone(),
+            stopping: AtomicBool::new(false),
+        });
+        let serving = metrics.clone();
+        tokio::spawn(async move {
+            if let Err(e) = postgrejs_gateway_core::metrics::serve(listener, serving).await {
+                event!(Error, "metrics_failed", { error: e.to_string() }, "metrics: {e}");
+            }
+        });
+        metrics
+    });
     let reloads = reload_on_hangup(
         args.clone(),
         settings,
@@ -185,6 +220,9 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
         () = shutdown_signal() => {}
     }
     drop(reloads);
+    if let Some(metrics) = &metrics {
+        metrics.stop();
+    }
     leave(&agents, peers, state.as_ref(), advertise.as_deref()).await;
     Ok(())
 }
@@ -324,7 +362,12 @@ impl Certificates {
 /// Reads the certificate and key `files` again and serves them through `live`: `whose` names
 /// them in the log.
 fn renew(files: &TlsFiles, live: &Live, whose: &str) -> bool {
-    match tls::server_config(&files.cert, &files.key).and_then(|c| live.set_tls(c)) {
+    let renewed = tls::certificate(&files.cert, &files.key).and_then(|c| {
+        live.set_tls(c.config)?;
+        live.set_expiry(c.not_after);
+        Ok(())
+    });
+    match renewed {
         Ok(()) => {
             event!(
                 Info, "certificate_renewed", { cert: files.cert.display().to_string() },
@@ -436,10 +479,11 @@ async fn listen_for_agents(
     sessions: &Arc<Sessions>,
     role_checks: watch::Receiver<std::time::Duration>,
 ) -> Result<Live, postgrejs_gateway_core::Error> {
-    let tls = match &settings.tls {
-        Some(files) => Some(tls::server_config(&files.cert, &files.key)?),
+    let certificate = match &settings.tls {
+        Some(files) => Some(tls::certificate(&files.cert, &files.key)?),
         None => None,
     };
+    let tls = certificate.as_ref().map(|c| c.config.clone());
     let listener = TcpListener::bind(&settings.listen)
         .await
         .map_err(|e| format!("cannot listen for agents on {}: {e}", settings.listen))?;
@@ -455,6 +499,7 @@ async fn listen_for_agents(
     let scheme = if tls.is_some() { "wss" } else { "ws" };
     println!("agents listening on {scheme}://{addr}");
     let live = Live::with(Origins::any(), tls);
+    live.set_expiry(certificate.and_then(|c| c.not_after));
     let serving = live.clone();
     let agents = agents.clone();
     let sessions = sessions.clone();

@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use clap::Parser;
 use postgrejs_agent::config::{self, Args, Settings};
+use postgrejs_agent::metrics::AgentMetrics;
 use postgrejs_agent::run::{Agent, Options, run};
 use postgrejs_gateway_core::event;
 use postgrejs_gateway_core::log;
@@ -48,6 +49,24 @@ async fn main() -> ExitCode {
             "warning: {} is ws://; the registration key and every session cross the network in clear text. Use wss://.",
             settings.gateway.url
         );
+    }
+    if let Some(address) = &settings.metrics_listen {
+        let listener = match tokio::net::TcpListener::bind(address).await {
+            Ok(listener) => listener,
+            Err(e) => {
+                event!(Error, "fatal", { error: e.to_string() }, "cannot serve the metrics on {address}: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if let Ok(addr) = listener.local_addr() {
+            println!("metrics on http://{addr}");
+        }
+        let metrics = Arc::new(AgentMetrics(agent.stats.clone()));
+        tokio::spawn(async move {
+            if let Err(e) = postgrejs_gateway_core::metrics::serve(listener, metrics).await {
+                event!(Error, "metrics_failed", { error: e.to_string() }, "metrics: {e}");
+            }
+        });
     }
     let reloads = reload_on_hangup(args, settings, agent.clone());
     tokio::select! {

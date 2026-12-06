@@ -281,3 +281,76 @@ async fn tells_each_proxy_s_agents_about_the_others() {
     until(&c, &[]).await;
     tc.abort();
 }
+
+/// A port that forwards to a server, until it is told to go silent or to close.
+struct Forwarder {
+    addr: String,
+    /// Set, connections made from then on are taken and never answered.
+    silent: Arc<std::sync::atomic::AtomicBool>,
+    pipes: Arc<std::sync::Mutex<tokio::task::JoinSet<()>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Forwarder {
+    async fn to(server: &str) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let silent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let pipes = Arc::new(std::sync::Mutex::new(tokio::task::JoinSet::new()));
+        let (server, quiet, spawned) = (server.to_string(), silent.clone(), pipes.clone());
+        let task = tokio::spawn(async move {
+            loop {
+                let (mut client, _) = listener.accept().await.unwrap();
+                let server = server.clone();
+                let quiet = quiet.load(std::sync::atomic::Ordering::Relaxed);
+                spawned.lock().unwrap().spawn(async move {
+                    if quiet {
+                        let _held = client;
+                        return std::future::pending().await;
+                    }
+                    let mut upstream = tokio::net::TcpStream::connect(&server).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+                });
+            }
+        });
+        Forwarder {
+            addr,
+            silent,
+            pipes,
+            task,
+        }
+    }
+
+    /// Closes every connection through it, and answers no new one.
+    fn go_silent(&self) {
+        self.silent.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.pipes.lock().unwrap().abort_all();
+    }
+
+    /// Closes the port and every connection through it.
+    async fn close(self) {
+        self.task.abort();
+        let _ = self.task.await;
+        self.pipes.lock().unwrap().abort_all();
+    }
+}
+
+/// The readiness check answers while the database does, and says why once it does not: silent
+/// for longer than it waits, or refusing the connection.
+#[tokio::test]
+async fn tells_whether_the_database_answers() {
+    let Some(db) = TestDb::create().await else { return };
+    let forwarder = Forwarder::to(&db.server).await;
+    let state = StateDb::connect(&url(&forwarder.addr, &db.name), None).await.unwrap();
+    state.ping(WAIT).await.unwrap();
+
+    forwarder.go_silent();
+    // The first check may still find the connection that just closed.
+    let _ = state.ping(Duration::from_millis(300)).await;
+    let late = state.ping(Duration::from_millis(300)).await.unwrap_err().to_string();
+    assert_eq!(late, "no answer within 300ms");
+
+    forwarder.close().await;
+    let refused = state.ping(WAIT).await.unwrap_err().to_string();
+    assert!(!refused.contains("no answer"), "{refused}");
+}

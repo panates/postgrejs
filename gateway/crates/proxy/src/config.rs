@@ -196,6 +196,13 @@ pub struct Args {
         env = "PGGATEWAY_HANDSHAKES_PER_SECOND_PER_ADDRESS"
     )]
     pub handshakes_per_second_per_address: Option<u32>,
+
+    /// Address to serve the metrics and health checks on, over plain HTTP: /metrics for
+    /// Prometheus, /healthz and /readyz. Keep it off the internet, such as 127.0.0.1:9090 or an
+    /// address inside the cluster. Port 0 picks a free one, printed as `metrics on http://<address>`.
+    /// Default: none, and no metrics.
+    #[arg(long, value_name = "ADDRESS", env = "PGGATEWAY_METRICS_LISTEN")]
+    pub metrics_listen: Option<String>,
 }
 
 /// What the proxy can do besides relaying.
@@ -237,6 +244,8 @@ pub struct Settings {
     pub allow_passwordless: bool,
     /// The relay's limits, which a reload applies.
     pub limits: Limits,
+    /// Where the metrics and health checks are served, when they are.
+    pub metrics_listen: Option<String>,
 }
 
 /// The agents' listener.
@@ -335,6 +344,10 @@ impl Settings {
                 handshakes_per_second: self.limits.handshakes_per_second,
                 handshakes_per_second_per_address: self.limits.handshakes_per_second_per_address,
             }),
+            metrics: self
+                .metrics_listen
+                .as_ref()
+                .map(|listen| PrintedMetrics { listen: listen.clone() }),
             agents: (self.agents.is_some() || self.allow_passwordless).then(|| {
                 let a = self.agents.as_ref();
                 PrintedAgents {
@@ -397,6 +410,9 @@ impl Settings {
         }
         if self.allow_passwordless != old.allow_passwordless {
             changed.push("agents.allow_passwordless");
+        }
+        if self.metrics_listen != old.metrics_listen {
+            changed.push("metrics.listen");
         }
         changed
     }
@@ -723,6 +739,10 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
         agents,
         allow_passwordless: args.allow_passwordless || file_agents.and_then(|a| a.allow_passwordless).unwrap_or(false),
         limits,
+        metrics_listen: args
+            .metrics_listen
+            .clone()
+            .or_else(|| file.metrics.as_ref().and_then(|m| m.listen.clone())),
     };
     if let Err(e) = settings.routes() {
         errors.push(e);
@@ -783,12 +803,6 @@ fn read_file(path: &Path, errors: &mut Vec<String>) -> Result<File, Vec<String>>
         )),
         None => errors.push(format!("{}: version = 1 is missing", path.display())),
     }
-    if file.metrics.is_some() {
-        errors.push(format!(
-            "{}: [metrics] is reserved for a later version and not read yet",
-            path.display()
-        ));
-    }
     let inline_passwords = file
         .state
         .iter()
@@ -823,7 +837,7 @@ struct File {
     log: LogSection,
     agents: Option<AgentsSection>,
     limits: Option<LimitsSection>,
-    metrics: Option<toml::Value>,
+    metrics: Option<MetricsSection>,
 }
 
 #[derive(Deserialize, Default, Debug)]
@@ -900,6 +914,12 @@ struct LimitsSection {
     handshakes_per_second_per_address: Option<u32>,
 }
 
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct MetricsSection {
+    listen: Option<String>,
+}
+
 #[derive(Deserialize, Default, Debug)]
 #[serde(deny_unknown_fields)]
 struct LogSection {
@@ -923,6 +943,13 @@ struct Printed {
     agents: Option<PrintedAgents>,
     #[serde(skip_serializing_if = "Option::is_none")]
     limits: Option<PrintedLimits>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metrics: Option<PrintedMetrics>,
+}
+
+#[derive(Serialize)]
+struct PrintedMetrics {
+    listen: String,
 }
 
 #[derive(Serialize)]
@@ -1212,14 +1239,11 @@ address = "b:1"
 [state]
 url = "postgres://s@state/gateway"
 url_file = "/nowhere"
-[metrics]
-listen = "127.0.0.1:9090"
 "#,
         );
         let errors = load(&with_file(path.clone())).unwrap_err();
         let all = errors.join("\n");
         for expected in [
-            "[metrics] is reserved",
             "sessions.idle in ",
             "log.level in ",
             "allow_origins: ",
@@ -1245,12 +1269,37 @@ listen = "127.0.0.1:9090"
         assert!(none[0].contains("version = 1 is missing"), "{none:?}");
 
         let metrics = load(&with_file(file("metrics.toml", "version = 1\n[metrics]\nx = 1\n"))).unwrap_err();
-        assert!(
-            metrics
-                .iter()
-                .any(|e| e.contains("[metrics] is reserved for a later version")),
-            "{metrics:?}"
+        assert!(metrics[0].contains("unknown field `x`"), "{metrics:?}");
+    }
+
+    #[test]
+    fn reads_the_metrics_address() {
+        let path = file(
+            "metrics-listen.toml",
+            "version = 1\n[[upstream]]\naddress = \"a:1\"\n[metrics]\nlisten = \"127.0.0.1:9090\"\n",
         );
+        let s = load(&with_file(path.clone())).unwrap();
+        assert_eq!(s.metrics_listen.as_deref(), Some("127.0.0.1:9090"));
+        assert!(
+            s.to_toml().contains("[metrics]\nlisten = \"127.0.0.1:9090\"\n"),
+            "{}",
+            s.to_toml()
+        );
+        let flag = load(&Args {
+            metrics_listen: Some("0.0.0.0:9100".into()),
+            ..with_file(path)
+        })
+        .unwrap();
+        assert_eq!(flag.metrics_listen.as_deref(), Some("0.0.0.0:9100"));
+        assert_eq!(flag.needs_restart(&s), vec!["metrics.listen"]);
+
+        let none = load(&with_file(file(
+            "no-metrics.toml",
+            "version = 1\n[[upstream]]\naddress = \"a:1\"\n",
+        )))
+        .unwrap();
+        assert_eq!(none.metrics_listen, None);
+        assert!(!none.to_toml().contains("[metrics]"));
     }
 
     #[test]

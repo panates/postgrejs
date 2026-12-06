@@ -209,6 +209,9 @@ monitor_url_file = "/run/secrets/agent-monitor-url"
 [log]
 format = "text"
 level = "info"
+
+[metrics]
+listen = "127.0.0.1:9091"            # /metrics, /healthz, /readyz; none by default
 ```
 
 ## Order of work

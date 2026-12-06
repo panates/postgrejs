@@ -171,6 +171,21 @@ impl StateDb {
         Ok(())
     }
 
+    /// Whether the database answers within `within`, for the proxy's readiness check.
+    ///
+    /// # Errors
+    ///
+    /// Why it does not: it cannot be reached, or it took longer than `within`.
+    /* Bounded by `within` because the client's lock is held while connecting: during an outage a
+    check would otherwise wait as long as the connection attempt does. */
+    pub async fn ping(&self, within: Duration) -> Result<(), Error> {
+        let check = async { self.client().await?.simple_query("select 1").await.map_err(Error::from) };
+        match tokio::time::timeout(within, check).await {
+            Ok(result) => result.map(drop),
+            Err(_) => Err(format!("no answer within {within:?}").into()),
+        }
+    }
+
     /// Records this proxy's public key, valid for `valid_for` unless refreshed.
     pub async fn put_key(&self, kid: &str, proxy: &str, public_key: &[u8], valid_for: Duration) -> Result<(), Error> {
         self.client()

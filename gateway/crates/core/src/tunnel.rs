@@ -221,6 +221,7 @@ where
     let writer = Arc::new(Mutex::new(Writer {
         ws: ws_write,
         closed: false,
+        stats: None,
     }));
     let replies = writer.clone();
     tokio::spawn(async move {

@@ -24,10 +24,12 @@
 
 pub mod agents;
 pub mod client;
+mod der;
 pub mod duration;
 pub mod files;
 pub mod limits;
 pub mod log;
+pub mod metrics;
 pub mod monitor;
 mod oauth;
 mod origin;
@@ -62,6 +64,7 @@ use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode, header};
 use hyper_util::rt::TokioIo;
 use limits::{Admission, Limiter, Limits, Refusal};
+use metrics::RelayStats;
 use session::{Membership, Sessions};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -185,7 +188,7 @@ pub async fn serve_live(
                 false => shared.live.limiter.admit(peer.ip()),
             };
             if let Admission::Refused { why, first } = admission {
-                log_refused(why, first, peer.ip());
+                log_refused(&shared.live.stats, why, first, peer.ip());
                 continue;
             }
         }
@@ -213,7 +216,7 @@ pub async fn serve_live(
                     }
                 }
                 if let Admission::Refused { why, first } = shared.live.limiter.admit(peer.addr.ip()) {
-                    return log_refused(why, first, peer.addr.ip());
+                    return log_refused(&shared.live.stats, why, first, peer.addr.ip());
                 }
             }
             let Some(acceptor) = acceptor else {
@@ -236,8 +239,9 @@ pub async fn serve_live(
     }
 }
 
-/// Logs a connection over a rate, once for each run of them.
-fn log_refused(why: Refusal, first: bool, address: std::net::IpAddr) {
+/// Counts a connection over a rate, and logs it once for each run of them.
+fn log_refused(stats: &RelayStats, why: Refusal, first: bool, address: std::net::IpAddr) {
+    stats.refuse(matches!(why, Refusal::Address(_)));
     if !first {
         return;
     }
@@ -268,11 +272,14 @@ struct Peer {
 pub struct Live {
     inner: Arc<RwLock<LiveSettings>>,
     limiter: Arc<Limiter>,
+    stats: Arc<RelayStats>,
 }
 
 struct LiveSettings {
     origins: Origins,
     tls: Option<TlsAcceptor>,
+    /// When the certificate served expires, in Unix seconds, as its owner last said.
+    expiry: Option<u64>,
     client_addresses: ClientAddresses,
 }
 
@@ -289,9 +296,11 @@ impl Live {
             inner: Arc::new(RwLock::new(LiveSettings {
                 origins,
                 tls: tls.map(TlsAcceptor::from),
+                expiry: None,
                 client_addresses: ClientAddresses::default(),
             })),
             limiter: Limiter::new(),
+            stats: Arc::default(),
         }
     }
 
@@ -313,6 +322,22 @@ impl Live {
     /// What counts connections against the limits.
     pub fn limiter(&self) -> &Arc<Limiter> {
         &self.limiter
+    }
+
+    /// What the relay has counted, for the metrics.
+    pub fn stats(&self) -> &Arc<RelayStats> {
+        &self.stats
+    }
+
+    /// Records when the certificate served expires, in Unix seconds, for the metrics. The relay
+    /// does not read it: whoever calls [`Live::set_tls`] knows it (see [`tls::certificate`]).
+    pub fn set_expiry(&self, not_after: Option<u64>) {
+        self.inner.write().expect("not poisoned").expiry = not_after;
+    }
+
+    /// When the certificate served expires, as last recorded.
+    pub fn expiry(&self) -> Option<u64> {
+        self.inner.read().expect("not poisoned").expiry
     }
 
     /// Admits these origins from the next handshake on.
@@ -402,7 +427,7 @@ async fn handle(
     let peer = match forwarded.flatten() {
         Some(client) => {
             if let Admission::Refused { why, first } = shared.live.limiter.admit_address(client) {
-                log_refused(why, first, client);
+                log_refused(&shared.live.stats, why, first, client);
                 return Ok(Response::builder()
                     .status(StatusCode::TOO_MANY_REQUESTS)
                     .body(Empty::new())
@@ -440,6 +465,7 @@ async fn handle(
             .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
     }
     let id = shared.connections.fetch_add(1, Ordering::Relaxed) + 1;
+    let open = shared.live.stats.opened();
     // Written before the 101 goes out, so a client that has its handshake answered can count on
     // the line being there already. The tests count connections this way.
     event!(
@@ -455,6 +481,7 @@ async fn handle(
                     keys: &shared.keys,
                     allow_passwordless: shared.config.allow_passwordless,
                     limiter: &shared.live.limiter,
+                    stats: &shared.live.stats,
                 };
                 relay(ws, route, id, shared.sessions.clone(), token).await
             }
@@ -467,6 +494,7 @@ async fn handle(
                 "connection {id} closed: {e}"
             ),
         }
+        drop(open);
     });
     Ok(response)
 }
@@ -507,6 +535,8 @@ pub struct Route<'a> {
     pub allow_passwordless: bool,
     /// What counts each role's connections against its limit.
     pub limiter: &'a Arc<Limiter>,
+    /// What counts the bytes relayed.
+    pub stats: &'a Arc<RelayStats>,
 }
 
 impl Route<'_> {
@@ -565,6 +595,7 @@ where
     let Some((first, received)) = read_first_message(&mut ws).await? else {
         return Ok(());
     };
+    route.stats.add_to_server(received.len());
     let (pending, upstream, _slot) = match first {
         FirstMessage::Startup(startup) => {
             let Some(upstream) = route.target(&startup.database) else {
@@ -693,6 +724,7 @@ where
     let writer = Arc::new(Mutex::new(Writer {
         ws: ws_write,
         closed: false,
+        stats: Some(route.stats.clone()),
     }));
     // The session this connection joins, once it has logged in: the reading side needs it for a
     // logout.
@@ -704,6 +736,7 @@ where
         tcp_write,
         sessions.clone(),
         joined.clone(),
+        route.stats.clone(),
     ));
     let outbound = Outbound {
         id,
@@ -833,6 +866,8 @@ pub(crate) struct Writer<W> {
     ws: WebSocketWrite<W>,
     /// Set once a close frame has gone out; nothing is sent after it.
     closed: bool,
+    /// Where the binary frames sent are counted, when they are.
+    stats: Option<Arc<RelayStats>>,
 }
 
 impl<W: AsyncWrite + Unpin> Writer<W> {
@@ -840,8 +875,14 @@ impl<W: AsyncWrite + Unpin> Writer<W> {
         if self.closed {
             return Ok(());
         }
-        if matches!(frame.opcode, OpCode::Close) {
-            self.closed = true;
+        match frame.opcode {
+            OpCode::Close => self.closed = true,
+            OpCode::Binary => {
+                if let Some(stats) = &self.stats {
+                    stats.add_to_client(frame.payload.len());
+                }
+            }
+            _ => {}
         }
         self.ws.write_frame(frame).await
     }
@@ -856,6 +897,7 @@ async fn client_to_upstream<R, W>(
     mut tcp: ConnWrite,
     sessions: Arc<Sessions>,
     joined: Arc<OnceLock<String>>,
+    stats: Arc<RelayStats>,
 ) -> Result<(), Error>
 where
     R: AsyncRead + Unpin,
@@ -879,6 +921,7 @@ where
                 if let Err(e) = tcp.write_all(&frame.payload).await {
                     break Err(e.into());
                 }
+                stats.add_to_server(frame.payload.len());
             }
             OpCode::Text => {
                 let close = Frame::close(CLOSE_UNSUPPORTED_DATA, b"binary frames only");

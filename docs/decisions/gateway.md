@@ -413,7 +413,8 @@ phase 3 on 2026-12-04: see [gateway-phase3.md](gateway-phase3.md). How agents fi
 where DNS does not list them all was settled for phase 4 on 2026-12-05: see
 [gateway-phase4.md](gateway-phase4.md). Who issues the certificates and how they rotate, and the
 limits at the proxy, were settled on 2026-12-06: see
-[gateway-config.md](gateway-config.md#certificates).
+[gateway-config.md](gateway-config.md#certificates). So were the metrics and health checks of the
+proxy and the agent: see [gateway-config.md](gateway-config.md#metrics).
 
 The product's name was settled the same day: it stays postgrejs gateway, with its parts
 `postgrejs-gateway`, `postgrejs-agent` and the extension `postgrejs_agent`. Only postgrejs speaks
