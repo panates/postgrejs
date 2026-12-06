@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the extension, preloads it into a PostgreSQL 18 and runs its tests, all inside one
 # throwaway Linux container. pgrx builds against the server's own headers, and the worker dials a
-# proxy in the test's process at 127.0.0.1, so the tests run beside the server.
+# proxy in the test's process at 127.0.0.1, so the tests run beside the server. ::1 is the token
+# route, which pg_hba.conf sends to the extension's own validator.
 #
 #   gateway/crates/extension/docker-test.sh
 #   gateway/crates/extension/docker-test.sh registers   # only the tests whose names match
@@ -38,17 +39,22 @@ exec docker run --rm \
 
     echo "----- Configuring -----"
     conf=/etc/postgresql/18/main
-    echo "shared_preload_libraries = '"'"'postgrejs_agent'"'"'" >> $conf/postgresql.conf
+    cat >> $conf/postgresql.conf <<EOF
+listen_addresses = '"'"'127.0.0.1,::1'"'"'
+shared_preload_libraries = '"'"'postgrejs_agent'"'"'
+oauth_validator_libraries = '"'"'postgrejs_agent'"'"'
+EOF
     cat > $conf/pg_hba.conf <<EOF
 local all all trust
+host  all all ::1/128      oauth issuer="https://gateway.test" scope="postgrejs" validator=postgrejs_agent delegate_ident_mapping=1
 host  all all 127.0.0.1/32 trust
 EOF
     pg_ctlcluster 18 main start
 
     echo "----- cargo test -----"
-    PGGATEWAY_TEST_PG=127.0.0.1:5432 PGGATEWAY_TEST_EXTENSION=1 \
+    PGGATEWAY_TEST_PG=127.0.0.1:5432 PGGATEWAY_TEST_EXTENSION=1 PGGATEWAY_TEST_TOKEN_ROUTE=[::1]:5432 \
       cargo test --locked -p postgrejs-agent --test extension -- "$@" \
       || { tail -n 40 /var/log/postgresql/postgresql-18-main.log; exit 1; }
     echo "----- The server log -----"
-    grep postgrejs-agent /var/log/postgresql/postgresql-18-main.log
+    grep -E "postgrejs.agent" /var/log/postgresql/postgresql-18-main.log
   ' docker-test "$@"

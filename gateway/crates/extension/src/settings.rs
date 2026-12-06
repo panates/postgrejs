@@ -18,6 +18,9 @@ static DATABASES: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::n
 static MONITOR_URL: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::new(None);
 static BACKEND_SOCKET: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::new(None);
 static BACKEND_ADDRESS: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::new(None);
+static TOKEN_SOCKET: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::new(None);
+static TOKEN_ADDRESS: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::new(None);
+static MAX_TICKETS: GucSetting<i32> = GucSetting::<i32>::new(1024);
 
 /// Defines the settings and reserves the `postgrejs_agent.` prefix.
 pub fn register() {
@@ -55,6 +58,26 @@ pub fn register() {
         c"postgrejs_agent.backend_address",
         c"This server's host:port for relayed logins, in place of the socket.",
         &BACKEND_ADDRESS,
+    );
+    string(
+        c"postgrejs_agent.token_socket",
+        c"The Unix socket for token logins, whose pg_hba.conf line is oauth with validator=postgrejs_agent.",
+        &TOKEN_SOCKET,
+    );
+    string(
+        c"postgrejs_agent.token_address",
+        c"The host:port for token logins, in place of token_socket.",
+        &TOKEN_ADDRESS,
+    );
+    GucRegistry::define_int_guc(
+        c"postgrejs_agent.max_tickets",
+        c"How many token logins can wait for the validator at once.",
+        c"Sizes the ticket table in shared memory. A ticket that finds it full is dropped, and its login falls back to the password.",
+        &MAX_TICKETS,
+        16,
+        1 << 20,
+        GucContext::Postmaster,
+        GucFlags::default(),
     );
     // SAFETY: called from _PG_init, on the thread that loads the library.
     unsafe { pg_sys::MarkGUCPrefixReserved(c"postgrejs_agent".as_ptr()) };
@@ -108,8 +131,16 @@ pub fn args() -> Args {
                 .collect()
         }),
         monitor_url,
+        backend_token_socket: text(&TOKEN_SOCKET).map(PathBuf::from),
+        backend_token_address: text(&TOKEN_ADDRESS),
+        validator_built_in: true,
         ..Args::default()
     }
+}
+
+/// The ticket table's size, as the server read it at start.
+pub fn max_tickets() -> usize {
+    MAX_TICKETS.get() as usize
 }
 
 /// The first of the server's socket directories and its port, when it listens on a socket.

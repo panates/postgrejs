@@ -9,4 +9,5 @@ pub mod config;
 pub mod dial;
 pub mod discover;
 pub mod run;
+pub mod slots;
 pub mod token;

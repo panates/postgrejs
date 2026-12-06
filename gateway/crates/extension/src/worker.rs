@@ -12,6 +12,8 @@ use postgrejs_agent::run::{Agent, Options, run};
 use postgrejs_gateway_core::event;
 use postgrejs_gateway_core::log::{self, Level};
 
+use crate::tickets::SharedTickets;
+
 /// How often the worker looks at the flags PostgreSQL's signal handlers set.
 const TICK: Duration = Duration::from_millis(100);
 
@@ -86,7 +88,7 @@ async fn serve() -> Stop {
 /// Starts the agent with the settings as they are now, or says why it cannot.
 fn start() -> Option<(Settings, Arc<Agent>)> {
     let settings = load()?;
-    match Agent::new(&settings, name(), Options::default()) {
+    match Agent::with_tickets(&settings, name(), Options::default(), Arc::new(SharedTickets)) {
         Ok(agent) => {
             tokio::spawn(run(agent.clone()));
             Some((settings, agent))

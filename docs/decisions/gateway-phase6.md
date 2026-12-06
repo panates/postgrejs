@@ -1,6 +1,6 @@
 # Gateway phase 6: the agent inside PostgreSQL
 
-Status: decided on 2026-12-06; steps 1 and 2 are built. This page fills in the sixth item of the phase list in
+Status: decided on 2026-12-06; steps 1 to 3 are built. This page fills in the sixth item of the phase list in
 [gateway.md](gateway.md), and the sentence in its "The agent" section that calls the extension "a
 packaging choice, not a second implementation". As in the earlier phase pages, each section first
 describes the problem and then what is proposed and why. The list at the end records the
@@ -253,7 +253,7 @@ proposals above, and what it found:
   reload without a restart, a reload with errors, a new gateway that restarts the worker, and a
   worker killed with `SIGKILL`, after which the postmaster restarts the server and the worker
   registers again. A server shutdown was checked by hand: the tunnel ended 117 ms after
-  `pg_ctlcluster stop -m fast`. The ticket table comes with step 3.
+  `pg_ctlcluster stop -m fast`.
 - **Left for later:** the agent crate's messages about missing settings name the binary's flags
   ("pass --gateway"). Inside the server they should name `postgrejs_agent.gateway`.
 
@@ -270,6 +270,36 @@ one core with `taskset`, except the last row:
 With small queries the agent is not the limit: the binary with every core is no faster. With large
 results one core relays 2.2 GB/s, and seven more add 5 %. The worker stays on `current_thread`.
 The load tool is not in the repository.
+
+Step 3 adds the ticket table and the validator that reads it. What it settled:
+
+- **The table's rules live in the agent crate**, in `postgrejs_agent::slots`: a slice of entries
+  of one fixed shape (240 bytes), with `insert`, `take` and `count` taking the time as an
+  argument. They are the rules of the binary's `Tickets`, with the same refusals in the same
+  words, and unit tests check them on any machine. The extension adds only the memory, the lock
+  and the clock: `ShmemInitStruct` sized from `max_tickets`, one named `LWLock`, and
+  `GetCurrentTimestamp`. pgrx's `PgLwLock` was not used, because it fixes the size when the
+  crate is compiled.
+- **A dropped ticket.** A full table, or a name longer than 63 bytes, drops the ticket with a
+  warning in the log. The login it was for is then refused like any unknown ticket, and the
+  proxy falls back to the password.
+- **The validator** is in the same library, so `pg_hba.conf` says `validator=postgrejs_agent`
+  and `oauth_validator_libraries` names it too. pgrx has no bindings for `libpq/oauth.h`, so its
+  four types are restated in Rust. The database of the login is only in `Port`, which pgrx
+  declares opaque. The start of `Port` is restated as far as `database_name`, and the build
+  checks its offset against 384, measured with `offsetof` against the 18.7 headers on 64-bit
+  Linux. A refusal goes to the server log only, as `LOG_SERVER_ONLY`, with the role, the
+  database and the reason.
+- **Settings.** `postgrejs_agent.token_socket` or `token_address` turns token logins on.
+  Changing it restarts the worker, as the binary needs a restart for it. `postgrejs_agent.max_tickets` defaults
+  to 1024 entries, 240 kB, and is read at server start. `config::load` takes a token route
+  without a validator socket when the caller says its validator is built in.
+- **Tested** end to end: a login through the proxy comes back with a token, the next presents
+  it, the worker puts the ticket in the table, and the backend's validator takes it out and lets
+  the login in as `oauth:postgrejs-gateway:<session>`. A ticket the table does not hold is
+  refused with 28000. A full table and a library loaded without the preload are not tested
+  against a server: the first is `max_tickets` at server start, the second needs a server of
+  its own.
 
 ## Decided
 

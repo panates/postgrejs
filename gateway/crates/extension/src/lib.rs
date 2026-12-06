@@ -12,11 +12,15 @@ use pgrx::bgworkers::{BackgroundWorkerBuilder, BgWorkerStartTime};
 use pgrx::prelude::*;
 
 mod settings;
+mod tickets;
+mod validator;
 mod worker;
 
 pgrx::pg_module_magic!();
 
-/// Registers the settings and, when the server is preloading the library, the worker.
+/// Registers the settings and, when the server is preloading the library, the ticket table and
+/// the worker. A library loaded later, by `oauth_validator_libraries` alone, has neither: its
+/// validator then refuses every ticket.
 #[pg_guard]
 pub extern "C-unwind" fn _PG_init() {
     settings::register();
@@ -25,6 +29,7 @@ pub extern "C-unwind" fn _PG_init() {
     if !unsafe { pg_sys::process_shared_preload_libraries_in_progress } {
         return;
     }
+    tickets::request();
     BackgroundWorkerBuilder::new("postgrejs-agent")
         .set_type("postgrejs-agent")
         .set_library("postgrejs_agent")

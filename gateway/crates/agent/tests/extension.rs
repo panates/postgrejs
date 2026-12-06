@@ -12,6 +12,10 @@
 //! One test kills the worker with `SIGKILL`, which makes the postmaster restart every process of
 //! the server. It sends the signal itself when it may, and through `sudo -n kill` when the server
 //! runs as another user; when neither works it skips that part and says so.
+//!
+//! The token login test needs `PGGATEWAY_TEST_TOKEN_ROUTE` as well, a `host:port` that
+//! `pg_hba.conf` sends to `oauth` with `validator=postgrejs_agent` and `delegate_ident_mapping=1`,
+//! with `oauth_validator_libraries = 'postgrejs_agent'`. Without it that test says it is skipped.
 
 #![cfg(unix)]
 
@@ -20,9 +24,12 @@ mod common;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use common::{Proxy, WAIT, monitor_url, receive, send, startup_message, test_pg};
+use common::{Client, Proxy, WAIT, monitor_url, receive, send, server_message, startup_message, test_pg};
+use postgrejs_gateway_core::TOKEN_PARAMETER;
 use postgrejs_gateway_core::agents::AgentLink;
 use postgrejs_gateway_protocol::keys::{Keys, file_line, generate};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 use tokio::time::timeout;
@@ -32,10 +39,11 @@ use tokio_postgres::NoTls;
 static TURN: Mutex<()> = Mutex::const_new(());
 
 /// The worker's settings, every one of which a test may set.
-const SETTINGS: [&str; 3] = [
+const SETTINGS: [&str; 4] = [
     "postgrejs_agent.gateway",
     "postgrejs_agent.key_file",
     "postgrejs_agent.databases",
+    "postgrejs_agent.token_address",
 ];
 
 /// `host:port` of the server, or `None` after saying the test is skipped.
@@ -281,5 +289,118 @@ async fn comes_back_after_the_server_restarts_from_a_killed_worker() {
         eprintln!("skipped the kill: cannot send SIGKILL to the worker, not even through sudo -n");
         reset(&admin).await;
     }
+    let _ = std::fs::remove_file(key);
+}
+
+/// The next message from the server on `pg`, as its type and body.
+async fn next(pg: &mut TcpStream) -> (u8, Vec<u8>) {
+    let mut head = [0u8; 5];
+    timeout(WAIT, pg.read_exact(&mut head)).await.unwrap().unwrap();
+    let mut body = vec![0u8; u32::from_be_bytes(head[1..5].try_into().unwrap()) as usize - 4];
+    pg.read_exact(&mut body).await.unwrap();
+    (head[0], body)
+}
+
+/// Presents `ticket` as a bearer token on the token route, straight to the server, and returns
+/// the server's error.
+async fn refused_on(route: &str, ticket: &str) -> String {
+    let mut pg = TcpStream::connect(route).await.unwrap();
+    pg.write_all(&startup_message("postgres", "postgres")).await.unwrap();
+    let (kind, body) = next(&mut pg).await;
+    assert_eq!(
+        (kind, &body[..4]),
+        (b'R', &[0, 0, 0, 10][..]),
+        "the route asks for SASL"
+    );
+    let data = format!("n,,\x01auth=Bearer {ticket}\x01\x01");
+    let mut response = b"OAUTHBEARER\0".to_vec();
+    response.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    response.extend_from_slice(data.as_bytes());
+    pg.write_all(&server_message(b'p', &response)).await.unwrap();
+    loop {
+        match next(&mut pg).await {
+            // The refusal, answered with the separator, after which the server sends 28000.
+            (b'R', body) if body[..4] == [0, 0, 0, 11] => {
+                pg.write_all(&server_message(b'p', b"\x01")).await.unwrap();
+            }
+            (b'E', error) => return String::from_utf8_lossy(&error).into_owned(),
+            (b'Z', _) => panic!("the server let the ticket in"),
+            _ => {}
+        }
+    }
+}
+
+/// The server's messages until `ReadyForQuery`, as their type and body.
+async fn until_ready(client: &mut Client) -> Vec<(u8, Vec<u8>)> {
+    let mut buf = Vec::new();
+    let mut messages = Vec::new();
+    loop {
+        buf.extend(receive(client).await);
+        while buf.len() >= 5 {
+            let len = u32::from_be_bytes(buf[1..5].try_into().unwrap()) as usize;
+            if buf.len() < 1 + len {
+                break;
+            }
+            let message: Vec<u8> = buf.drain(..1 + len).collect();
+            messages.push((message[0], message[5..].to_vec()));
+            if message[0] == b'Z' {
+                return messages;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn logs_a_token_in_through_the_shared_ticket_table() {
+    let Some(server) = setup() else { return };
+    let Ok(route) = std::env::var("PGGATEWAY_TEST_TOKEN_ROUTE") else {
+        eprintln!("skipped: PGGATEWAY_TEST_TOKEN_ROUTE is not set");
+        return;
+    };
+    let _turn = TURN.lock().await;
+    let admin = admin(&server).await;
+    let proxy = Proxy::start(Duration::from_secs(15), None).await;
+    let key = key_file(&proxy.key);
+    configure(
+        &admin,
+        &[
+            ("postgrejs_agent.gateway", &gateway(&proxy)),
+            ("postgrejs_agent.key_file", key.to_str().unwrap()),
+            ("postgrejs_agent.databases", "postgres"),
+            ("postgrejs_agent.token_address", &route),
+        ],
+    )
+    .await;
+    let link = the_agent(&proxy).await;
+    assert!(link.token_logins, "the worker found the token route");
+
+    // The first login goes over the socket and comes back with a token.
+    let mut first = proxy.connect().await;
+    send(&mut first, &startup_message("postgres", "postgres")).await;
+    let name = format!("{TOKEN_PARAMETER}\0");
+    let token = until_ready(&mut first)
+        .await
+        .iter()
+        .find_map(|(kind, body)| (*kind == b'S').then(|| body.strip_prefix(name.as_bytes())).flatten())
+        .map(|value| String::from_utf8(value[..value.len() - 1].to_vec()).unwrap())
+        .expect("the first login gets a token");
+
+    // The second presents it: the worker puts the ticket in the shared table, and the
+    // validator, in the backend, takes it out.
+    let mut second = proxy.connect_with(Some(&token)).await;
+    send(&mut second, &startup_message("postgres", "postgres")).await;
+    let messages = until_ready(&mut second).await;
+    assert_eq!(messages[0], (b'R', vec![0, 0, 0, 0]));
+    send(&mut second, &server_message(b'Q', b"select system_user\0")).await;
+    let rows = until_ready(&mut second).await;
+    let row = &rows.iter().find(|(kind, _)| *kind == b'D').expect("a row").1;
+    let user = String::from_utf8_lossy(&row[6..]).into_owned();
+    assert!(user.starts_with("oauth:postgrejs-gateway:"), "{user}");
+
+    // A ticket the table does not hold is refused, by the validator in the backend.
+    let error = refused_on(&route, "never-issued").await;
+    assert!(error.contains("C28000"), "{error}");
+
+    reset(&admin).await;
     let _ = std::fs::remove_file(key);
 }

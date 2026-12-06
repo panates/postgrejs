@@ -110,6 +110,11 @@ pub struct Args {
     /// The least severe events written: error, warn, info or debug. Default: info.
     #[arg(long, value_name = "LEVEL", value_parser = level, env = "PGAGENT_LOG_LEVEL")]
     pub log_level: Option<Level>,
+
+    /// Set by the extension, whose validator reads the tickets itself: token logins then need
+    /// no validator socket, and take none.
+    #[arg(skip)]
+    pub validator_built_in: bool,
 }
 
 /// The agent's settings, once the flags, the variables and the file are merged and checked.
@@ -442,7 +447,10 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
         }
     };
     match (&token_backend, &validator) {
-        (Some(_), None) if cfg!(unix) => errors.push(
+        (_, Some(_)) if args.validator_built_in => {
+            errors.push("the built-in validator needs no validator socket".to_string())
+        }
+        (Some(_), None) if cfg!(unix) && !args.validator_built_in => errors.push(
             "token logins need the validator socket: pass --validator-socket, or set [validator] socket".to_string(),
         ),
         (None, Some(_)) => errors.push(
@@ -976,6 +984,25 @@ mod tests {
             errors[0].starts_with("the validator socket is for token logins"),
             "{errors:?}"
         );
+        // The extension's validator reads the tickets itself, and takes no socket.
+        let s = load(&Args {
+            backend_token_address: Some("127.0.0.1:5433".into()),
+            validator_built_in: true,
+            ..flags()
+        })
+        .unwrap();
+        assert_eq!(
+            (s.token_backend, s.validator),
+            (Some(Backend::Address("127.0.0.1:5433".into())), None)
+        );
+        let errors = load(&Args {
+            backend_token_address: Some("127.0.0.1:5433".into()),
+            validator_socket: Some("/tmp/v.sock".into()),
+            validator_built_in: true,
+            ..flags()
+        })
+        .unwrap_err();
+        assert_eq!(errors, ["the built-in validator needs no validator socket"]);
         let errors = load(&Args {
             backend_token_socket: Some("/tmp".into()),
             backend_token_address: Some("127.0.0.1:5433".into()),

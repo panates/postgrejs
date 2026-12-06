@@ -604,15 +604,24 @@ jobs:
         run: cargo clippy --locked -p postgrejs-agent-extension -- -D warnings
 
       # The worker relays to the server's own socket as the server's OS user, which the socket
-      # trusts here, as it does the tests' connections over 127.0.0.1.
+      # trusts here, as it does the tests' connections over 127.0.0.1. ::1 is the token route,
+      # which pg_hba.conf sends to the extension's own validator.
       - name: Build and preload the extension
         working-directory: gateway
         run: |
           cargo build --locked -p postgrejs-agent-extension
           sudo install -m 0755 target/debug/libpostgrejs_agent.so "$($PGRX_PG_CONFIG_PATH --pkglibdir)/postgrejs_agent.so"
           conf=/etc/postgresql/18/main
-          echo "shared_preload_libraries = 'postgrejs_agent'" | sudo tee -a $conf/postgresql.conf
-          printf '%s\n' 'local all all trust' 'host all all 127.0.0.1/32 trust' | sudo tee $conf/pg_hba.conf
+          printf '%s\n' \
+            "listen_addresses = '127.0.0.1,::1'" \
+            "shared_preload_libraries = 'postgrejs_agent'" \
+            "oauth_validator_libraries = 'postgrejs_agent'" \
+            | sudo tee -a $conf/postgresql.conf
+          printf '%s\n' \
+            'local all all trust' \
+            'host all all ::1/128 oauth issuer="https://gateway.test" scope="postgrejs" validator=postgrejs_agent delegate_ident_mapping=1' \
+            'host all all 127.0.0.1/32 trust' \
+            | sudo tee $conf/pg_hba.conf
           sudo systemctl restart postgresql
           pg_isready
 
@@ -621,10 +630,11 @@ jobs:
         run: |
           cargo test --locked -p postgrejs-agent --test extension \
             || { sudo tail -n 40 /var/log/postgresql/postgresql-18-main.log; exit 1; }
-          sudo grep postgrejs-agent /var/log/postgresql/postgresql-18-main.log
+          sudo grep -E "postgrejs.agent" /var/log/postgresql/postgresql-18-main.log
         env:
           PGGATEWAY_TEST_PG: 127.0.0.1:5432
           PGGATEWAY_TEST_EXTENSION: 1
+          PGGATEWAY_TEST_TOKEN_ROUTE: '[::1]:5432'
 
   # The release builds both binaries for Windows as well, and nothing else here builds them there:
   # the agent's Unix socket, SIGHUP and file permissions each have a fallback that only a Windows
