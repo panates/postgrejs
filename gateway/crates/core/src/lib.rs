@@ -28,6 +28,7 @@ pub mod monitor;
 mod oauth;
 mod origin;
 pub mod peers;
+pub mod pg_tls;
 pub mod secret;
 pub mod session;
 pub mod state;

@@ -276,7 +276,12 @@ pub struct SelfSigned {
 }
 
 pub fn self_signed() -> SelfSigned {
-    let certified = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
+    self_signed_for("127.0.0.1")
+}
+
+/// A self-signed certificate for `name`, as [`self_signed`].
+pub fn self_signed_for(name: &str) -> SelfSigned {
+    let certified = rcgen::generate_simple_self_signed(vec![name.to_string()]).unwrap();
     let cert = CertificateDer::from(certified.cert.der().to_vec());
     let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der()));
     let provider = Arc::new(ring::default_provider());

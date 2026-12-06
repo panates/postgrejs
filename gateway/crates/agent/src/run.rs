@@ -30,6 +30,7 @@ use crate::config::{Backend, Gateway, Settings};
 use crate::dial::{DialError, Tunnel, client_config, dial};
 use crate::discover::{Found, discover, lets_in_without_a_password, locked_roles, offers_oauth};
 use crate::token::{TicketStore, Tickets};
+use postgrejs_gateway_core::pg_tls::PgTls;
 
 /// The agent's timings.
 #[derive(Debug, Clone, Copy)]
@@ -68,6 +69,8 @@ pub struct Agent {
     pub backend: Backend,
     pub databases: Grant,
     pub monitor_url: String,
+    /// The TLS for the monitor URL's connections.
+    pub monitor_tls: PgTls,
     pub options: Options,
     /// The route for token logins, when the agent takes them.
     pub token_backend: Option<Backend>,
@@ -87,8 +90,8 @@ impl Agent {
     ///
     /// # Errors
     ///
-    /// When `wss://` needs certificates that cannot be read, or the validator's socket cannot be
-    /// made.
+    /// When `wss://` or the monitor URL needs certificates that cannot be read, or the
+    /// validator's socket cannot be made.
     pub fn new(settings: &Settings, name: String, options: Options) -> Result<Arc<Self>, String> {
         Self::with_tickets(settings, name, options, Arc::new(Tickets::new()))
     }
@@ -108,6 +111,8 @@ impl Agent {
             true => Some(client_config(settings.ca_file.as_deref())?),
             false => None,
         };
+        let monitor: tokio_postgres::Config = settings.monitor_url.parse().map_err(|e| format!("monitor URL: {e}"))?;
+        let monitor_tls = PgTls::new(&monitor, settings.monitor_ca_file.as_deref())?;
         #[cfg(unix)]
         let validator = settings.validator.as_ref().map(crate::token::bind).transpose()?;
         Ok(Arc::new(Self {
@@ -116,6 +121,7 @@ impl Agent {
             backend: settings.backend.clone(),
             databases: settings.databases.clone(),
             monitor_url: settings.monitor_url.clone(),
+            monitor_tls,
             options,
             token_backend: settings.token_backend.clone(),
             tickets,
@@ -330,7 +336,7 @@ async fn once(
     role: &Role,
     news: &mpsc::UnboundedSender<News>,
 ) -> Result<String, String> {
-    let found = discover(&agent.monitor_url, &agent.databases).await?;
+    let found = discover(&agent.monitor_url, &agent.monitor_tls, &agent.databases).await?;
     if !found.missing.is_empty() {
         event!(
             Warn, "databases_missing", { databases: found.missing.clone() },
@@ -414,10 +420,10 @@ async fn keep(
                     );
                 }
                 Message::CheckRoles { roles } => {
-                    let url = agent.monitor_url.clone();
+                    let (url, tls) = (agent.monitor_url.clone(), agent.monitor_tls.clone());
                     let finished = finished.clone();
                     tokio::spawn(async move {
-                        let _ = finished.send(Done::Locked(locked_roles(&url, &roles).await));
+                        let _ = finished.send(Done::Locked(locked_roles(&url, &tls, &roles).await));
                     });
                 }
                 _ => {}
@@ -457,10 +463,10 @@ async fn keep(
             }
             _ = recheck.tick(), if !rechecking => {
                 rechecking = true;
-                let (url, wanted) = (agent.monitor_url.clone(), agent.databases.clone());
+                let (url, tls, wanted) = (agent.monitor_url.clone(), agent.monitor_tls.clone(), agent.databases.clone());
                 let finished = finished.clone();
                 tokio::spawn(async move {
-                    let _ = finished.send(Done::Found(discover(&url, &wanted).await));
+                    let _ = finished.send(Done::Found(discover(&url, &tls, &wanted).await));
                 });
             }
             Some(result) = done.recv() => {

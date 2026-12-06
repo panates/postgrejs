@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use postgrejs_gateway_core::log::{Format, Level};
+use postgrejs_gateway_core::pg_tls::PgTls;
 use postgrejs_gateway_core::secret::{has_password, mask, readable_by_others, secret};
 use postgrejs_gateway_core::{Origins, Upstreams, tls};
 use postgrejs_gateway_protocol::keys::Keys;
@@ -90,11 +91,21 @@ pub struct Args {
     #[arg(long, value_name = "URL", env = "PGGATEWAY_STATE_URL", hide_env_values = true)]
     pub state_url: Option<String>,
 
+    /// Certificates to check the state database's server against, in place of the system's.
+    /// With it the certificate is always checked; without it, only under sslmode=require.
+    #[arg(long, value_name = "FILE", env = "PGGATEWAY_STATE_CA_FILE")]
+    pub state_ca_file: Option<PathBuf>,
+
     /// A postgres:// URL for the database --upstream relays to, as any role. With it the proxy
     /// reads pg_roles every --monitor-interval and ends the sessions of roles that can no longer
     /// log in: NOLOGIN, past VALID UNTIL, or dropped.
     #[arg(long, value_name = "URL", env = "PGGATEWAY_MONITOR_URL", hide_env_values = true)]
     pub monitor_url: Option<String>,
+
+    /// Certificates to check every monitor URL's server against, in place of the system's. With
+    /// it the certificate is always checked; without it, only under sslmode=require.
+    #[arg(long, value_name = "FILE", env = "PGGATEWAY_MONITOR_CA_FILE")]
+    pub monitor_ca_file: Option<PathBuf>,
 
     /// How often each upstream's monitor URL is read. Default: 1m.
     #[arg(long, value_name = "DURATION", value_parser = duration, env = "PGGATEWAY_MONITOR_INTERVAL")]
@@ -165,7 +176,9 @@ pub struct Settings {
     pub session_idle: Duration,
     pub session_lifetime: Duration,
     pub state_url: Option<String>,
+    pub state_ca_file: Option<PathBuf>,
     pub monitor_interval: Duration,
+    pub monitor_ca_file: Option<PathBuf>,
     pub log_format: Format,
     pub log_level: Level,
     pub agents: Option<AgentsSettings>,
@@ -241,9 +254,13 @@ impl Settings {
                 idle: print_duration(self.session_idle),
                 lifetime: print_duration(self.session_lifetime),
             },
-            state: self.state_url.as_deref().map(|url| PrintedState { url: mask(url) }),
+            state: self.state_url.as_deref().map(|url| PrintedState {
+                url: mask(url),
+                ca_file: self.state_ca_file.as_ref().map(|p| p.display().to_string()),
+            }),
             monitor: PrintedMonitor {
                 interval: print_duration(self.monitor_interval),
+                ca_file: self.monitor_ca_file.as_ref().map(|p| p.display().to_string()),
             },
             log: PrintedLog {
                 format: self.log_format.as_str(),
@@ -292,8 +309,11 @@ impl Settings {
         ) {
             changed.push("sessions");
         }
-        if self.state_url != old.state_url {
+        if (&self.state_url, &self.state_ca_file) != (&old.state_url, &old.state_ca_file) {
             changed.push("state");
+        }
+        if self.monitor_ca_file != old.monitor_ca_file {
+            changed.push("monitor.ca_file");
         }
         if self.log_format != old.log_format {
             changed.push("log.format");
@@ -531,13 +551,32 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
             "agents.advertise needs a state database (--state-url): the proxies find each other there".to_string(),
         );
     }
-    for (name, url) in
-        std::iter::once(("state URL", &state_url)).chain(upstreams.iter().map(|u| ("monitor URL", &u.monitor_url)))
+    let state_ca_file = args
+        .state_ca_file
+        .clone()
+        .or_else(|| file.state.as_ref().and_then(|s| s.ca_file.clone()));
+    let monitor_ca_file = args.monitor_ca_file.clone().or(file.monitor.ca_file.clone());
+    let mut checked_ca = Vec::new();
+    for (name, url, ca_key, ca_file) in std::iter::once(("state URL", &state_url, "state.ca_file", &state_ca_file))
+        .chain(
+            upstreams
+                .iter()
+                .map(|u| ("monitor URL", &u.monitor_url, "monitor.ca_file", &monitor_ca_file)),
+        )
     {
-        if let Some(url) = url
-            && let Err(e) = url.parse::<tokio_postgres::Config>()
-        {
-            errors.push(format!("{name} {}: {e}", mask(url)));
+        let Some(url) = url else { continue };
+        match url.parse::<tokio_postgres::Config>() {
+            Ok(config) => {
+                if let Err(e) = PgTls::new(&config, ca_file.as_deref()) {
+                    let line = format!("{}: {e}", at(ca_key));
+                    // Every upstream shares the monitors' file: say what is wrong with it once.
+                    if !checked_ca.contains(&line) {
+                        checked_ca.push(line.clone());
+                        errors.push(line);
+                    }
+                }
+            }
+            Err(e) => errors.push(format!("{name} {}: {e}", mask(url))),
         }
     }
 
@@ -555,7 +594,9 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
         session_idle,
         session_lifetime,
         state_url,
+        state_ca_file,
         monitor_interval,
+        monitor_ca_file,
         log_format: log_format.unwrap_or(Format::Text),
         log_level: log_level.unwrap_or(Level::Info),
         agents,
@@ -734,12 +775,14 @@ struct SessionsSection {
 struct StateSection {
     url: Option<String>,
     url_file: Option<PathBuf>,
+    ca_file: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Default, Debug)]
 #[serde(deny_unknown_fields)]
 struct MonitorSection {
     interval: Option<String>,
+    ca_file: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -821,11 +864,15 @@ struct PrintedSessions {
 #[derive(Serialize)]
 struct PrintedState {
     url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ca_file: Option<String>,
 }
 
 #[derive(Serialize)]
 struct PrintedMonitor {
     interval: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ca_file: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1322,6 +1369,68 @@ listen = "127.0.0.1:9090"
                 ..Args::default()
             })
             .contains("agents.advertise is set, but there is no agents' listener")
+        );
+    }
+
+    #[test]
+    fn checks_the_certificates_for_postgresql() {
+        let pem = rcgen::generate_simple_self_signed(vec!["db".into()])
+            .unwrap()
+            .cert
+            .pem();
+        let ca = file("pg-ca.pem", &pem);
+        let with = |state: &PathBuf, monitor: &PathBuf| Args {
+            upstream: Some("db:5432".into()),
+            state_url: Some("postgres://s@state/gateway".into()),
+            state_ca_file: Some(state.clone()),
+            monitor_url: Some("postgres://m@db/app".into()),
+            monitor_ca_file: Some(monitor.clone()),
+            ..Args::default()
+        };
+        let s = load(&with(&ca, &ca)).unwrap();
+        assert_eq!(
+            (s.state_ca_file.as_ref(), s.monitor_ca_file.as_ref()),
+            (Some(&ca), Some(&ca))
+        );
+        let printed = s.to_toml();
+        assert_eq!(
+            printed.matches(&format!("ca_file = \"{}\"", ca.display())).count(),
+            2,
+            "{printed}"
+        );
+        let mut changed = s.clone();
+        changed.state_ca_file = None;
+        changed.monitor_ca_file = None;
+        assert_eq!(changed.needs_restart(&s), ["state", "monitor.ca_file"]);
+
+        let nowhere = PathBuf::from("/nowhere.pem");
+        let errors = load(&with(&nowhere, &nowhere)).unwrap_err();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(
+            errors[0].starts_with("state.ca_file: cannot read certificates from /nowhere.pem"),
+            "{errors:?}"
+        );
+        assert!(
+            errors[1].starts_with("monitor.ca_file: cannot read certificates from /nowhere.pem"),
+            "{errors:?}"
+        );
+
+        // From the file, where every upstream's monitor shares one ca_file, named once when wrong.
+        let config = file(
+            "pg-ca.toml",
+            "version = 1\n[[upstream]]\ndatabase = \"a\"\naddress = \"db:1\"\nmonitor_url = \"postgres://m@db/a\"\n\
+             [[upstream]]\ndatabase = \"b\"\naddress = \"db:2\"\nmonitor_url = \"postgres://m@db/b\"\n\
+             [monitor]\nca_file = \"/nowhere.pem\"\n",
+        );
+        let errors = load(&Args {
+            config: Some(config.clone()),
+            ..Args::default()
+        })
+        .unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].starts_with(&format!("monitor.ca_file in {}: cannot read", config.display())),
+            "{errors:?}"
         );
     }
 }

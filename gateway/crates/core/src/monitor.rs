@@ -13,31 +13,36 @@
 //! With several upstreams each has a monitor of its own, since `pg_roles` belongs to one server:
 //! it looks only at the sessions whose database that upstream takes.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::watch;
-use tokio_postgres::{Client, NoTls};
+use tokio_postgres::Client;
 
 use crate::Error;
+use crate::pg_tls::PgTls;
 use crate::session::Sessions;
 use crate::upstream::Scope;
 
 /// Watches the roles of the sessions in `sessions` for a database in `scope`, through the
-/// database at `url`, until `sessions` is dropped. It waits the current value of `interval`
+/// database at `url`, until `sessions` is dropped. TLS follows the URL's `sslmode`, with the
+/// server's certificate checked against `ca_file` when it is given (see [`PgTls`]). It waits the current value of `interval`
 /// between rounds; a new value starts the wait over. Connection failures are logged and retried
 /// on the next round.
 ///
 /// # Errors
 ///
-/// When `url` is not a PostgreSQL connection string.
+/// When `url` is not a PostgreSQL connection string, or `ca_file` cannot be read.
 pub fn spawn(
     url: String,
+    ca_file: Option<&Path>,
     sessions: &Arc<Sessions>,
     mut interval: watch::Receiver<Duration>,
     scope: Scope,
 ) -> Result<(), Error> {
     let config: tokio_postgres::Config = url.parse()?;
+    let tls = PgTls::new(&config, ca_file)?;
     let weak = Arc::downgrade(sessions);
     tokio::spawn(async move {
         let mut client: Option<Client> = None;
@@ -61,7 +66,7 @@ pub fn spawn(
                 continue;
             }
             if client.as_ref().is_none_or(Client::is_closed) {
-                client = match config.connect(NoTls).await {
+                client = match config.connect(tls.clone()).await {
                     Ok((c, connection)) => {
                         tokio::spawn(connection);
                         Some(c)

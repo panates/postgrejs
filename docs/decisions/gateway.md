@@ -346,7 +346,15 @@ across proxies: every proxy marks the sessions it has connections in as used a f
 period, and every proxy deletes the sessions unused for longer, which closes them everywhere
 through the same trigger. A key's `retire_at` is refreshed on the same round, to the token lifetime
 plus two rounds ahead, so a key whose proxy stopped retires once its last token has expired. The
-connection to the state database is not encrypted yet.
+connection to the state database had no TLS at first. It came on 2026-12-06, for the monitor URLs
+of the proxy and the agent as well: the URL's `sslmode` decides, as in libpq, and the user chose
+that `require` also checks the certificate and its name, which libpq leaves to `verify-full`, while
+`prefer` checks it only against a CA file given for it, so that Debian's and Ubuntu's self-signed
+default keeps working. tokio-postgres reads no `sslmode` beyond `require`, nor `sslrootcert`,
+which is why the CA file is a setting of its own (`state.ca_file`, `monitor.ca_file`, and the
+agent's `backend.monitor_ca_file`). The connector is `crates/core/src/pg_tls.rs`; it offers no
+channel binding, so SCRAM runs without it, and a URL that says `channel_binding=require`
+cannot connect.
 
 The fourth step polls roles. With `--monitor-url`, a proxy reads `pg_roles` every
 `--monitor-interval` (a minute by default) for the roles of the sessions it has connections in, and

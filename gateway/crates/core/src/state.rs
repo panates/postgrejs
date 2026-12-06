@@ -10,10 +10,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use std::path::Path;
 use tokio::sync::{Mutex, mpsc};
-use tokio_postgres::{AsyncMessage, Client, NoTls};
+
+use tokio_postgres::{AsyncMessage, Client};
 
 use crate::Error;
+use crate::pg_tls::PgTls;
 
 /// The schema version this proxy creates and expects.
 pub const SCHEMA_VERSION: i32 = 2;
@@ -73,6 +76,7 @@ pub struct StoredSession {
 /// A connection to the state database, made again when it breaks.
 pub struct StateDb {
     config: tokio_postgres::Config,
+    tls: PgTls,
     client: Mutex<Option<Arc<Client>>>,
 }
 
@@ -84,16 +88,19 @@ impl std::fmt::Debug for StateDb {
 
 impl StateDb {
     /// Connects to the state database at `url` (a `postgres://` URL or a `key=value` string) and
-    /// brings its schema to [`SCHEMA_VERSION`].
+    /// brings its schema to [`SCHEMA_VERSION`]. TLS follows the URL's `sslmode`, with the
+    /// server's certificate checked against `ca_file` when it is given (see [`PgTls`]).
     ///
     /// # Errors
     ///
-    /// When the URL is invalid, the database cannot be reached, or its schema is newer than this
-    /// proxy knows.
-    pub async fn connect(url: &str) -> Result<Arc<Self>, Error> {
+    /// When the URL is invalid, `ca_file` cannot be read, the database cannot be reached, or its
+    /// schema is newer than this proxy knows.
+    pub async fn connect(url: &str, ca_file: Option<&Path>) -> Result<Arc<Self>, Error> {
         let config: tokio_postgres::Config = url.parse()?;
+        let tls = PgTls::new(&config, ca_file)?;
         let db = Arc::new(StateDb {
             config,
+            tls,
             client: Mutex::new(None),
         });
         db.migrate().await?;
@@ -106,7 +113,7 @@ impl StateDb {
         if let Some(client) = slot.as_ref().filter(|c| !c.is_closed()) {
             return Ok(client.clone());
         }
-        let (client, connection) = self.config.connect(NoTls).await?;
+        let (client, connection) = self.config.connect(self.tls.clone()).await?;
         tokio::spawn(async move {
             if let Err(e) = connection.await {
                 crate::event!(
@@ -121,7 +128,7 @@ impl StateDb {
     }
 
     async fn migrate(&self) -> Result<(), Error> {
-        let (mut client, connection) = self.config.connect(NoTls).await?;
+        let (mut client, connection) = self.config.connect(self.tls.clone()).await?;
         let task = tokio::spawn(connection);
         let tx = client.transaction().await?;
         tx.execute("select pg_advisory_xact_lock($1)", &[&MIGRATION_LOCK])
@@ -367,7 +374,7 @@ impl StateDb {
         &self,
         revoked: mpsc::UnboundedSender<Option<String>>,
     ) -> Result<tokio::task::JoinHandle<()>, Error> {
-        let (client, mut connection) = self.config.connect(NoTls).await?;
+        let (client, mut connection) = self.config.connect(self.tls.clone()).await?;
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<Client>();
         let task = tokio::spawn(async move {
             // Keeps the client, and with it the connection, alive as long as this task.

@@ -212,7 +212,7 @@ in that database, so a token from one proxy works on any other. Give the proxies
 their own, never the one they relay to; it may sit on the same server. The proxy creates its schema
 there at startup, `gateway.sessions` among it. Revoking is plain SQL:
 `delete from gateway.sessions where role = 'alice'` closes every connection of alice's sessions on
-every proxy. The proxy does not use TLS to the state database yet, so keep it on a private network.
+every proxy.
 
 A role locked in PostgreSQL itself (`NOLOGIN`, past `VALID UNTIL`, or dropped) cannot tell the
 proxy. With `--monitor-url postgres://anyrole@host/db`, a connection to the database the proxy
@@ -223,6 +223,15 @@ is readable by all. Without the flag, such a role keeps its open connections unt
 its sessions are ended. A changed password is not seen either way: reading it takes a superuser.
 An application that changes a password and wants the old sessions gone deletes them from the state
 database.
+
+The connections to the state database and to every monitor URL take TLS from the URL's `sslmode`,
+as libpq does. `disable` never uses it, `prefer`, the default, uses it when the server offers it,
+and `require` always does. `require` also checks the server's certificate, and that it names the
+URL's host, against the system's certificates or the file `--state-ca-file` or `--monitor-ca-file`
+names (`ca_file` under `[state]` and `[monitor]`); libpq checks that much only under
+`verify-full`. Under `prefer` the certificate is checked only when such a file is given, so that a
+server with a self-signed certificate, which is how Debian and Ubuntu install PostgreSQL, works
+without one. Write `sslmode=require` in a URL that crosses a network you do not control.
 
 ### Sessions in postgrejs
 
@@ -320,7 +329,8 @@ PGAGENT_KEY=pgak_... postgrejs-agent --gateway wss://gateway.example.com:9443 \
 - `--database` names a database to serve; repeat it, or give `*` for every one that allows
   connections.
 - `--monitor-url` is how the agent reads its server: the databases, the version, whether it is a
-  replica, and roles that can no longer log in. Any role will do.
+  replica, and roles that can no longer log in. Any role will do. It takes TLS as the proxy's URLs
+  do, with `--monitor-ca-file` for the certificates to check the server's against.
 - `--config` takes a file instead, with the same names, as `postgrejs-agent --print-config` shows.
   Its variables start with `PGAGENT_`.
 
@@ -467,8 +477,8 @@ postgrejs_agent.databases = 'shop, accounting'
 The settings are the agent's flags under other names. Only a superuser can read them, and all of
 them except `max_tickets` take effect on a reload:
 
-- `gateway`, `ca_file` and `databases` mean what `--gateway`, `--ca-file` and `--database` mean.
-  `databases` is a comma-separated list, or `*`.
+- `gateway`, `ca_file`, `databases` and `monitor_ca_file` mean what `--gateway`, `--ca-file`,
+  `--database` and `--monitor-ca-file` mean. `databases` is a comma-separated list, or `*`.
 - `key_file` is the only way to give the key; the server's OS user must be able to read the file.
   A key is never a setting, because a setting can be read from any superuser session and `ALTER
   SYSTEM` writes it to `postgresql.auto.conf`.

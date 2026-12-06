@@ -63,9 +63,12 @@ lifetime = "12h"
 [state]
 # Or url = "postgres://...". Without this section, sessions stay in memory.
 url_file = "/run/secrets/gateway-state-url"
+# Certificates to check the state database's against; see docs/BROWSER.md on sslmode.
+# ca_file = "/etc/postgrejs-gateway/state-ca.pem"
 
 [monitor]
 interval = "1m"
+# ca_file = "/etc/postgrejs-gateway/monitor-ca.pem"
 
 [log]
 format = "text" # or "json", one object per line
@@ -93,8 +96,10 @@ Durations are strings with `s`, `m` or `h`, as the flags take them.
 | `sessions.idle`                 | `--session-idle`           | `PGGATEWAY_SESSION_IDLE`           |
 | `sessions.lifetime`             | `--session-lifetime`       | `PGGATEWAY_SESSION_LIFETIME`       |
 | `state.url` or `url_file`       | `--state-url`              | `PGGATEWAY_STATE_URL`              |
+| `state.ca_file`                 | `--state-ca-file`          | `PGGATEWAY_STATE_CA_FILE`          |
 | `upstream.monitor_url`          | `--monitor-url`            | `PGGATEWAY_MONITOR_URL`            |
 | `monitor.interval`              | `--monitor-interval`       | `PGGATEWAY_MONITOR_INTERVAL`       |
+| `monitor.ca_file`               | `--monitor-ca-file`        | `PGGATEWAY_MONITOR_CA_FILE`        |
 | `log.format`                    | `--log-format`             | `PGGATEWAY_LOG_FORMAT`             |
 | `log.level`                     | `--log-level`              | `PGGATEWAY_LOG_LEVEL`              |
 | `agents.listen`                 | `--agents-listen`          | `PGGATEWAY_AGENTS_LISTEN`          |

@@ -13,6 +13,7 @@ use postgrejs_agent::config::Backend;
 use postgrejs_agent::discover::{lets_in_without_a_password, locked_roles};
 use postgrejs_agent::run::{Agent, Options, run};
 use postgrejs_gateway_core::CLOSE_SESSION_ENDED;
+use postgrejs_gateway_core::pg_tls::PgTls;
 use postgrejs_gateway_protocol::keys::Grant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -135,14 +136,16 @@ async fn reads_which_roles_can_no_longer_log_in() {
         .await
         .unwrap();
     let asked = vec!["postgres".to_string(), locked.clone(), "pgagent_no_such_role".into()];
-    let found = locked_roles(&monitor_url(&server), &asked).await;
+    let url = monitor_url(&server);
+    let tls = PgTls::new(&url.parse().unwrap(), None).unwrap();
+    let found = locked_roles(&url, &tls, &asked).await;
     admin.batch_execute(&format!("drop role {locked}")).await.unwrap();
     assert_eq!(found, Ok(vec![locked, "pgagent_no_such_role".into()]));
 
     let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let nowhere = format!("postgres://postgres@{}/postgres", gone.local_addr().unwrap());
     drop(gone);
-    assert!(locked_roles(&nowhere, &asked).await.is_err());
+    assert!(locked_roles(&nowhere, &tls, &asked).await.is_err());
 }
 
 #[tokio::test]

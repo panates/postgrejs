@@ -78,7 +78,7 @@ async fn connect(url: &str) -> Client {
 
 /// A proxy on the state database `db`, with a fake PostgreSQL of its own.
 async fn proxy(db: &TestDb, settings: Settings) -> (SocketAddr, Arc<Sessions>, TcpListener) {
-    let store = StateDb::connect(&db.url()).await.unwrap();
+    let store = StateDb::connect(&db.url(), None).await.unwrap();
     let sessions = Sessions::with_store(settings, store, "test").await.unwrap();
     let (upstream, addr) = fake_upstream().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -99,10 +99,10 @@ async fn count(client: &Client, sql: &str) -> i64 {
 async fn creates_the_schema_once_however_many_proxies_start() {
     let Some(db) = TestDb::create().await else { return };
     let url = db.url();
-    let (a, b) = tokio::join!(StateDb::connect(&url), StateDb::connect(&url));
+    let (a, b) = tokio::join!(StateDb::connect(&url, None), StateDb::connect(&url, None));
     a.unwrap();
     b.unwrap();
-    StateDb::connect(&url).await.unwrap();
+    StateDb::connect(&url, None).await.unwrap();
     let client = db.client().await;
     assert_eq!(count(&client, "select count(*) from gateway.version").await, 1);
 
@@ -112,7 +112,7 @@ async fn creates_the_schema_once_however_many_proxies_start() {
         .batch_execute("update gateway.version set version = 3")
         .await
         .unwrap();
-    let err = StateDb::connect(&url).await.unwrap_err();
+    let err = StateDb::connect(&url, None).await.unwrap_err();
     assert!(err.to_string().contains("schema version 3"), "{err}");
 }
 
@@ -121,7 +121,7 @@ async fn creates_the_schema_once_however_many_proxies_start() {
 async fn brings_a_version_1_schema_up_to_date() {
     let Some(db) = TestDb::create().await else { return };
     let url = db.url();
-    StateDb::connect(&url).await.unwrap();
+    StateDb::connect(&url, None).await.unwrap();
     let client = db.client().await;
     client
         .batch_execute(
@@ -132,7 +132,7 @@ async fn brings_a_version_1_schema_up_to_date() {
         )
         .await
         .unwrap();
-    StateDb::connect(&url).await.unwrap();
+    StateDb::connect(&url, None).await.unwrap();
     assert_eq!(count(&client, "select version::bigint from gateway.version").await, 2);
     assert_eq!(count(&client, "select count(*) from gateway.proxies").await, 0);
     assert_eq!(count(&client, "select count(*) from gateway.sessions").await, 1);
@@ -141,7 +141,7 @@ async fn brings_a_version_1_schema_up_to_date() {
 #[tokio::test]
 async fn lists_the_proxies_that_keep_their_row_fresh() {
     let Some(db) = TestDb::create().await else { return };
-    let state = StateDb::connect(&db.url()).await.unwrap();
+    let state = StateDb::connect(&db.url(), None).await.unwrap();
     let fresh = Duration::from_secs(60);
     state.advertise("10.0.1.8:9443", "b/2").await.unwrap();
     state.advertise("10.0.1.7:9443", "a/1").await.unwrap();
@@ -240,7 +240,7 @@ async fn sweeps_only_the_sessions_nobody_uses() {
 async fn tells_each_proxy_s_agents_about_the_others() {
     let Some(db) = TestDb::create().await else { return };
     let round = Duration::from_millis(100);
-    let state = StateDb::connect(&db.url()).await.unwrap();
+    let state = StateDb::connect(&db.url(), None).await.unwrap();
     let a = postgrejs_gateway_core::agents::Agents::new(Default::default());
     let b = postgrejs_gateway_core::agents::Agents::new(Default::default());
     let c = postgrejs_gateway_core::agents::Agents::new(Default::default());

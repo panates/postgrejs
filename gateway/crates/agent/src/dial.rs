@@ -15,6 +15,7 @@ use hyper::Request;
 use hyper::header::{AUTHORIZATION, CONNECTION, HOST, SEC_WEBSOCKET_PROTOCOL, UPGRADE};
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
+use postgrejs_gateway_core::pg_tls::ca_roots;
 use postgrejs_gateway_core::tunnel::{byte_stream, receive, send, yamux_config};
 use postgrejs_gateway_protocol::TUNNEL_SUBPROTOCOL;
 use postgrejs_gateway_protocol::control::{Decoder, Message};
@@ -23,8 +24,7 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::crypto::ring;
-use tokio_rustls::rustls::pki_types::pem::PemObject;
-use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
+use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 use tokio_yamux::{Session, StreamHandle};
 
@@ -74,23 +74,6 @@ impl Drop for Tunnel {
     fn drop(&mut self) {
         self.driver.abort();
     }
-}
-
-/// The certificates in the PEM file at `path`, to check the proxy's against.
-///
-/// # Errors
-///
-/// When the file cannot be read or holds no certificate.
-pub fn ca_roots(path: &Path) -> Result<RootCertStore, String> {
-    let certs = CertificateDer::pem_file_iter(path)
-        .and_then(|certs| certs.collect::<Result<Vec<_>, _>>())
-        .map_err(|e| format!("cannot read certificates from {}: {e}", path.display()))?;
-    let mut roots = RootCertStore::empty();
-    let (added, _) = roots.add_parsable_certificates(certs);
-    if added == 0 {
-        return Err(format!("{} holds no certificate", path.display()));
-    }
-    Ok(roots)
 }
 
 /// The TLS client configuration for `wss://`: the certificates in `ca_file`, or the operating

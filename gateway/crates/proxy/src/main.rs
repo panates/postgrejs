@@ -117,7 +117,7 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
             (Sessions::new(config.sessions), None)
         }
         Some(url) => {
-            let db = StateDb::connect(url)
+            let db = StateDb::connect(url, settings.state_ca_file.as_deref())
                 .await
                 .map_err(|e| format!("state database: {e}"))?;
             let sessions = Sessions::with_store(config.sessions, db.clone(), &proxy_name())
@@ -156,8 +156,14 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
     for u in &settings.upstreams {
         if let Some(url) = &u.monitor_url {
             let scope = upstreams.scope(u.database.as_deref());
-            monitor::spawn(url.clone(), &sessions, watched.clone(), scope)
-                .map_err(|e| format!("monitor URL {}: {e}", postgrejs_gateway_core::secret::mask(url)))?;
+            monitor::spawn(
+                url.clone(),
+                settings.monitor_ca_file.as_deref(),
+                &sessions,
+                watched.clone(),
+                scope,
+            )
+            .map_err(|e| format!("monitor URL {}: {e}", postgrejs_gateway_core::secret::mask(url)))?;
         }
     }
     let live = Live::new(&config);

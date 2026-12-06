@@ -16,6 +16,7 @@ static KEY_FILE: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::ne
 static CA_FILE: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::new(None);
 static DATABASES: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::new(None);
 static MONITOR_URL: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::new(None);
+static MONITOR_CA_FILE: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::new(None);
 static BACKEND_SOCKET: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::new(None);
 static BACKEND_ADDRESS: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::new(None);
 static TOKEN_SOCKET: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::new(None);
@@ -51,6 +52,11 @@ pub fn register(preloading: bool) {
         c"postgrejs_agent.monitor_url",
         c"How the agent reads this server. Defaults to its socket, as the server's OS user.",
         &MONITOR_URL,
+    );
+    string(
+        c"postgrejs_agent.monitor_ca_file",
+        c"Certificates to check monitor_url's server against. With it the certificate is always checked.",
+        &MONITOR_CA_FILE,
     );
     string(
         c"postgrejs_agent.backend_socket",
@@ -139,6 +145,7 @@ pub fn args() -> Args {
                 .collect()
         }),
         monitor_url,
+        monitor_ca_file: text(&MONITOR_CA_FILE).map(PathBuf::from),
         backend_token_socket: text(&TOKEN_SOCKET).map(PathBuf::from),
         backend_token_address: text(&TOKEN_ADDRESS),
         extension: true,

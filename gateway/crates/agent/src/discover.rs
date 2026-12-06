@@ -6,11 +6,11 @@
 use std::time::Duration;
 
 use postgrejs_gateway_core::monitor::locked_out;
+use postgrejs_gateway_core::pg_tls::PgTls;
 use postgrejs_gateway_core::wire::{self, FirstAuthentication, ProtocolError, first_authentication};
 use postgrejs_gateway_protocol::control::{Database, ServerRole};
 use postgrejs_gateway_protocol::keys::Grant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio_postgres::NoTls;
 
 use crate::config::{Backend, ServerIo};
 
@@ -25,19 +25,19 @@ pub struct Found {
     pub missing: Vec<String>,
 }
 
-/// Reads, through `url`, which of the databases `wanted` names the server has.
+/// Reads, through `url` with `tls`, which of the databases `wanted` names the server has.
 ///
 /// # Errors
 ///
 /// When the server cannot be reached or a query fails, with the reason.
-pub async fn discover(url: &str, wanted: &Grant) -> Result<Found, String> {
-    tokio::time::timeout(DISCOVER_TIMEOUT, read(url, wanted))
+pub async fn discover(url: &str, tls: &PgTls, wanted: &Grant) -> Result<Found, String> {
+    tokio::time::timeout(DISCOVER_TIMEOUT, read(url, tls, wanted))
         .await
         .map_err(|_| "the monitor URL's server did not answer in time".to_string())?
 }
 
-async fn read(url: &str, wanted: &Grant) -> Result<Found, String> {
-    let (client, connection) = tokio_postgres::connect(url, NoTls)
+async fn read(url: &str, tls: &PgTls, wanted: &Grant) -> Result<Found, String> {
+    let (client, connection) = tokio_postgres::connect(url, tls.clone())
         .await
         .map_err(|e| format!("cannot connect through the monitor URL: {e}"))?;
     let connection = tokio::spawn(connection);
@@ -81,15 +81,15 @@ async fn read(url: &str, wanted: &Grant) -> Result<Found, String> {
     })
 }
 
-/// Which of `roles` can no longer log in to the server at `url`: gone, `NOLOGIN`, or past
-/// `VALID UNTIL`. A proxy asks this in place of reading `pg_roles` itself.
+/// Which of `roles` can no longer log in to the server at `url`, reached with `tls`: gone,
+/// `NOLOGIN`, or past `VALID UNTIL`. A proxy asks this in place of reading `pg_roles` itself.
 ///
 /// # Errors
 ///
 /// When the server cannot be reached or the query fails, with the reason.
-pub async fn locked_roles(url: &str, roles: &[String]) -> Result<Vec<String>, String> {
+pub async fn locked_roles(url: &str, tls: &PgTls, roles: &[String]) -> Result<Vec<String>, String> {
     let read = async {
-        let (client, connection) = tokio_postgres::connect(url, NoTls)
+        let (client, connection) = tokio_postgres::connect(url, tls.clone())
             .await
             .map_err(|e| format!("cannot connect through the monitor URL: {e}"))?;
         let connection = tokio::spawn(connection);

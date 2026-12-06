@@ -138,6 +138,7 @@ impl Proxy {
             validator: None,
             databases,
             monitor_url,
+            monitor_ca_file: None,
             log_format: Format::Text,
             log_level: Level::Info,
         }

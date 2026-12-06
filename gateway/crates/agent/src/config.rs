@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use clap::Parser;
 use hyper::Uri;
 use postgrejs_gateway_core::log::{Format, Level};
+use postgrejs_gateway_core::pg_tls::PgTls;
 use postgrejs_gateway_core::secret::{has_password, mask, readable_by_others, secret};
 use postgrejs_gateway_protocol::keys::{Grant, KEY_PREFIX};
 use serde::{Deserialize, Serialize};
@@ -102,6 +103,11 @@ pub struct Args {
     #[arg(long, value_name = "URL", env = "PGAGENT_MONITOR_URL", hide_env_values = true)]
     pub monitor_url: Option<String>,
 
+    /// Certificates to check the monitor URL's server against, in place of the system's. With
+    /// it the certificate is always checked; without it, only under sslmode=require.
+    #[arg(long, value_name = "FILE", env = "PGAGENT_MONITOR_CA_FILE")]
+    pub monitor_ca_file: Option<PathBuf>,
+
     /// How each log line is written: text, a sentence per line, or json, an object per line.
     /// Default: text.
     #[arg(long, value_name = "FORMAT", value_parser = format, env = "PGAGENT_LOG_FORMAT")]
@@ -133,6 +139,7 @@ pub struct Settings {
     pub validator: Option<Validator>,
     pub databases: Grant,
     pub monitor_url: String,
+    pub monitor_ca_file: Option<PathBuf>,
     pub log_format: Format,
     pub log_level: Level,
 }
@@ -283,6 +290,7 @@ impl Settings {
                     Grant::Only(names) => names.clone(),
                 },
                 monitor_url: mask(&self.monitor_url),
+                monitor_ca_file: self.monitor_ca_file.as_ref().map(|p| p.display().to_string()),
             },
             validator: self.validator.as_ref().map(|v| PrintedValidator {
                 socket: v.socket.display().to_string(),
@@ -312,6 +320,7 @@ impl Settings {
             ("validator", self.validator != old.validator),
             ("backend.databases", self.databases != old.databases),
             ("backend.monitor_url", self.monitor_url != old.monitor_url),
+            ("backend.monitor_ca_file", self.monitor_ca_file != old.monitor_ca_file),
             ("log.format", self.log_format != old.log_format),
         ] {
             if differs {
@@ -404,7 +413,7 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
     if let Some(path) = &ca_file {
         if gateway.as_ref().is_some_and(|g| !g.tls) {
             errors.push(format!("{} is for a wss:// gateway; this one is ws://", at("ca_file")));
-        } else if let Err(e) = crate::dial::ca_roots(path) {
+        } else if let Err(e) = postgrejs_gateway_core::pg_tls::ca_roots(path) {
             errors.push(format!("{}: {e}", at("ca_file")));
         }
     }
@@ -528,12 +537,16 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
             &mut errors,
         ),
     };
+    let monitor_ca_file = args.monitor_ca_file.clone().or(file.backend.monitor_ca_file.clone());
     match &monitor_url {
-        Some(url) => {
-            if let Err(e) = url.parse::<tokio_postgres::Config>() {
-                errors.push(format!("monitor URL {}: {e}", mask(url)));
+        Some(url) => match url.parse::<tokio_postgres::Config>() {
+            Ok(config) => {
+                if let Err(e) = PgTls::new(&config, monitor_ca_file.as_deref()) {
+                    errors.push(format!("{}: {e}", at("backend.monitor_ca_file")));
+                }
             }
-        }
+            Err(e) => errors.push(format!("monitor URL {}: {e}", mask(url))),
+        },
         None if args.monitor_url.is_none() && file.backend.monitor_url_file.is_none() => errors.push(
             missing(
                 "monitor URL",
@@ -578,6 +591,7 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
         validator,
         databases: databases.expect("checked above"),
         monitor_url: monitor_url.expect("checked above"),
+        monitor_ca_file,
         log_format,
         log_level,
     })
@@ -675,6 +689,7 @@ struct BackendSection {
     databases: Option<Vec<String>>,
     monitor_url: Option<String>,
     monitor_url_file: Option<PathBuf>,
+    monitor_ca_file: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Default, Debug)]
@@ -719,6 +734,8 @@ struct PrintedBackend {
     token_address: Option<String>,
     databases: Vec<String>,
     monitor_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    monitor_ca_file: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1052,6 +1069,48 @@ mod tests {
                 "give token logins a socket or an address, not both",
                 "validator group and uid need a validator socket"
             ]
+        );
+    }
+
+    #[test]
+    fn checks_the_monitor_urls_certificates() {
+        let pem = rcgen::generate_simple_self_signed(vec!["db".into()])
+            .unwrap()
+            .cert
+            .pem();
+        let ca = file("monitor-ca.pem", &pem);
+        let s = load(&Args {
+            monitor_ca_file: Some(ca.clone()),
+            ..flags()
+        })
+        .unwrap();
+        assert_eq!(s.monitor_ca_file.as_ref(), Some(&ca));
+        assert!(
+            s.to_toml().contains(&format!("monitor_ca_file = \"{}\"", ca.display())),
+            "{}",
+            s.to_toml()
+        );
+        let old = load(&flags()).unwrap();
+        assert_eq!(s.needs_restart(&old), ["backend.monitor_ca_file"]);
+
+        let errors = load(&Args {
+            monitor_ca_file: Some("/nowhere.pem".into()),
+            ..flags()
+        })
+        .unwrap_err();
+        assert!(
+            errors[0].starts_with("backend.monitor_ca_file: cannot read certificates from /nowhere.pem"),
+            "{errors:?}"
+        );
+        let errors = load(&Args {
+            monitor_ca_file: Some("/nowhere.pem".into()),
+            extension: true,
+            ..flags()
+        })
+        .unwrap_err();
+        assert!(
+            errors[0].starts_with("postgrejs_agent.monitor_ca_file: cannot read"),
+            "{errors:?}"
         );
     }
 

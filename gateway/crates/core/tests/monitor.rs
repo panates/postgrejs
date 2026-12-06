@@ -78,7 +78,7 @@ impl Drop for TestRole {
 /// in `scope`.
 async fn proxy(role: &TestRole, scope: Scope) -> (SocketAddr, Arc<Sessions>, TcpListener) {
     let sessions = Sessions::new(Settings::default());
-    monitor::spawn(role.url(), &sessions, watch::channel(INTERVAL).1, scope).unwrap();
+    monitor::spawn(role.url(), None, &sessions, watch::channel(INTERVAL).1, scope).unwrap();
     let (upstream, addr) = fake_upstream().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let relay = listener.local_addr().unwrap();
@@ -151,7 +151,7 @@ async fn waits_the_interval_it_is_given_last() {
     let Some(role) = TestRole::create().await else { return };
     let sessions = Sessions::new(Settings::default());
     let (interval, watched) = watch::channel(Duration::from_secs(3600));
-    monitor::spawn(role.url(), &sessions, watched, Scope::all()).unwrap();
+    monitor::spawn(role.url(), None, &sessions, watched, Scope::all()).unwrap();
     let (upstream, addr) = fake_upstream().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let relay = listener.local_addr().unwrap();
