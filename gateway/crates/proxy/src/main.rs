@@ -169,6 +169,7 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
     }
     let live = Live::new(&config);
     live.set_limits(settings.limits);
+    live.set_client_addresses(settings.client_addresses.clone());
     let reloads = reload_on_hangup(
         args.clone(),
         settings,
@@ -214,7 +215,7 @@ async fn leave(
 }
 
 /// Reads the configuration again on every `SIGHUP` and applies what can change while the proxy
-/// runs: the origins, the limits, the TLS certificates of the relay and of the agents' listener
+/// runs: the origins, the trusted balancers, the limits, the TLS certificates of the relay and of the agents' listener
 /// (read from their files again even when their names are the same), the registration keys, the
 /// monitor interval and the log level. Everything else is reported as needing a restart. A
 /// configuration with errors leaves the running one as it was.
@@ -390,6 +391,10 @@ fn apply(current: &mut Settings, next: &Settings, running: &Running) {
         {
             current_agents.tls = next_agents.tls.clone();
         }
+    }
+    if next.client_addresses != current.client_addresses {
+        live.set_client_addresses(next.client_addresses.clone());
+        current.client_addresses = next.client_addresses.clone();
     }
     if next.limits != current.limits {
         live.set_limits(next.limits);

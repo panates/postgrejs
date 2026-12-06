@@ -9,8 +9,8 @@
 //!
 //! A role over its limit is refused once its `StartupMessage` names it, before the proxy connects
 //! anywhere, with the `53300` PostgreSQL sends when a role has too many connections. A connection
-//! holds its place from then until it closes, a login still in progress included. The role is
-//! counted by name, across every database and server this proxy relays to.
+//! holds its place from then until it closes, a login still in progress included. A role is counted
+//! on each server apart, as PostgreSQL counts it: `alice` on two servers is two roles.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 /// The limits in effect. `None` is no limit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Limits {
-    /// Connections one role may hold open on this proxy.
+    /// Connections one role of one server may hold open on this proxy.
     pub connections_per_role: Option<u32>,
     /// New connections a second, from every address together.
     pub handshakes_per_second: Option<u32>,
@@ -60,7 +60,8 @@ struct State {
     limits: Limits,
     all: Bucket,
     by_address: HashMap<IpAddr, Bucket>,
-    roles: HashMap<String, u32>,
+    /// By server, then role.
+    roles: HashMap<(String, String), u32>,
     pruned: Option<Instant>,
 }
 
@@ -117,12 +118,23 @@ impl Limiter {
         self.state.lock().expect("not poisoned").limits = limits;
     }
 
-    /// Whether a connection just accepted from `address` may go on.
+    /// Whether a connection just accepted from `address` may go on, against both rates.
     pub fn admit(&self, address: IpAddr) -> Admission {
-        self.admit_at(address, Instant::now())
+        self.admit_at(Some(address), true, Instant::now())
     }
 
-    fn admit_at(&self, address: IpAddr, now: Instant) -> Admission {
+    /// [`Limiter::admit`] against the rate in all alone, for a connection whose client is known
+    /// only later, from the handshake's `X-Forwarded-For`.
+    pub fn admit_all(&self) -> Admission {
+        self.admit_at(None, true, Instant::now())
+    }
+
+    /// [`Limiter::admit`] against the rate per address alone, once the client is known.
+    pub fn admit_address(&self, address: IpAddr) -> Admission {
+        self.admit_at(Some(address), false, Instant::now())
+    }
+
+    fn admit_at(&self, address: Option<IpAddr>, all_too: bool, now: Instant) -> Admission {
         let mut state = self.state.lock().expect("not poisoned");
         let State {
             limits,
@@ -135,7 +147,7 @@ impl Limiter {
             by_address.retain(|_, bucket| !bucket.is_full(now));
             *pruned = Some(now);
         }
-        if let Some(rate) = limits.handshakes_per_second_per_address
+        if let (Some(rate), Some(address)) = (limits.handshakes_per_second_per_address, address)
             && let Err(first) = by_address.entry(address).or_default().take(rate, now)
         {
             return Admission::Refused {
@@ -143,7 +155,7 @@ impl Limiter {
                 first,
             };
         }
-        if let Some(rate) = limits.handshakes_per_second
+        if let Some(rate) = limits.handshakes_per_second.filter(|_| all_too)
             && let Err(first) = all.take(rate, now)
         {
             return Admission::Refused {
@@ -154,12 +166,13 @@ impl Limiter {
         Admission::Admitted
     }
 
-    /// A place for one connection of `role`, held until the returned guard is dropped; `Err` with
-    /// the limit when the role already holds that many.
-    pub fn enter_role(self: &Arc<Self>, role: &str) -> Result<RoleSlot, u32> {
+    /// A place for one connection of `role` on `server`, held until the returned guard is
+    /// dropped; `Err` with the limit when the role already holds that many there.
+    pub fn enter_role(self: &Arc<Self>, server: &str, role: &str) -> Result<RoleSlot, u32> {
         let mut state = self.state.lock().expect("not poisoned");
         let limit = state.limits.connections_per_role;
-        let held = state.roles.entry(role.to_string()).or_insert(0);
+        let key = (server.to_string(), role.to_string());
+        let held = state.roles.entry(key.clone()).or_insert(0);
         if let Some(limit) = limit
             && *held >= limit
         {
@@ -168,17 +181,17 @@ impl Limiter {
         *held += 1;
         Ok(RoleSlot {
             limiter: self.clone(),
-            role: role.to_string(),
+            key,
         })
     }
 
-    /// How many connections `role` holds.
-    pub fn held_by(&self, role: &str) -> u32 {
+    /// How many connections `role` holds on `server`.
+    pub fn held_by(&self, server: &str, role: &str) -> u32 {
         self.state
             .lock()
             .expect("not poisoned")
             .roles
-            .get(role)
+            .get(&(server.to_string(), role.to_string()))
             .copied()
             .unwrap_or(0)
     }
@@ -188,16 +201,16 @@ impl Limiter {
 #[derive(Debug)]
 pub struct RoleSlot {
     limiter: Arc<Limiter>,
-    role: String,
+    key: (String, String),
 }
 
 impl Drop for RoleSlot {
     fn drop(&mut self) {
         let mut state = self.limiter.state.lock().expect("not poisoned");
-        if let Some(held) = state.roles.get_mut(&self.role) {
+        if let Some(held) = state.roles.get_mut(&self.key) {
             *held -= 1;
             if *held == 0 {
-                state.roles.remove(&self.role);
+                state.roles.remove(&self.key);
             }
         }
     }
@@ -221,7 +234,7 @@ mod tests {
         let limiter = Limiter::new();
         let now = Instant::now();
         for _ in 0..1000 {
-            assert_eq!(limiter.admit_at(A, now), Admission::Admitted);
+            assert_eq!(limiter.admit_at(Some(A), true, now), Admission::Admitted);
         }
         // Nothing is kept for an address while there is no limit on it.
         assert!(limiter.state.lock().unwrap().by_address.is_empty());
@@ -235,20 +248,20 @@ mod tests {
         });
         let now = Instant::now();
         for _ in 0..3 {
-            assert_eq!(limiter.admit_at(A, now), Admission::Admitted);
+            assert_eq!(limiter.admit_at(Some(A), true, now), Admission::Admitted);
         }
         let refused = |first| Admission::Refused {
             why: Refusal::Address(3),
             first,
         };
-        assert_eq!(limiter.admit_at(A, now), refused(true));
-        assert_eq!(limiter.admit_at(A, now), refused(false));
+        assert_eq!(limiter.admit_at(Some(A), true, now), refused(true));
+        assert_eq!(limiter.admit_at(Some(A), true, now), refused(false));
         // Another address has a bucket of its own.
-        assert_eq!(limiter.admit_at(B, now), Admission::Admitted);
+        assert_eq!(limiter.admit_at(Some(B), true, now), Admission::Admitted);
         // A third of a second brings one token back at 3 a second.
         let later = now + Duration::from_millis(334);
-        assert_eq!(limiter.admit_at(A, later), Admission::Admitted);
-        assert_eq!(limiter.admit_at(A, later), refused(true));
+        assert_eq!(limiter.admit_at(Some(A), true, later), Admission::Admitted);
+        assert_eq!(limiter.admit_at(Some(A), true, later), refused(true));
     }
 
     #[test]
@@ -259,15 +272,44 @@ mod tests {
             ..Limits::default()
         });
         let now = Instant::now();
-        assert_eq!(limiter.admit_at(A, now), Admission::Admitted);
-        assert_eq!(limiter.admit_at(B, now), Admission::Admitted);
+        assert_eq!(limiter.admit_at(Some(A), true, now), Admission::Admitted);
+        assert_eq!(limiter.admit_at(Some(B), true, now), Admission::Admitted);
         assert_eq!(
-            limiter.admit_at(A, now),
+            limiter.admit_at(Some(A), true, now),
             Admission::Refused {
                 why: Refusal::All(2),
                 first: true
             }
         );
+    }
+
+    #[test]
+    fn checks_one_rate_at_a_time_for_a_client_known_later() {
+        let limiter = limiter(Limits {
+            handshakes_per_second: Some(1),
+            handshakes_per_second_per_address: Some(1),
+            ..Limits::default()
+        });
+        let now = Instant::now();
+        // The balancer's connection counts against the rate in all only...
+        assert_eq!(limiter.admit_at(None, true, now), Admission::Admitted);
+        assert!(matches!(
+            limiter.admit_at(None, true, now),
+            Admission::Refused {
+                why: Refusal::All(1),
+                ..
+            }
+        ));
+        // ...and the client, once known, against its own alone.
+        assert_eq!(limiter.admit_at(Some(A), false, now), Admission::Admitted);
+        assert!(matches!(
+            limiter.admit_at(Some(A), false, now),
+            Admission::Refused {
+                why: Refusal::Address(1),
+                ..
+            }
+        ));
+        assert_eq!(limiter.admit_at(Some(B), false, now), Admission::Admitted);
     }
 
     #[test]
@@ -277,10 +319,10 @@ mod tests {
             ..Limits::default()
         });
         let now = Instant::now();
-        limiter.admit_at(A, now);
-        limiter.admit_at(B, now + Duration::from_millis(500));
+        limiter.admit_at(Some(A), true, now);
+        limiter.admit_at(Some(B), true, now + Duration::from_millis(500));
         assert_eq!(limiter.state.lock().unwrap().by_address.len(), 2);
-        limiter.admit_at(B, now + Duration::from_millis(1100));
+        limiter.admit_at(Some(B), true, now + Duration::from_millis(1100));
         let kept: Vec<IpAddr> = limiter.state.lock().unwrap().by_address.keys().copied().collect();
         assert_eq!(kept, [B]);
     }
@@ -291,28 +333,33 @@ mod tests {
             connections_per_role: Some(2),
             ..Limits::default()
         });
-        let first = limiter.enter_role("alice").unwrap();
-        let second = limiter.enter_role("alice").unwrap();
-        assert_eq!(limiter.enter_role("alice").unwrap_err(), 2);
-        assert!(limiter.enter_role("bob").is_ok());
+        let first = limiter.enter_role("db:5432", "alice").unwrap();
+        let second = limiter.enter_role("db:5432", "alice").unwrap();
+        assert_eq!(limiter.enter_role("db:5432", "alice").unwrap_err(), 2);
+        assert!(limiter.enter_role("db:5432", "bob").is_ok());
+        // The same name on another server is another role.
+        let elsewhere = limiter.enter_role("agent db2/7", "alice").unwrap();
         drop(first);
-        let third = limiter.enter_role("alice").unwrap();
-        assert_eq!(limiter.held_by("alice"), 2);
-        drop((second, third));
-        assert_eq!(limiter.held_by("alice"), 0);
+        let third = limiter.enter_role("db:5432", "alice").unwrap();
+        assert_eq!(limiter.held_by("db:5432", "alice"), 2);
+        assert_eq!(limiter.held_by("agent db2/7", "alice"), 1);
+        drop((second, third, elsewhere));
+        assert_eq!(limiter.held_by("db:5432", "alice"), 0);
         assert!(limiter.state.lock().unwrap().roles.is_empty());
     }
 
     #[test]
     fn counts_roles_without_a_limit_so_that_a_new_one_applies_at_once() {
         let limiter = Limiter::new();
-        let held: Vec<_> = (0..3).map(|_| limiter.enter_role("alice").unwrap()).collect();
+        let held: Vec<_> = (0..3)
+            .map(|_| limiter.enter_role("db:5432", "alice").unwrap())
+            .collect();
         limiter.set_limits(Limits {
             connections_per_role: Some(3),
             ..Limits::default()
         });
-        assert_eq!(limiter.enter_role("alice").unwrap_err(), 3);
+        assert_eq!(limiter.enter_role("db:5432", "alice").unwrap_err(), 3);
         drop(held);
-        assert!(limiter.enter_role("alice").is_ok());
+        assert!(limiter.enter_role("db:5432", "alice").is_ok());
     }
 }

@@ -23,6 +23,7 @@
 //! server whose backend it names, or to every server when the relay does not know the backend.
 
 pub mod agents;
+pub mod client;
 pub mod duration;
 pub mod files;
 pub mod limits;
@@ -51,6 +52,7 @@ use std::time::Duration;
 
 use agents::{Agents, ConnRead, ConnWrite, Target};
 use bytes::Bytes;
+use client::ClientAddresses;
 use fastwebsockets::{Frame, OpCode, Payload, WebSocket, WebSocketError, WebSocketRead, WebSocketWrite, upgrade};
 use http_body_util::Empty;
 use hyper::body::Incoming;
@@ -171,33 +173,56 @@ pub async fn serve_live(
                 continue;
             }
         };
-        if let Admission::Refused { why, first } = shared.live.limiter.admit(peer.ip()) {
-            if first {
-                let ip = peer.ip().to_string();
-                match why {
-                    Refusal::Address(n) => event!(
-                        Warn, "handshakes_limited", { peer: ip, limit: n },
-                        "dropping connections from {ip}: more than {n} a second from one address"
-                    ),
-                    Refusal::All(n) => event!(
-                        Warn, "handshakes_limited", { limit: n },
-                        "dropping connections: more than {n} a second in all"
-                    ),
-                }
+        // A trusted balancer's word on the client comes before TLS with the PROXY protocol, and
+        // with the HTTP request otherwise; until then only the rate in all can be checked.
+        let addresses = shared.live.client_addresses();
+        let trusted = addresses.trusts(peer.ip());
+        let reads_header = trusted && addresses.proxy_protocol;
+        let forwarded = trusted && !addresses.proxy_protocol;
+        if !reads_header {
+            let admission = match forwarded {
+                true => shared.live.limiter.admit_all(),
+                false => shared.live.limiter.admit(peer.ip()),
+            };
+            if let Admission::Refused { why, first } = admission {
+                log_refused(why, first, peer.ip());
+                continue;
             }
-            drop(stream);
-            continue;
         }
         let _ = stream.set_nodelay(true);
         let shared = shared.clone();
         let acceptor = shared.live.acceptor();
         tokio::spawn(async move {
+            let mut stream = stream;
+            let mut peer = Peer { addr: peer, forwarded };
+            if reads_header {
+                let via = peer.addr;
+                match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, client::read_proxy_header(&mut stream)).await {
+                    Ok(Ok(source)) => peer.addr = source.unwrap_or(via),
+                    Ok(Err(e)) => {
+                        return event!(
+                            Warn, "proxy_header_failed", { peer: via.to_string(), error: e.clone() },
+                            "dropped a connection from {via}: {e}"
+                        );
+                    }
+                    Err(_) => {
+                        return event!(
+                            Warn, "proxy_header_timeout", { peer: via.to_string() },
+                            "dropped a connection from {via}: no PROXY protocol header in time"
+                        );
+                    }
+                }
+                if let Admission::Refused { why, first } = shared.live.limiter.admit(peer.addr.ip()) {
+                    return log_refused(why, first, peer.addr.ip());
+                }
+            }
             let Some(acceptor) = acceptor else {
                 return serve_http(stream, peer, shared).await;
             };
+            let peer = peer.addr;
             let peer_text = peer.to_string();
             match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
-                Ok(Ok(tls)) => serve_http(tls, peer, shared).await,
+                Ok(Ok(tls)) => serve_http(tls, Peer { addr: peer, forwarded }, shared).await,
                 Ok(Err(e)) => event!(
                     Warn, "tls_failed", { peer: peer_text, error: e.to_string() },
                     "TLS handshake with {peer} failed: {e}"
@@ -211,6 +236,32 @@ pub async fn serve_live(
     }
 }
 
+/// Logs a connection over a rate, once for each run of them.
+fn log_refused(why: Refusal, first: bool, address: std::net::IpAddr) {
+    if !first {
+        return;
+    }
+    let ip = address.to_string();
+    match why {
+        Refusal::Address(n) => event!(
+            Warn, "handshakes_limited", { peer: ip, limit: n },
+            "dropping connections from {ip}: more than {n} a second from one address"
+        ),
+        Refusal::All(n) => event!(
+            Warn, "handshakes_limited", { limit: n },
+            "dropping connections: more than {n} a second in all"
+        ),
+    }
+}
+
+/// Where a connection comes from: its client, or a trusted balancer whose handshake's
+/// `X-Forwarded-For` names the client (`forwarded`).
+#[derive(Debug, Clone, Copy)]
+struct Peer {
+    addr: SocketAddr,
+    forwarded: bool,
+}
+
 /// The settings a running relay can change without dropping a connection: which origins may
 /// connect, and the TLS certificate. A clone is a handle to the same settings.
 #[derive(Clone)]
@@ -222,6 +273,7 @@ pub struct Live {
 struct LiveSettings {
     origins: Origins,
     tls: Option<TlsAcceptor>,
+    client_addresses: ClientAddresses,
 }
 
 impl Live {
@@ -237,9 +289,20 @@ impl Live {
             inner: Arc::new(RwLock::new(LiveSettings {
                 origins,
                 tls: tls.map(TlsAcceptor::from),
+                client_addresses: ClientAddresses::default(),
             })),
             limiter: Limiter::new(),
         }
+    }
+
+    /// Takes the client's address from these balancers from the next connection on (see
+    /// [`client`]).
+    pub fn set_client_addresses(&self, addresses: ClientAddresses) {
+        self.inner.write().expect("not poisoned").client_addresses = addresses;
+    }
+
+    fn client_addresses(&self) -> ClientAddresses {
+        self.inner.read().expect("not poisoned").client_addresses.clone()
     }
 
     /// Applies these limits from the next connection on (see [`limits`]).
@@ -303,7 +366,7 @@ struct Shared {
 }
 
 /// Serves HTTP on one connection, plain or TLS, until the client closes it or upgrades it.
-async fn serve_http<I>(io: I, peer: SocketAddr, shared: Arc<Shared>)
+async fn serve_http<I>(io: I, peer: Peer, shared: Arc<Shared>)
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -317,7 +380,7 @@ where
 /// Answers one HTTP request: a WebSocket upgrade starts a connection, anything else is refused.
 async fn handle(
     mut req: Request<Incoming>,
-    peer: SocketAddr,
+    peer: Peer,
     shared: Arc<Shared>,
 ) -> Result<Response<Empty<Bytes>>, std::convert::Infallible> {
     if !upgrade::is_upgrade_request(&req) {
@@ -327,11 +390,33 @@ async fn handle(
             .body(Empty::new())
             .expect("a fixed response is valid"));
     }
+    // The client's address, for the log and the rate per address. Behind a balancer that sends
+    // no X-Forwarded-For, the balancer's own: it was counted in all at accept.
+    let forwarded = peer.forwarded.then(|| {
+        let values = req.headers().get_all("x-forwarded-for");
+        shared
+            .live
+            .client_addresses()
+            .forwarded_for(values.iter().filter_map(|v| v.to_str().ok()))
+    });
+    let peer = match forwarded.flatten() {
+        Some(client) => {
+            if let Admission::Refused { why, first } = shared.live.limiter.admit_address(client) {
+                log_refused(why, first, client);
+                return Ok(Response::builder()
+                    .status(StatusCode::TOO_MANY_REQUESTS)
+                    .body(Empty::new())
+                    .expect("a fixed response is valid"));
+            }
+            client.to_string()
+        }
+        None => peer.addr.to_string(),
+    };
     let origin = req.headers().get(header::ORIGIN).map(|v| v.to_str().unwrap_or("?"));
     if !shared.live.allows(origin) {
         let origin = origin.unwrap_or_default();
         event!(
-            Warn, "origin_refused", { peer: peer.to_string(), origin: origin },
+            Warn, "origin_refused", { peer: peer.clone(), origin: origin },
             "refused {peer}: origin {origin} is not allowed"
         );
         return Ok(Response::builder()
@@ -496,13 +581,13 @@ where
                 return Ok(());
             };
             // Held until the connection ends: a role's login in progress takes a place as well.
-            let slot = match route.limiter.enter_role(&startup.user) {
+            let slot = match route.limiter.enter_role(&upstream.to_string(), &startup.user) {
                 Ok(slot) => slot,
                 Err(limit) => {
                     let user = &startup.user;
                     event!(
-                        Warn, "role_limited", { connection: id, role: user, limit: limit },
-                        "connection {id} refused: role {user} has reached its connection limit of {limit} on this proxy"
+                        Warn, "role_limited", { connection: id, role: user, limit: limit, upstream: upstream.to_string() },
+                        "connection {id} refused: role {user} has reached its connection limit of {limit} on {upstream}"
                     );
                     let message = format!("too many connections for role \"{user}\"");
                     let _ = ws

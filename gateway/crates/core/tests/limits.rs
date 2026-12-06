@@ -1,6 +1,7 @@
 //! The relay's limits against a fake PostgreSQL: a role over its limit is refused with `53300`
 //! before the proxy connects anywhere, and a connection over a rate is dropped before its
-//! handshake.
+//! handshake. Behind a trusted balancer, the rate per address counts the client the PROXY
+//! protocol or `X-Forwarded-For` names.
 
 mod common;
 
@@ -8,9 +9,11 @@ use std::net::SocketAddr;
 
 use common::{WAIT, config, connect, fake_upstream, handshake_over, read_n, send, startup_message, stays_unconnected};
 use fastwebsockets::OpCode;
+use postgrejs_gateway_core::client::ClientAddresses;
 use postgrejs_gateway_core::limits::Limits;
 use postgrejs_gateway_core::session::Sessions;
 use postgrejs_gateway_core::{Config, Live, serve_live};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
@@ -37,7 +40,7 @@ fn error_field(body: &[u8], code: u8) -> String {
 async fn refuses_a_role_over_its_limit_until_one_of_its_connections_ends() {
     let (upstream, addr) = fake_upstream().await;
     let (relay, live) = start(
-        config(addr),
+        config(addr.clone()),
         Limits {
             connections_per_role: Some(1),
             ..Limits::default()
@@ -50,7 +53,7 @@ async fn refuses_a_role_over_its_limit_until_one_of_its_connections_ends() {
     send(&mut first, &startup).await;
     let (mut pg, _) = timeout(WAIT, upstream.accept()).await.unwrap().unwrap();
     assert_eq!(read_n(&mut pg, startup.len()).await, startup);
-    assert_eq!(live.limiter().held_by("alice"), 1);
+    assert_eq!(live.limiter().held_by(&addr, "alice"), 1);
 
     let mut second = connect(relay).await;
     send(&mut second, &startup).await;
@@ -74,7 +77,7 @@ async fn refuses_a_role_over_its_limit_until_one_of_its_connections_ends() {
     let close = timeout(WAIT, first.read_frame()).await.unwrap().unwrap();
     assert!(matches!(close.opcode, OpCode::Close));
     timeout(WAIT, async {
-        while live.limiter().held_by("alice") > 0 {
+        while live.limiter().held_by(&addr, "alice") > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })
@@ -106,4 +109,75 @@ async fn drops_connections_from_an_address_over_its_rate() {
     // A reload that lifts the limit applies to the next connection.
     live.set_limits(Limits::default());
     let _c = connect(relay).await;
+}
+
+/// A relay that trusts 127.0.0.1 to name its clients, one connection a second from each.
+async fn behind_a_balancer(proxy_protocol: bool) -> SocketAddr {
+    let (_upstream, addr) = fake_upstream().await;
+    let (relay, live) = start(
+        config(addr),
+        Limits {
+            handshakes_per_second_per_address: Some(1),
+            ..Limits::default()
+        },
+    )
+    .await;
+    live.set_client_addresses(ClientAddresses {
+        trusted_proxies: vec!["127.0.0.1".parse().unwrap()],
+        proxy_protocol,
+    });
+    relay
+}
+
+/// The status line the relay answers a WebSocket handshake with, sent after `before` on the
+/// connection and with `headers`.
+async fn answer(relay: SocketAddr, before: &[u8], headers: &str) -> String {
+    let mut stream = TcpStream::connect(relay).await.unwrap();
+    stream.write_all(before).await.unwrap();
+    let request = format!(
+        "GET / HTTP/1.1\r\nHost: {relay}\r\nUpgrade: websocket\r\nConnection: upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n{headers}\r\n"
+    );
+    // A connection the relay drops may refuse the write as well.
+    let _ = stream.write_all(request.as_bytes()).await;
+    let mut response = Vec::new();
+    let mut byte = [0u8];
+    while !response.ends_with(b"\r\n") {
+        match timeout(WAIT, stream.read(&mut byte)).await.unwrap() {
+            Ok(1) => response.push(byte[0]),
+            _ => break,
+        }
+    }
+    String::from_utf8_lossy(&response).trim_end().to_string()
+}
+
+#[tokio::test]
+async fn counts_the_client_a_proxy_protocol_header_names() {
+    let relay = behind_a_balancer(true).await;
+    let from = |source: &str| format!("PROXY TCP4 {source} 127.0.0.1 51234 443\r\n").into_bytes();
+    let switching = "HTTP/1.1 101 Switching Protocols";
+    assert_eq!(answer(relay, &from("203.0.113.5"), "").await, switching);
+    // Another client behind the same balancer has its own count; the first is over its own.
+    assert_eq!(answer(relay, &from("203.0.113.6"), "").await, switching);
+    assert_eq!(answer(relay, &from("203.0.113.5"), "").await, "");
+    // A connection from the balancer without the header is dropped.
+    assert_eq!(answer(relay, b"", "").await, "");
+}
+
+#[tokio::test]
+async fn counts_the_client_x_forwarded_for_names() {
+    let relay = behind_a_balancer(false).await;
+    let switching = "HTTP/1.1 101 Switching Protocols";
+    let forwarded = |client: &str| format!("X-Forwarded-For: 198.51.100.1, {client}\r\n");
+    assert_eq!(answer(relay, b"", &forwarded("203.0.113.5")).await, switching);
+    assert_eq!(answer(relay, b"", &forwarded("203.0.113.6")).await, switching);
+    assert_eq!(
+        answer(relay, b"", &forwarded("203.0.113.5")).await,
+        "HTTP/1.1 429 Too Many Requests"
+    );
+    // A PROXY protocol header from a balancer that is not to send one is not read as one.
+    assert_eq!(
+        answer(relay, b"PROXY TCP4 203.0.113.7 127.0.0.1 1 2\r\n", "").await,
+        "HTTP/1.1 400 Bad Request"
+    );
 }

@@ -38,6 +38,10 @@ version = 1
 address = "127.0.0.1:8080"
 # Page origins allowed to connect. Empty admits no browser; "*" admits every page.
 allow_origins = ["https://app.example.com"]
+# Load balancers that may name the client, by X-Forwarded-For or, with proxy_protocol, by a
+# PROXY protocol header. None by default.
+trusted_proxies = ["10.0.0.0/8"]
+proxy_protocol = false
 
 [listen.tls]
 cert = "/etc/postgrejs-gateway/cert.pem"
@@ -99,6 +103,8 @@ Durations are strings with `s`, `m` or `h`, as the flags take them.
 | ------------------------------- | -------------------------- | ---------------------------------- |
 | `listen.address`                | `--listen`                 | `PGGATEWAY_LISTEN`                 |
 | `listen.allow_origins`          | `--allow-origin`           | `PGGATEWAY_ALLOW_ORIGIN`           |
+| `listen.trusted_proxies`        | `--trusted-proxy`          | `PGGATEWAY_TRUSTED_PROXY`          |
+| `listen.proxy_protocol`         | `--proxy-protocol`         | `PGGATEWAY_PROXY_PROTOCOL`         |
 | `listen.tls.cert`               | `--tls-cert`               | `PGGATEWAY_TLS_CERT`               |
 | `listen.tls.key`                | `--tls-key`                | `PGGATEWAY_TLS_KEY`                |
 | `certificates.check_interval`   | `--certificate-check-interval` | `PGGATEWAY_CERTIFICATE_CHECK_INTERVAL` |
@@ -175,7 +181,8 @@ is skipped.
 ## Reloading
 
 On `SIGHUP` the proxy reads the file again and applies what can change without dropping
-connections: the TLS certificate and key, `allow_origins`, `[limits]`,
+connections: the TLS certificate and key, `allow_origins`, `trusted_proxies`, `proxy_protocol`,
+`[limits]`,
 `certificates.check_interval`, `monitor.interval`, the log level, the registration key file and the
 agents' certificate. A renewed certificate then needs no restart, which matters with certificates
 that live 90 days. Between signals the proxy reads the certificate files every
@@ -243,17 +250,24 @@ Decided by the user on 2026-12-06:
 
 - `connections_per_role` is counted by each proxy on its own, in memory. A count shared through
   the state database would bind every proxy's every login to one more round trip and make the
-  state database a requirement. A role is counted by its name, across every server the proxy
-  relays to, from its `StartupMessage` until the connection closes, so a login in progress holds
-  a place. One more gets `53300`, `too many connections for role "<role>"`, as PostgreSQL words it.
+  state database a requirement. A role is counted on each server apart, keyed by the upstream's
+  address or the agent's name, as PostgreSQL counts it: on 2026-12-06 the first version, which
+  counted a name across every server, was changed to this at the user's choice. It counts from
+  the `StartupMessage` until the connection closes, so a login in progress holds a place. One more
+  gets `53300`, `too many connections for role "<role>"`, as PostgreSQL words it.
 - `handshakes_per_second` caps new connections in all, and `handshakes_per_second_per_address`
   from one address, so that one address cannot use up what everyone shares. Both are token
   buckets that hold a second's worth. A connection over either is dropped as soon as it is
   accepted, before TLS; an HTTP `429` would need the TLS handshake first, which is the cost the
   limit is there to avoid. The log line comes once for each run of dropped connections, not for
   every one.
-- The client's address is the TCP peer's. `X-Forwarded-For` is not read: anyone can send it, and
-  trusting it only from named balancers is a setting nobody has asked for yet.
+- The client's address is the TCP peer's, unless the peer is in `listen.trusted_proxies`. Added the
+  same day at the user's choice: with `listen.proxy_protocol` such a peer must open every
+  connection with a PROXY protocol header (version 1 or 2), read before TLS so that the limits
+  still act before the handshake; without it the handshake's `X-Forwarded-For` names the client,
+  which suits a balancer that ends TLS itself. Of `X-Forwarded-For` the rightmost address that is
+  not a trusted proxy counts, since the client may have written the rest. The agents' listener
+  takes no balancer's word: its peers are agents with a key.
 - No limit by default, so that an upgrade changes nothing for a proxy already running.
 
 ## Settled in the code

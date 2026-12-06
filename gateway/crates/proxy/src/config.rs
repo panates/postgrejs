@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
+use postgrejs_gateway_core::client::ClientAddresses;
 use postgrejs_gateway_core::duration::{parse as duration, print as print_duration};
 use postgrejs_gateway_core::limits::Limits;
 use postgrejs_gateway_core::log::{Format, Level};
@@ -61,6 +62,23 @@ pub struct Args {
         value_delimiter = ','
     )]
     pub allow_origins: Option<Vec<String>>,
+
+    /// A load balancer that may say who the client is: an address, or a network such as
+    /// 10.0.0.0/8. Repeat it for more than one. Its connections' client address comes from
+    /// X-Forwarded-For, or from a PROXY protocol header with --proxy-protocol. The environment
+    /// variable takes a comma-separated list.
+    #[arg(
+        long = "trusted-proxy",
+        value_name = "NETWORK",
+        env = "PGGATEWAY_TRUSTED_PROXY",
+        value_delimiter = ','
+    )]
+    pub trusted_proxies: Option<Vec<String>>,
+
+    /// Connections from a --trusted-proxy start with a PROXY protocol header, version 1 or 2,
+    /// which names the client. Without it, X-Forwarded-For does.
+    #[arg(long, env = "PGGATEWAY_PROXY_PROTOCOL")]
+    pub proxy_protocol: bool,
 
     /// PEM file with the certificate chain for wss://, the proxy's own certificate first.
     #[arg(long, value_name = "FILE", env = "PGGATEWAY_TLS_CERT")]
@@ -197,6 +215,8 @@ pub enum Command {
 pub struct Settings {
     pub listen: String,
     pub allow_origins: Vec<String>,
+    /// Which balancers name the client, and how; a reload applies it.
+    pub client_addresses: ClientAddresses,
     pub tls: Option<TlsFiles>,
     /// How often the certificate files are read to see whether they changed.
     pub certificate_check_interval: Duration,
@@ -266,6 +286,13 @@ impl Settings {
             listen: PrintedListen {
                 address: self.listen.clone(),
                 allow_origins: self.allow_origins.clone(),
+                trusted_proxies: self
+                    .client_addresses
+                    .trusted_proxies
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                proxy_protocol: self.client_addresses.proxy_protocol.then_some(true),
                 tls: self.tls.as_ref().map(|t| PrintedTls {
                     cert: t.cert.display().to_string(),
                     key: t.key.display().to_string(),
@@ -450,6 +477,26 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
     if let Err(e) = Origins::new(&allow_origins) {
         errors.push(format!("allow_origins: {e}"));
     }
+
+    let named_proxies = args.trusted_proxies.as_ref().or(file.listen.trusted_proxies.as_ref());
+    let mut trusted_proxies = Vec::new();
+    for text in named_proxies.into_iter().flatten() {
+        match text.trim().parse() {
+            Ok(network) => trusted_proxies.push(network),
+            Err(e) => errors.push(format!("{}: {e}", at("listen.trusted_proxies"))),
+        }
+    }
+    let proxy_protocol = args.proxy_protocol || file.listen.proxy_protocol.unwrap_or(false);
+    if proxy_protocol && named_proxies.is_none_or(Vec::is_empty) {
+        errors.push(format!(
+            "{} needs listen.trusted_proxies: only the balancers named there send the header",
+            at("listen.proxy_protocol")
+        ));
+    }
+    let client_addresses = ClientAddresses {
+        trusted_proxies,
+        proxy_protocol,
+    };
 
     let file_tls = file.listen.tls.as_ref();
     let cert = args.tls_cert.clone().or(file_tls.map(|t| t.cert.clone()));
@@ -659,6 +706,7 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
             .or(file.listen.address.clone())
             .unwrap_or_else(|| "127.0.0.1:8080".to_string()),
         allow_origins,
+        client_addresses,
         tls,
         certificate_check_interval,
         upstreams,
@@ -783,6 +831,8 @@ struct File {
 struct ListenSection {
     address: Option<String>,
     allow_origins: Option<Vec<String>>,
+    trusted_proxies: Option<Vec<String>>,
+    proxy_protocol: Option<bool>,
     tls: Option<TlsSection>,
 }
 
@@ -903,6 +953,10 @@ struct PrintedAgents {
 struct PrintedListen {
     address: String,
     allow_origins: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    trusted_proxies: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proxy_protocol: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tls: Option<PrintedTls>,
 }
@@ -1230,6 +1284,63 @@ listen = "127.0.0.1:9090"
         })
         .unwrap();
         assert_eq!(default.certificate_check_interval, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn reads_the_trusted_proxies() {
+        let path = file(
+            "trusted.toml",
+            "version = 1\n[listen]\ntrusted_proxies = [\"10.0.0.0/8\", \"2001:db8::1\"]\nproxy_protocol = true\n[[upstream]]\naddress = \"a:1\"\n",
+        );
+        let s = load(&with_file(path.clone())).unwrap();
+        assert_eq!(
+            s.client_addresses,
+            ClientAddresses {
+                trusted_proxies: vec!["10.0.0.0/8".parse().unwrap(), "2001:db8::1".parse().unwrap()],
+                proxy_protocol: true,
+            }
+        );
+        assert!(
+            s.to_toml()
+                .contains("trusted_proxies = [\"10.0.0.0/8\", \"2001:db8::1/128\"]\nproxy_protocol = true\n"),
+            "{}",
+            s.to_toml()
+        );
+        // A reload applies them.
+        let mut next = s.clone();
+        next.client_addresses = ClientAddresses::default();
+        assert!(next.needs_restart(&s).is_empty());
+        // The flag takes the place of the file's list.
+        let flags = load(&Args {
+            trusted_proxies: Some(vec!["192.0.2.0/24".into()]),
+            ..with_file(path)
+        })
+        .unwrap();
+        assert_eq!(
+            flags.client_addresses.trusted_proxies,
+            ["192.0.2.0/24".parse().unwrap()]
+        );
+
+        let wrong = load(&Args {
+            upstream: Some("a:1".into()),
+            trusted_proxies: Some(vec!["10.0.0.0/40".into()]),
+            ..Args::default()
+        })
+        .unwrap_err();
+        assert_eq!(
+            wrong,
+            ["listen.trusted_proxies: 10.0.0.0/40: the prefix must be 0 to 32"]
+        );
+        let alone = load(&Args {
+            upstream: Some("a:1".into()),
+            proxy_protocol: true,
+            ..Args::default()
+        })
+        .unwrap_err();
+        assert_eq!(
+            alone,
+            ["listen.proxy_protocol needs listen.trusted_proxies: only the balancers named there send the header"]
+        );
     }
 
     #[test]

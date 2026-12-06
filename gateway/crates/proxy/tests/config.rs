@@ -271,7 +271,7 @@ async fn limits_a_role_until_a_reload_lifts_it() {
     );
     line_containing(
         &mut proxy,
-        "role alice has reached its connection limit of 1 on this proxy",
+        "role alice has reached its connection limit of 1 on 127.0.0.1:",
     )
     .await;
 
@@ -340,4 +340,32 @@ async fn serves_a_renewed_certificate_without_a_signal() {
     );
     assert!(trusts(&proxy.addr, &second).await);
     assert!(!trusts(&proxy.addr, &first).await);
+}
+
+/// Behind a trusted balancer that sends the PROXY protocol, the log names the client, not the
+/// balancer.
+#[tokio::test]
+async fn logs_the_client_a_trusted_balancer_names() {
+    use tokio::io::AsyncWriteExt;
+
+    let mut command = gateway();
+    command.args([
+        "--listen",
+        "127.0.0.1:0",
+        "--upstream",
+        "127.0.0.1:1",
+        "--trusted-proxy",
+        "127.0.0.1",
+        "--proxy-protocol",
+    ]);
+    let mut proxy = Proxy::spawn(command).await;
+    let mut stream = tokio::net::TcpStream::connect(&proxy.addr).await.unwrap();
+    let request = format!(
+        "PROXY TCP4 203.0.113.5 127.0.0.1 51234 8080\r\nGET / HTTP/1.1\r\nHost: {}\r\nUpgrade: websocket\r\n\
+         Connection: upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+        proxy.addr
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let line = line_containing(&mut proxy, "opened from").await;
+    assert_eq!(line, "connection 1 opened from 203.0.113.5:51234");
 }

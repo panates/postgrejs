@@ -205,18 +205,42 @@ handshakes_per_second_per_address = 20
 
 - `connections_per_role` is how many connections one role may hold open on this proxy, logins
   still in progress included. One more gets the error PostgreSQL sends a role with too many
-  connections, `53300`, before the proxy connects anywhere. A role is counted by its name, across
-  every database and server the proxy relays to.
+  connections, `53300`, before the proxy connects anywhere. A role is counted on each server apart,
+  as PostgreSQL counts it: `alice` on two servers is two roles.
 - `handshakes_per_second` is how many new connections a second the proxy accepts in all, and
   `handshakes_per_second_per_address` how many from one client address. Each lets a burst of that
   many through at once. A connection over either is dropped as soon as it is accepted, before its
   TLS handshake, which is the work a flood makes the proxy do; the log says so once for each run
-  of dropped connections. Behind a load balancer every client has the balancer's address, so
-  there the limit per address works as a second limit in all.
+  of dropped connections. Behind a load balancer every client has the balancer's address, unless
+  the balancer is trusted to name the client (below).
 - Each proxy counts on its own: three proxies with `connections_per_role = 20` let a role hold
   up to 60 connections between them.
 - `SIGHUP` applies a change to any of them from the next connection on. Connections already open
   stay open.
+
+### Behind a load balancer
+
+```toml
+[listen]
+trusted_proxies = ["10.0.0.0/8"]
+proxy_protocol = true
+```
+
+`trusted_proxies` (`--trusted-proxy`) names the balancers whose word on the client's address the
+proxy takes, as addresses or networks. The log and the limit per address then use the client's
+address. A peer not on the list is the client, whatever it sends.
+
+- With `proxy_protocol` (`--proxy-protocol`), every connection from such a balancer must start with
+  a PROXY protocol header, version 1 or 2, which HAProxy (`send-proxy-v2`), nginx
+  (`proxy_protocol on`) and AWS's network load balancers send. It comes before TLS, so the limits
+  still act before the handshake. A connection from the balancer without the header is dropped. A
+  header without an address, such as a balancer's own health check, leaves the balancer's.
+- Without it, the handshake's `X-Forwarded-For` names the client: the rightmost address in it that
+  is not a trusted balancer, since a client can write anything to the left of what its balancer
+  adds. This suits a balancer that ends TLS itself and talks `ws://` to the proxy. Its connections
+  count against the rate in all when they arrive, and against the client's rate once the request
+  is read; a client over its rate gets `429`.
+- `SIGHUP` applies a change to either from the next connection on.
 
 ### Sessions
 
