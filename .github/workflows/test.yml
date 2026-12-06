@@ -722,3 +722,39 @@ jobs:
         working-directory: gateway
         shell: bash
         run: cargo build --locked --bin postgrejs-gateway --bin postgrejs-agent
+
+  # The container images the release pushes (gateway/Dockerfile), built here from an x86_64 musl
+  # binary and run: a static binary that does not run in distroless, a listener bound to
+  # 127.0.0.1 inside the container, or a missing CA bundle would each pass every other job. A
+  # debug build, because the image only copies the binary and the checks do not time anything.
+  gateway-image:
+    name: Gateway images
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event_name == 'push' &&
+        !contains(github.event.head_commit.message, 'no-test')
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Rust
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q musl-tools
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add x86_64-unknown-linux-musl
+          cargo --version
+
+      - name: Build the musl binaries
+        working-directory: gateway
+        run: |
+          cargo build --locked --target x86_64-unknown-linux-musl --bin postgrejs-gateway --bin postgrejs-agent
+          mkdir -p dist/amd64
+          cp target/x86_64-unknown-linux-musl/debug/postgrejs-gateway target/x86_64-unknown-linux-musl/debug/postgrejs-agent dist/amd64/
+
+      - name: Build and run the images
+        run: gateway/test-image.sh

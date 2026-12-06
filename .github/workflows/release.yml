@@ -140,6 +140,80 @@ jobs:
           {"target":"x86_64-pc-windows-msvc","os":"windows-latest"}
         ]
 
+  # The container images ghcr.io/panates/postgrejs-gateway and ghcr.io/panates/postgrejs-agent for
+  # linux/amd64 and linux/arm64, tagged with the version and `latest`. They hold the musl binaries
+  # the binaries job above built, taken from its artifacts, so the images run the same bytes as the
+  # archives on the release; gateway/Dockerfile only copies them, so neither platform is compiled
+  # or emulated here. test.yml's "Gateway images" job runs the same Dockerfile before a release.
+  images:
+    name: Container images
+    needs: [release, binaries]
+    if: needs.release.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      # The release commit `rman version --push` left on the branch, as the binaries job finds it.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+
+      - name: Find the release tag
+        id: tag
+        run: |
+          tag=$(git tag --points-at HEAD --list 'v*' | sort -V | tail -1)
+          if [ -z "$tag" ]; then
+            echo "::error::No v* tag on $(git rev-parse --short HEAD), though the release job published."
+            exit 1
+          fi
+          git checkout -q "$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: rust-binaries-*-linux-musl
+          path: archives
+          merge-multiple: true
+
+      - name: Unpack the binaries
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for pair in x86_64:amd64 aarch64:arm64; do
+            target="${pair%%:*}-unknown-linux-musl"
+            dir="gateway/dist/${pair##*:}"
+            mkdir -p "$dir"
+            for bin in postgrejs-gateway postgrejs-agent; do
+              tar -xzf "archives/$bin-$TAG-$target.tar.gz" -C "$dir"
+            done
+          done
+          ls -lR gateway/dist
+
+      - name: Build and push
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+          docker buildx create --use
+          version="${TAG#v}"
+          for target in gateway agent; do
+            image="ghcr.io/panates/postgrejs-$target"
+            docker buildx build gateway \
+              --target "$target" \
+              --platform linux/amd64,linux/arm64 \
+              --build-arg "VERSION=$version" \
+              --tag "$image:$version" \
+              --tag "$image:latest" \
+              --push
+          done
+
   # The OAuth validator module for PostgreSQL 18, for Linux on x86_64 and arm64, attached to the
   # same GitHub Release as `postgrejs_gateway-<tag>-pg18-<arch>-linux-gnu.tar.gz`, each with a
   # `.sha256` of its own: the binaries job above rewrites `SHA256SUMS` from its own files. Built on

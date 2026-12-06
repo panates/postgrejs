@@ -81,8 +81,9 @@ wss.on('connection', ws => {
 
 The proxy this repository is building (see `docs/decisions/gateway.md`). Releases after 3.17.1
 attach a binary of it to the GitHub Release for each platform: Linux (static, x86_64 and arm64),
-macOS (Apple silicon) and Windows, with a `SHA256SUMS`. 3.17.1 and earlier have none. To
-build one yourself, run `cargo build --release` in `gateway/`.
+macOS (Apple silicon) and Windows, with a `SHA256SUMS`, and pushes [container images](#container-images) of
+it and the agent. 3.17.1 and earlier have none. To build one yourself, run
+`cargo build --release` in `gateway/`.
 
 ```bash
 postgrejs-gateway --listen 0.0.0.0:8443 --upstream 10.0.0.5:5432 \
@@ -285,6 +286,43 @@ open. It reports `postgrejs_agent_tunnel_up{gateway}`, 1 or 0 for each proxy it 
 inside PostgreSQL serves none: PostgreSQL itself is what is watched there.
 
 A change to `listen` takes a restart.
+
+### Container images
+
+Releases after 3.17.1 push `ghcr.io/panates/postgrejs-gateway` and
+`ghcr.io/panates/postgrejs-agent` for `linux/amd64` and `linux/arm64`, tagged with the version
+(`3.18.0`, without the `v`) and `latest`. Each holds the static binary attached to the same
+release, on `gcr.io/distroless/static-debian12:nonroot`: no shell, uid 65532, and the CA bundle
+the agent checks a proxy's certificate against. The image's entry point is the binary, so
+arguments after the image name are its flags.
+
+```bash
+docker run -p 8080:8080 -p 127.0.0.1:9090:9090 ghcr.io/panates/postgrejs-gateway:3.18.0 \
+  --upstream db.internal:5432 --allow-origin https://app.example.com
+```
+
+The image sets `PGGATEWAY_LISTEN=0.0.0.0:8080` and `PGGATEWAY_METRICS_LISTEN=0.0.0.0:9090`
+(the agent's, `PGAGENT_METRICS_LISTEN=0.0.0.0:9091`), because an address of `127.0.0.1` inside a
+container cannot be reached from outside it. A variable wins over the configuration file, so
+`[listen] address` and `[metrics] listen` in a file have no effect until you override the
+variable with `-e` or `env`. Keep the metrics port off the internet: publish it to `127.0.0.1`,
+as above, or leave it to the cluster's network.
+
+There is no `HEALTHCHECK`, because the image has no `curl` to run one with. In Kubernetes, point
+the probes at the metrics port:
+
+```yaml
+livenessProbe:
+  httpGet: { path: /healthz, port: 9090 }
+readinessProbe:
+  httpGet: { path: /readyz, port: 9090 }
+```
+
+Put a connection string with a password in a Secret and name the mounted file with `url_file` or
+`monitor_url_file`, or pass it as `PGGATEWAY_STATE_URL` from the Secret. The proxy reads such a
+file whatever its mode. A configuration file that holds a password itself must not be readable
+by the group or by everyone, which a Secret mounted with the default mode `0644` is; keep the
+configuration file in a ConfigMap and the passwords out of it.
 
 ### Sessions
 
