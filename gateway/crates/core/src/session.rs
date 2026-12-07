@@ -100,6 +100,9 @@ pub struct Sessions {
     entries: Mutex<HashMap<String, Entry>>,
     /// Other proxies' public keys, by key id, as read from the state database.
     keys: Mutex<HashMap<String, Vec<u8>>>,
+    /// The sessions this proxy opened with an access token, and the SHA-256 of that token, so a
+    /// token taken out of the file ends them (see [`Sessions::end_opened_by`]).
+    opened_by: Mutex<HashMap<String, [u8; 32]>>,
     this: Weak<Sessions>,
 }
 
@@ -184,6 +187,7 @@ impl Sessions {
             store,
             entries: Mutex::new(HashMap::new()),
             keys: Mutex::new(HashMap::new()),
+            opened_by: Mutex::new(HashMap::new()),
             this: this.clone(),
         })
     }
@@ -219,25 +223,67 @@ impl Sessions {
     /// [`Refusal::Ended`] when the session `sid` has ended since the token was checked, and
     /// [`Refusal::Unavailable`] when the state database cannot be asked.
     pub async fn join(&self, sid: Option<&str>, role: &str, database: &str) -> Result<(Membership, String), Refusal> {
-        let sid = match sid {
+        match sid {
             Some(sid) => {
                 let (_, _, ends_at) = self.find(sid).await?.ok_or(Refusal::Ended)?;
                 self.remember(sid, role, database, ends_at);
-                sid.to_string()
+                self.enter(sid.to_string())
             }
-            None => {
-                let sid = new_sid();
-                if let Some(store) = &self.store {
-                    store
-                        .insert_session(&sid, role, database, self.settings.max_lifetime)
-                        .await
-                        .map_err(|e| unavailable(&e))?;
-                }
-                let ends_at = unix_now() + self.settings.max_lifetime.as_secs();
-                self.remember(&sid, role, database, ends_at);
-                sid
-            }
-        };
+            None => self.open(&new_sid(), role, database, None).await,
+        }
+    }
+
+    /// Opens the session `sid`, which a token login has already named to the server, for a
+    /// connection that has just logged in as `role` to `database`, and puts the connection in it.
+    /// `opened_by` is the SHA-256 of the access token the login presented, if it presented one.
+    /// Returns its membership and a fresh token.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::Unavailable`] when the state database cannot be asked.
+    pub async fn open(
+        &self,
+        sid: &str,
+        role: &str,
+        database: &str,
+        opened_by: Option<[u8; 32]>,
+    ) -> Result<(Membership, String), Refusal> {
+        if let Some(store) = &self.store {
+            store
+                .insert_session(sid, role, database, self.settings.max_lifetime)
+                .await
+                .map_err(|e| unavailable(&e))?;
+        }
+        let ends_at = unix_now() + self.settings.max_lifetime.as_secs();
+        self.remember(sid, role, database, ends_at);
+        if let Some(hash) = opened_by {
+            self.opened_by
+                .lock()
+                .expect("not poisoned")
+                .insert(sid.to_string(), hash);
+        }
+        self.enter(sid.to_string())
+    }
+
+    /// Ends, on every proxy, each session this proxy opened with an access token that `keep` no
+    /// longer admits, given the token's SHA-256. Returns how many.
+    pub async fn end_opened_by(&self, keep: impl Fn(&[u8; 32]) -> bool) -> usize {
+        let sids: Vec<String> = self
+            .opened_by
+            .lock()
+            .expect("not poisoned")
+            .iter()
+            .filter(|(_, hash)| !keep(hash))
+            .map(|(sid, _)| sid.clone())
+            .collect();
+        for sid in &sids {
+            self.end(sid).await;
+        }
+        sids.len()
+    }
+
+    /// Adds a connection to the session `sid`, which this proxy remembers.
+    fn enter(&self, sid: String) -> Result<(Membership, String), Refusal> {
         let mut entries = self.entries.lock().expect("not poisoned");
         let entry = entries.get_mut(&sid).ok_or(Refusal::Ended)?;
         entry.connections += 1;
@@ -313,6 +359,7 @@ impl Sessions {
     /// Ends the session `sid` in this proxy's memory only.
     fn end_here(&self, sid: &str) {
         self.entries.lock().expect("not poisoned").remove(sid);
+        self.opened_by.lock().expect("not poisoned").remove(sid);
     }
 
     /// The role, database and end of the session `sid`, from memory or else the state database.
@@ -415,6 +462,7 @@ impl Sessions {
             let mut entries = sessions.entries.lock().expect("not poisoned");
             if entries.get(&sid).is_some_and(|e| e.generation == generation) {
                 entries.remove(&sid);
+                sessions.opened_by.lock().expect("not poisoned").remove(&sid);
             }
         });
     }
@@ -508,8 +556,8 @@ fn token_kid(token: &str) -> Option<String> {
     header["kid"].as_str().map(str::to_string)
 }
 
-/// A random version 4 UUID.
-fn new_sid() -> String {
+/// A random version 4 UUID, the sid of a new session.
+pub(crate) fn new_sid() -> String {
     let hex = random_hex(16);
     let variant = ["8", "9", "a", "b"][usize::from_str_radix(&hex[16..17], 16).expect("hex") % 4];
     format!(
@@ -554,6 +602,21 @@ mod tests {
         let (second, _) = sessions.join(Some(&claims.sid), "alice", "shop").await.unwrap();
         assert_eq!(second.sid(), first.sid());
         assert_eq!(sessions.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn ends_the_sessions_of_an_access_token_taken_away() {
+        let sessions = Sessions::new(short());
+        let (kept, _) = sessions.open(&new_sid(), "kiosk", "shop", Some([1; 32])).await.unwrap();
+        let (mut gone, _) = sessions.open(&new_sid(), "kiosk", "shop", Some([2; 32])).await.unwrap();
+        let (plain, _) = sessions.join(None, "alice", "shop").await.unwrap();
+        assert_eq!(sessions.len(), 3);
+        assert_eq!(sessions.end_opened_by(|hash| *hash == [1; 32]).await, 1);
+        assert!(gone.ended.changed().await.is_err());
+        assert_eq!(sessions.len(), 2);
+        assert!(sessions.renew(&kept).is_some() && sessions.renew(&plain).is_some());
+        // Nothing left to end the second time.
+        assert_eq!(sessions.end_opened_by(|hash| *hash == [1; 32]).await, 0);
     }
 
     #[tokio::test]

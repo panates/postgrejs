@@ -22,6 +22,7 @@
 //! A login goes to the server [`Upstreams`] names for its database. A cancel request goes to the
 //! server whose backend it names, or to every server when the relay does not know the backend.
 
+pub mod access;
 pub mod agents;
 pub mod client;
 mod der;
@@ -99,6 +100,10 @@ pub struct Config {
     /// login gets `28000`: through an agent on the database host, or to a server that trusts the
     /// proxy's address, it would admit anyone from the internet as any role.
     pub allow_passwordless: bool,
+    /// The access tokens the proxy made, read from `[access] tokens_file`: a login that presents one
+    /// gets in as its role without a password, through an agent that takes token logins. `None`
+    /// when no file is set, and every access token is then refused.
+    pub access_tokens: Option<Arc<access::AccessTokens>>,
 }
 
 /// The subprotocol a client asks for to speak to this relay, and the one the relay chooses.
@@ -150,8 +155,9 @@ pub async fn serve_with(listener: TcpListener, config: Config, sessions: Arc<Ses
     serve_live(listener, config, sessions, live).await
 }
 
-/// [`serve_with`] with origins and a certificate the caller can change while it runs, through
-/// `live`. `config.origins` and `config.tls` are not read: `live` holds them.
+/// [`serve_with`] with origins, a certificate and access tokens the caller can change while it
+/// runs, through `live`. `config.origins`, `config.tls` and `config.access_tokens` are not read:
+/// `live` holds them.
 pub async fn serve_live(
     listener: TcpListener,
     config: Config,
@@ -281,12 +287,15 @@ struct LiveSettings {
     /// When the certificate served expires, in Unix seconds, as its owner last said.
     expiry: Option<u64>,
     client_addresses: ClientAddresses,
+    access_tokens: Option<Arc<access::AccessTokens>>,
 }
 
 impl Live {
-    /// The origins and certificate of `config`, as the relay starts with them.
+    /// The origins, certificate and access tokens of `config`, as the relay starts with them.
     pub fn new(config: &Config) -> Self {
-        Self::with(config.origins.clone(), config.tls.clone())
+        let live = Self::with(config.origins.clone(), config.tls.clone());
+        live.set_access_tokens(config.access_tokens.clone());
+        live
     }
 
     /// These origins and this certificate. The agents' listener, which no browser reaches, uses
@@ -298,6 +307,7 @@ impl Live {
                 tls: tls.map(TlsAcceptor::from),
                 expiry: None,
                 client_addresses: ClientAddresses::default(),
+                access_tokens: None,
             })),
             limiter: Limiter::new(),
             stats: Arc::default(),
@@ -312,6 +322,18 @@ impl Live {
 
     fn client_addresses(&self) -> ClientAddresses {
         self.inner.read().expect("not poisoned").client_addresses.clone()
+    }
+
+    /// Checks access tokens against these from the next login on; `None` refuses every one.
+    /// Sessions already opened with a token that is gone are not ended here: see
+    /// [`Sessions::end_opened_by`].
+    pub fn set_access_tokens(&self, tokens: Option<Arc<access::AccessTokens>>) {
+        self.inner.write().expect("not poisoned").access_tokens = tokens;
+    }
+
+    /// The access tokens logins are checked against.
+    pub fn access_tokens(&self) -> Option<Arc<access::AccessTokens>> {
+        self.inner.read().expect("not poisoned").access_tokens.clone()
     }
 
     /// Applies these limits from the next connection on (see [`limits`]).
@@ -475,11 +497,13 @@ async fn handle(
     tokio::spawn(async move {
         let result = match upgraded.await {
             Ok(ws) => {
+                let access_tokens = shared.live.access_tokens();
                 let route = Route {
                     upstreams: &shared.config.upstreams,
                     agents: &shared.config.agents,
                     keys: &shared.keys,
                     allow_passwordless: shared.config.allow_passwordless,
+                    access_tokens: access_tokens.as_deref(),
                     limiter: &shared.live.limiter,
                     stats: &shared.live.stats,
                 };
@@ -521,6 +545,9 @@ fn subprotocols<B>(req: &Request<B>) -> (bool, Option<String>) {
 struct Pending {
     startup: Startup,
     joining: Option<String>,
+    /// For a login with an access token, the sid its ticket named and the token's SHA-256: the
+    /// session it opens once it is in.
+    opening: Option<(String, [u8; 32])>,
 }
 
 /// Where a connection may go: the servers by database, and the backends with a connection on this
@@ -533,6 +560,8 @@ pub struct Route<'a> {
     /// Whether a login the server lets in without a password may go on (see
     /// [`Config::allow_passwordless`]).
     pub allow_passwordless: bool,
+    /// The access tokens a login may present (see [`Config::access_tokens`]).
+    pub access_tokens: Option<&'a access::AccessTokens>,
     /// What counts each role's connections against its limit.
     pub limiter: &'a Arc<Limiter>,
     /// What counts the bytes relayed.
@@ -592,13 +621,39 @@ where
 {
     ws.set_auto_close(true);
     ws.set_auto_pong(true);
-    let Some((first, received)) = read_first_message(&mut ws).await? else {
+    let Some((first, mut received)) = read_first_message(&mut ws).await? else {
         return Ok(());
     };
     route.stats.add_to_server(received.len());
     let (pending, upstream, _slot) = match first {
-        FirstMessage::Startup(startup) => {
-            let Some(upstream) = route.target(&startup.database) else {
+        FirstMessage::Startup(mut startup) => {
+            // An access token comes out of the message whatever becomes of the login: no server
+            // ever sees it. Beside a gateway token it is not needed, and is ignored.
+            let presented = take_access_token(&mut received)?;
+            let opening = match presented {
+                Some(access) if token.is_none() => match admit_access(&route, &access, &mut startup, &mut received) {
+                    Ok(hash) => Some(hash),
+                    Err(why) => return refuse_access(&mut ws, id, &startup, &why).await,
+                },
+                _ => None,
+            };
+            let target = match (opening, &token) {
+                // Only a token login gets a role in without its password.
+                (Some(_), _) => route.agents.pick_token_login(&startup.database).map(Target::Agent),
+                // A session opened with an access token has no password to fall back to, so a
+                // gateway token prefers an agent that takes token logins too.
+                (None, Some(_)) => route
+                    .agents
+                    .pick_token_login(&startup.database)
+                    .map(Target::Agent)
+                    .or_else(|| route.target(&startup.database)),
+                (None, None) => route.target(&startup.database),
+            };
+            if opening.is_some() && target.is_none() {
+                let why = format!("no agent that takes token logins serves database {}", startup.database);
+                return refuse_access(&mut ws, id, &startup, &why).await;
+            }
+            let Some(upstream) = target else {
                 let database = &startup.database;
                 event!(
                     Warn, "unknown_database", { connection: id, role: startup.user, database: database },
@@ -667,7 +722,16 @@ where
                 }
                 Some(Ok(claims)) => Some(claims.sid),
             };
-            (Some(Pending { startup, joining }), upstream, Some(slot))
+            let opening = opening.map(|hash| (session::new_sid(), hash));
+            (
+                Some(Pending {
+                    startup,
+                    joining,
+                    opening,
+                }),
+                upstream,
+                Some(slot),
+            )
         }
         FirstMessage::Cancel(key) => {
             event!(Info, "cancel_request", { connection: id }, "connection {id} is a cancel request");
@@ -683,6 +747,24 @@ where
     // and logs in through the agent's usual route instead.
     let mut preread = None;
     let connected = match (&pending, &upstream) {
+        // An access token's login has no password to fall back to.
+        (
+            Some(Pending {
+                opening: Some((sid, _)),
+                startup,
+                ..
+            }),
+            Target::Agent(link),
+        ) => match oauth::token_login(link, &received, sid).await {
+            Ok(login) => {
+                preread = Some(login.preread);
+                Ok((login.read, login.write))
+            }
+            Err(why) => {
+                let why = format!("the token login through agent {} failed: {why}", link.name);
+                return refuse_access(&mut ws, id, startup, &why).await;
+            }
+        },
         (Some(Pending { joining: Some(sid), .. }), Target::Agent(link)) if link.token_logins => {
             match oauth::token_login(link, &received, sid).await {
                 Ok(login) => {
@@ -769,6 +851,82 @@ where
         }
     };
     outbound.and(inbound)
+}
+
+/// Takes the access token out of the first message at the start of `received`, if it has one.
+fn take_access_token(received: &mut Vec<u8>) -> Result<Option<String>, Error> {
+    let len = first_message_len(received)?.expect("a whole first message was read");
+    let Some((token, message)) = wire::take_access_token(&received[..len])? else {
+        return Ok(None);
+    };
+    received.splice(..len, message);
+    Ok(Some(token))
+}
+
+/// Checks an access token against `route`'s, and makes the login the role it was made for:
+/// `startup` and the first message in `received` name that role from here on, and the database
+/// it names, or the role's own when it names none. Returns the token's SHA-256.
+///
+/// # Errors
+///
+/// Why the token gets no login, for the log.
+fn admit_access(
+    route: &Route<'_>,
+    token: &str,
+    startup: &mut Startup,
+    received: &mut Vec<u8>,
+) -> Result<[u8; 32], String> {
+    let Some(tokens) = route.access_tokens else {
+        return Err("an access token, and no access token file is set ([access] tokens_file)".into());
+    };
+    let role = tokens
+        .find(token)
+        .map(|g| g.role.clone())
+        .ok_or(access::Refusal::Unknown.to_string())?;
+    let database = match startup.database.as_str() {
+        "" => role.clone(),
+        named => named.to_string(),
+    };
+    tokens
+        .check(token, &database, access::today())
+        .map_err(|refusal| match refusal {
+            access::Refusal::Database => format!("the access token does not admit database {database}"),
+            other => other.to_string(),
+        })?;
+    if !startup.user.is_empty() && startup.user != role {
+        return Err(format!(
+            "the access token is for role {role}, and the login names {}",
+            startup.user
+        ));
+    }
+    let len = first_message_len(received)
+        .map_err(|e| e.to_string())?
+        .expect("a whole first message was read");
+    let message = wire::with_user(&received[..len], &role).map_err(|e| e.to_string())?;
+    received.splice(..len, message);
+    *startup = Startup { user: role, database };
+    Ok(access::hash(token))
+}
+
+/// Ends a login whose access token gets it nowhere: the client gets `28000`, and the log says
+/// why, never the token itself.
+async fn refuse_access<S>(ws: &mut WebSocket<S>, id: u64, startup: &Startup, why: &str) -> Result<(), Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let Startup { user, database } = startup;
+    event!(
+        Warn, "access_token_refused", { connection: id, role: user, database: database, reason: why },
+        "connection {id} refused: {why}"
+    );
+    let _ = ws
+        .write_frame(Frame::binary(Payload::Owned(error_response(
+            "28000",
+            "access token refused",
+        ))))
+        .await;
+    let _ = ws.write_frame(Frame::close(1000, b"")).await;
+    Ok(())
 }
 
 /// Sends a cancel request this relay has no record of to every server, and closes the WebSocket
@@ -1109,7 +1267,11 @@ impl<W: AsyncWrite + Unpin> Outbound<W> {
     async fn at_boundary(&mut self, writer: &mut Writer<W>, kind: Option<u8>) -> Result<Next, Error> {
         let id = self.id;
         if let Some(outcome) = kind.and_then(login_outcome)
-            && let Some(Pending { startup, joining }) = self.pending.take()
+            && let Some(Pending {
+                startup,
+                joining,
+                opening,
+            }) = self.pending.take()
         {
             let Startup { user, database } = startup;
             if outcome == Login::Failed {
@@ -1119,7 +1281,12 @@ impl<W: AsyncWrite + Unpin> Outbound<W> {
                 );
                 return Ok(Next::Continue);
             }
-            let (membership, token) = match self.sessions.join(joining.as_deref(), &user, &database).await {
+            let with_access_token = opening.is_some();
+            let joined = match opening {
+                Some((sid, hash)) => self.sessions.open(&sid, &user, &database, Some(hash)).await,
+                None => self.sessions.join(joining.as_deref(), &user, &database).await,
+            };
+            let (membership, token) = match joined {
                 Ok(joined) => joined,
                 Err(refusal) => {
                     event!(
@@ -1131,10 +1298,17 @@ impl<W: AsyncWrite + Unpin> Outbound<W> {
                 }
             };
             let sid = membership.sid();
-            event!(
-                Info, "login", { connection: id, role: user, database: database, session: sid },
-                "connection {id} logged in as {user} to {database}, session {sid}"
-            );
+            if with_access_token {
+                event!(
+                    Info, "login", { connection: id, role: user, database: database, session: sid, access_token: true },
+                    "connection {id} logged in as {user} to {database} with an access token, session {sid}"
+                );
+            } else {
+                event!(
+                    Info, "login", { connection: id, role: user, database: database, session: sid },
+                    "connection {id} logged in as {user} to {database}, session {sid}"
+                );
+            }
             let _ = self.joined.set(membership.sid().to_string());
             self.membership = Some(membership);
             self.send_token(writer, &token).await?;

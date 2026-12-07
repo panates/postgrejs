@@ -81,16 +81,12 @@ impl Agents {
     /// the fewest connections open. `None` when no agent serves it, and once this proxy is
     /// shutting down.
     pub fn pick(&self, database: &str) -> Option<Arc<AgentLink>> {
-        if *self.leaving.borrow() {
-            return None;
-        }
-        self.links
-            .lock()
-            .expect("not poisoned")
-            .iter()
-            .filter(|l| l.serves(database))
-            .min_by_key(|l| l.open.load(Ordering::Relaxed))
-            .cloned()
+        self.pick_where(database, |_| true)
+    }
+
+    /// [`Self::pick`] among the agents that take token logins.
+    pub fn pick_token_login(&self, database: &str) -> Option<Arc<AgentLink>> {
+        self.pick_where(database, |l| l.token_logins)
     }
 
     /// Sets the address this proxy advertises, which each `welcome` names.
@@ -189,6 +185,19 @@ impl Agents {
             Some(grant) => refused(grant, databases),
             None => databases.iter().map(|d| d.name.clone()).collect(),
         }
+    }
+
+    fn pick_where(&self, database: &str, also: impl Fn(&AgentLink) -> bool) -> Option<Arc<AgentLink>> {
+        if *self.leaving.borrow() {
+            return None;
+        }
+        self.links
+            .lock()
+            .expect("not poisoned")
+            .iter()
+            .filter(|l| l.serves(database) && also(l))
+            .min_by_key(|l| l.open.load(Ordering::Relaxed))
+            .cloned()
     }
 }
 

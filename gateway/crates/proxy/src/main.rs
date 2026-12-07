@@ -22,7 +22,7 @@ use postgrejs_gateway_core::log::{self, Level};
 use postgrejs_gateway_core::session::Sessions;
 use postgrejs_gateway_core::state::StateDb;
 use postgrejs_gateway_core::tunnel::{TunnelSettings, serve_agents};
-use postgrejs_gateway_core::{Config, Live, Origins, event, monitor, peers, serve_live, session, tls};
+use postgrejs_gateway_core::{Config, Live, Origins, access, event, monitor, peers, serve_live, session, tls};
 use postgrejs_gateway_protocol::keys::{self, Keys};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -30,8 +30,14 @@ use tokio::sync::watch;
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = Args::parse();
-    if let Some(Command::AgentKey { databases }) = &args.command {
-        return agent_key(databases);
+    match &args.command {
+        Some(Command::AgentKey { databases }) => return agent_key(databases),
+        Some(Command::AccessToken {
+            role,
+            databases,
+            expires,
+        }) => return access_token(role, databases, expires.as_deref()),
+        None => {}
     }
     let settings = match config::load(&args) {
         Ok(settings) => settings,
@@ -114,6 +120,12 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
             max_lifetime: settings.session_lifetime,
         },
         allow_passwordless: settings.allow_passwordless,
+        access_tokens: match &settings.access_tokens_file {
+            Some(path) => Some(Arc::new(
+                config::read_access_tokens(path).map_err(|errors| errors.join("; "))?,
+            )),
+            None => None,
+        },
     };
     if settings.allow_passwordless {
         event!(
@@ -213,6 +225,7 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
             agents: agents.clone(),
             agents_live,
             interval,
+            sessions: sessions.clone(),
         },
     );
     tokio::select! {
@@ -392,6 +405,7 @@ fn apply(current: &mut Settings, next: &Settings, running: &Running) {
         agents,
         agents_live,
         interval,
+        sessions,
     } = running;
     for name in next.needs_restart(current) {
         event!(
@@ -435,6 +449,10 @@ fn apply(current: &mut Settings, next: &Settings, running: &Running) {
             current_agents.tls = next_agents.tls.clone();
         }
     }
+    if next.access_tokens_file.is_some() || current.access_tokens_file.is_some() {
+        reload_access_tokens(next, live, sessions);
+    }
+    current.access_tokens_file = next.access_tokens_file.clone();
     if next.client_addresses != current.client_addresses {
         live.set_client_addresses(next.client_addresses.clone());
         current.client_addresses = next.client_addresses.clone();
@@ -469,6 +487,38 @@ struct Running {
     agents_live: Option<Live>,
     /// The monitors' interval.
     interval: watch::Sender<std::time::Duration>,
+    /// The sessions, of which those opened with an access token that is gone are ended.
+    sessions: Arc<Sessions>,
+}
+
+/// Reads the access token file of `next` again, even when its name is the same, and ends the
+/// sessions this proxy opened with a token that is no longer in it. A file that cannot be read
+/// leaves the tokens as they were.
+fn reload_access_tokens(next: &Settings, live: &Live, sessions: &Arc<Sessions>) {
+    let tokens = match &next.access_tokens_file {
+        Some(path) => match config::read_access_tokens(path) {
+            Ok(tokens) => Some(Arc::new(tokens)),
+            Err(errors) => {
+                for e in &errors {
+                    event!(Error, "reload_failed", { error: e }, "reload: {e}");
+                }
+                return;
+            }
+        },
+        None => None,
+    };
+    let count = tokens.as_ref().map_or(0, |t| t.len());
+    live.set_access_tokens(tokens.clone());
+    let sessions = sessions.clone();
+    tokio::spawn(async move {
+        let ended = sessions
+            .end_opened_by(|hash| tokens.as_ref().is_some_and(|t| t.contains_hash(hash)))
+            .await;
+        event!(
+            Info, "access_tokens_reloaded", { tokens: count, ended: ended },
+            "reload: {count} access tokens; ended {ended} sessions opened with a token no longer in the file"
+        );
+    });
 }
 
 /// Binds the agents' listener and serves it in the background. Returns its certificate, for a
@@ -535,6 +585,32 @@ fn agent_key(databases: &[String]) -> ExitCode {
     eprintln!("The key, for the agent (PGAGENT_KEY or its key_file); keep it secret:");
     println!("{key}");
     eprintln!("The line for the proxy's registration key file:");
+    println!("{line}");
+    ExitCode::SUCCESS
+}
+
+/// Prints a new access token for `role` and the line of the access token file that admits it to
+/// `databases` until `expires`.
+fn access_token(role: &str, databases: &[String], expires: Option<&str>) -> ExitCode {
+    let expires = match expires.map(|e| access::parse_expiry(e, access::today())).transpose() {
+        Ok(expires) => expires,
+        Err(e) => {
+            eprintln!("--expires: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let names: Vec<&str> = databases.iter().map(String::as_str).collect();
+    let token = access::generate();
+    let line = access::file_line(&token, role, &names, expires);
+    if let Err(errors) = access::AccessTokens::parse(&line) {
+        for e in errors {
+            eprintln!("{}", e.trim_start_matches("line 1: "));
+        }
+        return ExitCode::FAILURE;
+    }
+    eprintln!("The token, for the application (the postgrejs.access_token startup parameter); keep it secret:");
+    println!("{token}");
+    eprintln!("The line for the proxy's access token file:");
     println!("{line}");
     ExitCode::SUCCESS
 }

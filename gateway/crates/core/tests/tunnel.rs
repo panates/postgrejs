@@ -13,14 +13,15 @@ use common::{
 };
 use fastwebsockets::{Frame, OpCode};
 use futures_util::StreamExt;
+use postgrejs_gateway_core::access::{self, AccessTokens};
 use postgrejs_gateway_core::agents::Agents;
 use postgrejs_gateway_core::session::Sessions;
 use postgrejs_gateway_core::tunnel::{
     TunnelSettings, byte_stream, receive, send as send_message, serve_agents, yamux_config,
 };
-use postgrejs_gateway_core::wire::{first_message_len, take_ticket};
+use postgrejs_gateway_core::wire::{ACCESS_TOKEN_PARAMETER, first_message_len, take_ticket};
 use postgrejs_gateway_core::{
-    CLOSE_SESSION_ENDED, Config, Live, Origins, SUBPROTOCOL, TOKEN_SUBPROTOCOL_PREFIX, Upstreams, serve_with,
+    CLOSE_SESSION_ENDED, Config, Live, Origins, SUBPROTOCOL, TOKEN_SUBPROTOCOL_PREFIX, Upstreams, serve_live,
 };
 use postgrejs_gateway_protocol::TUNNEL_SUBPROTOCOL;
 use postgrejs_gateway_protocol::control::{Database, Decoder, Message, ServerRole};
@@ -40,6 +41,9 @@ struct Proxy {
     key: String,
     /// How often the agents are asked about roles.
     role_checks: watch::Sender<Duration>,
+    /// The relay's live settings, the access tokens among them.
+    live: Live,
+    sessions: Arc<Sessions>,
 }
 
 async fn proxy(upstreams: Upstreams, settings: TunnelSettings) -> Proxy {
@@ -49,6 +53,22 @@ async fn proxy(upstreams: Upstreams, settings: TunnelSettings) -> Proxy {
 /// [`proxy`], refusing a login the server lets in without a password unless
 /// `allow_passwordless`.
 async fn proxy_with(upstreams: Upstreams, settings: TunnelSettings, allow_passwordless: bool) -> Proxy {
+    proxy_from(upstreams, settings, allow_passwordless, None).await
+}
+
+/// A proxy with no upstreams that takes the access tokens of `file`, a token file's text, and
+/// refuses passwordless logins.
+async fn proxy_with_access(file: &str) -> Proxy {
+    let tokens = AccessTokens::parse(file).unwrap();
+    proxy_from(Upstreams::new(), TunnelSettings::default(), false, Some(tokens)).await
+}
+
+async fn proxy_from(
+    upstreams: Upstreams,
+    settings: TunnelSettings,
+    allow_passwordless: bool,
+    access_tokens: Option<AccessTokens>,
+) -> Proxy {
     let key = generate();
     let keys = Keys::parse(&file_line(&key, &["shop", "accounting"])).unwrap();
     let agents = Agents::new(keys);
@@ -70,15 +90,19 @@ async fn proxy_with(upstreams: Upstreams, settings: TunnelSettings, allow_passwo
         upstreams,
         agents: agents.clone(),
         allow_passwordless,
+        access_tokens: access_tokens.map(Arc::new),
         ..config(String::new())
     };
-    tokio::spawn(serve_with(listener, config, sessions));
+    let live = Live::new(&config);
+    tokio::spawn(serve_live(listener, config, sessions.clone(), live.clone()));
     Proxy {
         relay,
         tunnel,
         agents,
         key,
         role_checks,
+        live,
+        sessions,
     }
 }
 
@@ -643,4 +667,228 @@ async fn sends_no_ticket_to_an_agent_without_token_logins() {
     let _client = with_token(&proxy, &token).await;
     let mut stream = agent.next_stream().await;
     assert_eq!(first_message(&mut stream).await, startup_message("alice", Some("shop")));
+}
+
+/// A `StartupMessage` of protocol 3.0 with these parameters, in this order.
+fn startup_with(params: &[(&str, &str)]) -> Vec<u8> {
+    let mut body = 196_608u32.to_be_bytes().to_vec();
+    for (k, v) in params {
+        body.extend_from_slice(k.as_bytes());
+        body.push(0);
+        body.extend_from_slice(v.as_bytes());
+        body.push(0);
+    }
+    body.push(0);
+    let mut msg = ((body.len() + 4) as u32).to_be_bytes().to_vec();
+    msg.extend(body);
+    msg
+}
+
+/// A new token for `role`, and the access token file line that admits it to `databases`.
+fn access_token(role: &str, databases: &[&str], expires: Option<i64>) -> (String, String) {
+    let token = access::generate();
+    let line = access::file_line(&token, role, databases, expires);
+    (token, line)
+}
+
+/// Reads the `ErrorResponse` a refused login gets, and the close frame after it, and returns
+/// the error's SQLSTATE.
+async fn refusal_code(client: &mut common::Client) -> String {
+    let messages = read_messages(client, 1).await;
+    assert_eq!(messages[0].0, b'E');
+    let fields = String::from_utf8_lossy(&messages[0].1).into_owned();
+    let frame = timeout(WAIT, client.read_frame()).await.unwrap().unwrap();
+    assert_eq!(frame.opcode, OpCode::Close);
+    let code = fields.split('\0').find_map(|f| f.strip_prefix('C')).unwrap();
+    code.to_string()
+}
+
+/// A login that presents an access token and names no role goes through the agent's token
+/// route as the token's role, without the access token, and gets a session as any login does.
+#[tokio::test]
+async fn logs_in_with_an_access_token_as_its_role() {
+    let (token, line) = access_token("kiosk", &["shop"], None);
+    let proxy = proxy_with_access(&line).await;
+    let mut agent = FakeAgent::connect(&proxy).await;
+    agent.hello_with(1, &["shop"], true).await;
+
+    let (mut client, _) = connect_with_protocols(proxy.relay, &[SUBPROTOCOL]).await;
+    let startup = startup_with(&[("database", "shop"), (ACCESS_TOKEN_PARAMETER, &token)]);
+    send(&mut client, &startup).await;
+    let mut stream = agent.next_stream().await;
+    let ticketed = take_ticket(&first_message(&mut stream).await).unwrap().unwrap();
+    assert_eq!(
+        ticketed.message,
+        startup_with(&[("database", "shop"), ("user", "kiosk")]),
+        "the role filled in, the access token gone"
+    );
+
+    write(&mut stream, &oauth_request()).await;
+    let (kind, body) = client_message(&mut stream).await;
+    assert_eq!(kind, b'p');
+    assert!(body.ends_with(format!("auth=Bearer {}\x01\x01", ticketed.ticket).as_bytes()));
+    write(&mut stream, &common::login_ok()).await;
+    let messages = read_messages(&mut client, 5).await;
+    assert_eq!(messages[0], (b'R', vec![0, 0, 0, 0]));
+    let gateway_token = common::token_of(&messages[3].1).unwrap();
+    assert_eq!(messages[4].0, b'Z');
+    assert_eq!(proxy.sessions.len(), 1);
+
+    // The session it opened is the one the ticket named, and its token logs in again as kiosk.
+    let claims = proxy.sessions.check(&gateway_token).await.unwrap();
+    assert_eq!(claims.sid, ticketed.session);
+    assert_eq!((claims.sub.as_str(), claims.aud.as_str()), ("kiosk", "shop"));
+}
+
+/// Beside a gateway token an access token is not needed: it is taken out all the same, and the
+/// login rejoins the token's session.
+#[tokio::test]
+async fn takes_an_access_token_out_beside_a_gateway_token() {
+    let (access, line) = access_token("alice", &["shop"], None);
+    let proxy = proxy_with_access(&line).await;
+    let mut agent = FakeAgent::connect(&proxy).await;
+    agent.hello_with(1, &["shop"], true).await;
+    let (_first, token) = first_login(&proxy, &mut agent).await;
+
+    let presented = format!("{TOKEN_SUBPROTOCOL_PREFIX}{token}");
+    let (mut client, _) = connect_with_protocols(proxy.relay, &[SUBPROTOCOL, &presented]).await;
+    let startup = startup_with(&[
+        ("user", "alice"),
+        ("database", "shop"),
+        (ACCESS_TOKEN_PARAMETER, &access),
+    ]);
+    send(&mut client, &startup).await;
+    let mut stream = agent.next_stream().await;
+    let ticketed = take_ticket(&first_message(&mut stream).await).unwrap().unwrap();
+    assert_eq!(ticketed.message, startup_message("alice", Some("shop")));
+    let claims = proxy.sessions.check(&token).await.unwrap();
+    assert_eq!(ticketed.session, claims.sid);
+}
+
+/// Every access token that cannot get its login gets `28000` before any server sees it: one not
+/// in the file, one past its last day, one for another database, one for another role than the
+/// login names, and one for a database no agent with token logins serves.
+#[tokio::test]
+async fn refuses_access_tokens_it_cannot_admit() {
+    let today = access::today();
+    let (good, good_line) = access_token("kiosk", &["shop", "accounting"], Some(today));
+    let (expired, expired_line) = access_token("kiosk", &["shop"], Some(today - 1));
+    let (narrow, narrow_line) = access_token("kiosk", &["accounting"], None);
+    let proxy = proxy_with_access(&[good_line, expired_line, narrow_line].join("\n")).await;
+    let mut agent = FakeAgent::connect(&proxy).await;
+    agent.hello_with(1, &["shop"], true).await;
+    // accounting has an agent, but one that takes no token logins.
+    let mut other = FakeAgent::connect(&proxy).await;
+    other.hello(1, &["accounting"]).await;
+
+    let unknown = access::generate();
+    let cases: [(&str, Vec<(&str, &str)>); 5] = [
+        (
+            "unknown",
+            vec![("database", "shop"), (ACCESS_TOKEN_PARAMETER, &unknown)],
+        ),
+        (
+            "expired",
+            vec![("database", "shop"), (ACCESS_TOKEN_PARAMETER, &expired)],
+        ),
+        (
+            "database",
+            vec![("database", "shop"), (ACCESS_TOKEN_PARAMETER, &narrow)],
+        ),
+        (
+            "role",
+            vec![("user", "alice"), ("database", "shop"), (ACCESS_TOKEN_PARAMETER, &good)],
+        ),
+        (
+            "no agent",
+            vec![("database", "accounting"), (ACCESS_TOKEN_PARAMETER, &good)],
+        ),
+    ];
+    for (case, params) in cases {
+        let (mut client, _) = connect_with_protocols(proxy.relay, &[SUBPROTOCOL]).await;
+        send(&mut client, &startup_with(&params)).await;
+        assert_eq!(refusal_code(&mut client).await, "28000", "{case}");
+    }
+    // Not one of them reached an agent.
+    assert!(timeout(Duration::from_millis(200), agent.streams.recv()).await.is_err());
+    assert!(timeout(Duration::from_millis(200), other.streams.recv()).await.is_err());
+
+    // The token that is good gets in, its last day included, and an empty user is its role.
+    let (mut client, _) = connect_with_protocols(proxy.relay, &[SUBPROTOCOL]).await;
+    let startup = startup_with(&[("user", ""), (ACCESS_TOKEN_PARAMETER, &good), ("database", "shop")]);
+    send(&mut client, &startup).await;
+    let mut stream = agent.next_stream().await;
+    let ticketed = take_ticket(&first_message(&mut stream).await).unwrap().unwrap();
+    assert_eq!(
+        ticketed.message,
+        startup_with(&[("user", "kiosk"), ("database", "shop")])
+    );
+
+    // Once the tokens are gone, it gets 28000 as well.
+    proxy.live.set_access_tokens(None);
+    let (mut client, _) = connect_with_protocols(proxy.relay, &[SUBPROTOCOL]).await;
+    send(&mut client, &startup).await;
+    assert_eq!(refusal_code(&mut client).await, "28000");
+}
+
+/// An access token's login that the token route does not get in has no password to fall back
+/// to: the client gets `28000`, and no second login is tried.
+#[tokio::test]
+async fn refuses_an_access_token_whose_token_login_fails() {
+    let (token, line) = access_token("kiosk", &["shop"], None);
+    let proxy = proxy_with_access(&line).await;
+    let mut agent = FakeAgent::connect(&proxy).await;
+    agent.hello_with(1, &["shop"], true).await;
+
+    let (mut client, _) = connect_with_protocols(proxy.relay, &[SUBPROTOCOL]).await;
+    send(
+        &mut client,
+        &startup_with(&[("database", "shop"), (ACCESS_TOKEN_PARAMETER, &token)]),
+    )
+    .await;
+    let mut stream = agent.next_stream().await;
+    first_message(&mut stream).await;
+    // The token route's pg_hba.conf line is not oauth.
+    write(&mut stream, &scram_request()).await;
+    assert_eq!(refusal_code(&mut client).await, "28000");
+    assert!(timeout(Duration::from_millis(200), agent.streams.recv()).await.is_err());
+    assert!(proxy.sessions.is_empty());
+}
+
+/// A session opened with an access token reconnects with its gateway token through an agent that
+/// takes token logins, even when an agent without them has fewer connections: the session has no
+/// password to fall back to.
+#[tokio::test]
+async fn reconnects_an_access_token_session_through_a_token_login() {
+    let (access, line) = access_token("kiosk", &["shop"], None);
+    let proxy = proxy_with_access(&line).await;
+    let mut agent = FakeAgent::connect(&proxy).await;
+    agent.hello_with(1, &["shop"], true).await;
+
+    let (mut client, _) = connect_with_protocols(proxy.relay, &[SUBPROTOCOL]).await;
+    send(
+        &mut client,
+        &startup_with(&[("database", "shop"), (ACCESS_TOKEN_PARAMETER, &access)]),
+    )
+    .await;
+    let mut stream = agent.next_stream().await;
+    let first = take_ticket(&first_message(&mut stream).await).unwrap().unwrap();
+    write(&mut stream, &oauth_request()).await;
+    client_message(&mut stream).await;
+    write(&mut stream, &common::login_ok()).await;
+    let messages = read_messages(&mut client, 5).await;
+    let token = common::token_of(&messages[3].1).unwrap();
+
+    // An agent without token logins, and with no connection open yet.
+    let mut plain = FakeAgent::connect(&proxy).await;
+    plain.hello(1, &["shop"]).await;
+    until_agents(&proxy.agents, 2).await;
+
+    let presented = format!("{TOKEN_SUBPROTOCOL_PREFIX}{token}");
+    let (mut again, _) = connect_with_protocols(proxy.relay, &[SUBPROTOCOL, &presented]).await;
+    send(&mut again, &startup_with(&[("user", "kiosk"), ("database", "shop")])).await;
+    let mut stream = agent.next_stream().await;
+    let ticketed = take_ticket(&first_message(&mut stream).await).unwrap().unwrap();
+    assert_eq!(ticketed.session, first.session);
+    assert!(timeout(Duration::from_millis(200), plain.streams.recv()).await.is_err());
 }

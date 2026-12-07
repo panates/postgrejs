@@ -52,6 +52,7 @@ pub fn config(upstream: String) -> Config {
         sessions: Default::default(),
         // The fake servers here let every login in, as a trusting PostgreSQL would.
         allow_passwordless: true,
+        access_tokens: None,
     }
 }
 

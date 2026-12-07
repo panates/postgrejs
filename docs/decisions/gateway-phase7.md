@@ -1,6 +1,6 @@
 # Gateway phase 7: logging in with an access token
 
-Status: decided on 2026-12-07, not built. As in the earlier phase pages, each section first
+Status: decided on 2026-12-07. Step 1 of the order of work is built (see "Built so far"). As in the earlier phase pages, each section first
 describes the problem and then what was chosen and why. The list at the end records the decisions
 themselves.
 
@@ -87,13 +87,16 @@ postgrejs-gateway access-token kiosk shop --expires 90d
 ```
 
 This prints a token, `pgat_` and 43 characters of base64url, and the line to add to the file
-`access_tokens_file` names. As with agents' registration keys, the file holds only the SHA-256 of
-each token, so it leaks nothing:
+`[access] tokens_file` names (`--access-tokens-file`, `PGGATEWAY_ACCESS_TOKENS_FILE`). As with
+agents' registration keys, the file holds only the SHA-256 of each token, so it leaks nothing:
 
 ```
-# sha256 of the token                                              role   databases  expires
-5c1e7a...9d  kiosk  shop  2027-03-07
+# sha256 of the token                                              role   databases        expires
+5c1e7a...9d  kiosk  shop,accounting  2027-03-07
 ```
+
+The databases are separated by commas, `*` for every one. The date is the last day the token works,
+in UTC, and may be left out.
 
 A token is revoked by deleting its line and sending the proxy `SIGHUP`, which also ends the
 sessions it opened. Every proxy needs the same file, as with registration keys. A table in the
@@ -155,11 +158,29 @@ server would keep the token as one, readable with `SHOW` for the whole session. 
 - **The access token in a subprotocol**, beside the gateway token. A large header is the first thing
   a balancer or a CDN breaks.
 
+## Built so far
+
+Step 1: the proxy's own tokens, the `[access]` section and `access-token`, and the login through
+the ticket route. A login with a gateway token as well as an access token rejoins the gateway
+token's session; the access token is taken out all the same.
+
+A reload ends the sessions opened with a token that is gone only on the proxy that opened them.
+The proxy remembers which token opened a session in its memory, not in the state database, so
+with several proxies a session opened on another one keeps running until it ends the usual way.
+Recording the token's hash in the state database would close that gap; it is left for when the
+tokens move there as well.
+
+Until step 3 is built nothing keeps a token from naming a superuser: `access-token postgres '*'`
+makes one that works. Step 1 must not be released on its own.
+
+A reconnect with the gateway token of such a session goes to an agent that takes token logins when
+one serves the database, since the session has no password to fall back to.
+
 ## Order of work
 
 Each step is one commit after the user approves it, as in the earlier phases.
 
-1. The proxy: `[access]` configuration, `access_tokens_file` and `postgrejs-gateway access-token`,
+1. The proxy: `[access]` configuration, `tokens_file` and `postgrejs-gateway access-token`,
    reading `postgrejs.access_token` from the startup, and a login through the ticket route without
    a session behind it. Tested with the proxy's own tokens against a fake agent and a fake server.
 2. Identity provider tokens: discovery, the JWKS cache and its rate limit, the claim checks.
@@ -183,7 +204,7 @@ same day:
 4. **Identity provider tokens:** one block per issuer, keys from its JWKS refreshed hourly and on an
    unknown `kid` at most once a minute, `RS256`, `ES256` and `EdDSA` only, and the role from a claim
    checked against an allowlist.
-5. **The proxy's tokens:** `postgrejs-gateway access-token`, hashes in `access_tokens_file`, revoked
+5. **The proxy's tokens:** `postgrejs-gateway access-token`, hashes in `[access] tokens_file`, revoked
    by deleting the line and `SIGHUP`.
 6. **Excluded roles:** never a superuser, nor a role with `REPLICATION` or `BYPASSRLS`, as the agent
    reports them.

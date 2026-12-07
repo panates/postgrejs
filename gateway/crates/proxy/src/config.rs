@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
+use postgrejs_gateway_core::access::AccessTokens;
 use postgrejs_gateway_core::client::ClientAddresses;
 use postgrejs_gateway_core::duration::{parse as duration, print as print_duration};
 use postgrejs_gateway_core::limits::Limits;
@@ -177,6 +178,13 @@ pub struct Args {
     #[arg(long, env = "PGGATEWAY_ALLOW_PASSWORDLESS")]
     pub allow_passwordless: bool,
 
+    /// The file of access tokens a login may present in place of a password: one line per token,
+    /// its SHA-256 in hex, the role, the databases (`*` for all) and an optional last day.
+    /// `postgrejs-gateway access-token` makes a token and its line. Such a login needs an agent
+    /// that takes token logins. Default: none, and every access token is refused.
+    #[arg(long, value_name = "FILE", env = "PGGATEWAY_ACCESS_TOKENS_FILE")]
+    pub access_tokens_file: Option<PathBuf>,
+
     /// How many connections one role may hold open on this proxy, logins in progress included.
     /// One more is refused with 53300. Default: no limit.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..), env = "PGGATEWAY_CONNECTIONS_PER_ROLE")]
@@ -215,6 +223,20 @@ pub enum Command {
         #[arg(required = true, value_name = "DATABASE")]
         databases: Vec<String>,
     },
+    /// Prints a new access token that logs in as `role` without a password, then the line that
+    /// admits it, for the access token file. The token goes to the application; the proxy needs
+    /// only the line.
+    AccessToken {
+        /// The role the token logs in as.
+        role: String,
+        /// The databases it may log in to, or `*` for all.
+        #[arg(required = true, value_name = "DATABASE")]
+        databases: Vec<String>,
+        /// When it stops working: a number of days, such as 90d, or the last day, such as
+        /// 2027-03-07 (UTC). Default: never.
+        #[arg(long, value_name = "WHEN")]
+        expires: Option<String>,
+    },
 }
 
 /// The settings in effect, after precedence and defaults.
@@ -242,6 +264,8 @@ pub struct Settings {
     /// Whether a login the server lets in without a password may go on, for every upstream and
     /// agent. It is read from `[agents]`, where the risk is greatest.
     pub allow_passwordless: bool,
+    /// The access token file, which a reload reads again.
+    pub access_tokens_file: Option<PathBuf>,
     /// The relay's limits, which a reload applies.
     pub limits: Limits,
     /// Where the metrics and health checks are served, when they are.
@@ -348,6 +372,9 @@ impl Settings {
                 .metrics_listen
                 .as_ref()
                 .map(|listen| PrintedMetrics { listen: listen.clone() }),
+            access: self.access_tokens_file.as_ref().map(|f| PrintedAccess {
+                tokens_file: f.display().to_string(),
+            }),
             agents: (self.agents.is_some() || self.allow_passwordless).then(|| {
                 let a = self.agents.as_ref();
                 PrintedAgents {
@@ -611,6 +638,15 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
             }
         }
     };
+    let access_tokens_file = args
+        .access_tokens_file
+        .clone()
+        .or(file.access.as_ref().and_then(|a| a.tokens_file.clone()));
+    if let Some(path) = &access_tokens_file
+        && let Err(e) = read_access_tokens(path)
+    {
+        errors.extend(e);
+    }
     let agents = match (agents_listen, keys_file) {
         (Some(listen), Some(registration_keys_file)) => {
             if let Err(e) = read_keys(&registration_keys_file) {
@@ -738,6 +774,7 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
         log_level: log_level.unwrap_or(Level::Info),
         agents,
         allow_passwordless: args.allow_passwordless || file_agents.and_then(|a| a.allow_passwordless).unwrap_or(false),
+        access_tokens_file,
         limits,
         metrics_listen: args
             .metrics_listen
@@ -758,6 +795,17 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
 pub fn read_keys(path: &Path) -> Result<Keys, Vec<String>> {
     let text = std::fs::read_to_string(path).map_err(|e| vec![format!("cannot read {}: {e}", path.display())])?;
     Keys::parse(&text).map_err(|errors| errors.into_iter().map(|e| format!("{}: {e}", path.display())).collect())
+}
+
+/// Reads an access token file.
+///
+/// # Errors
+///
+/// When it cannot be read, or a line is wrong, each error naming the file.
+pub fn read_access_tokens(path: &Path) -> Result<AccessTokens, Vec<String>> {
+    let text = std::fs::read_to_string(path).map_err(|e| vec![format!("cannot read {}: {e}", path.display())])?;
+    AccessTokens::parse(&text)
+        .map_err(|errors| errors.into_iter().map(|e| format!("{}: {e}", path.display())).collect())
 }
 
 /// Checks that `address` is a host and a port, such as `10.0.1.7:9443` or `[fd00::7]:9443`.
@@ -836,8 +884,15 @@ struct File {
     #[serde(default)]
     log: LogSection,
     agents: Option<AgentsSection>,
+    access: Option<AccessSection>,
     limits: Option<LimitsSection>,
     metrics: Option<MetricsSection>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct AccessSection {
+    tokens_file: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Default, Debug)]
@@ -942,9 +997,16 @@ struct Printed {
     #[serde(skip_serializing_if = "Option::is_none")]
     agents: Option<PrintedAgents>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    access: Option<PrintedAccess>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     limits: Option<PrintedLimits>,
     #[serde(skip_serializing_if = "Option::is_none")]
     metrics: Option<PrintedMetrics>,
+}
+
+#[derive(Serialize)]
+struct PrintedAccess {
+    tokens_file: String,
 }
 
 #[derive(Serialize)]

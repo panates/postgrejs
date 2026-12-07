@@ -396,6 +396,86 @@ pub fn take_ticket(msg: &[u8]) -> Result<Option<Ticketed>, ProtocolError> {
     }))
 }
 
+/// The `StartupMessage` parameter a client logs in with an access token through, in place of a
+/// password. The proxy takes it out before the message goes anywhere.
+pub const ACCESS_TOKEN_PARAMETER: &str = "postgrejs.access_token";
+
+/// The access token in `msg`, a complete `StartupMessage`, and the message without it, its length
+/// rewritten. `None` when it is not a `StartupMessage` or has no such parameter.
+///
+/// # Errors
+///
+/// When a `StartupMessage`'s parameters are not terminated.
+pub fn take_access_token(msg: &[u8]) -> Result<Option<(String, Vec<u8>)>, ProtocolError> {
+    let Ok(FirstMessage::Startup(_)) = parse_first_message(msg) else {
+        return Ok(None);
+    };
+    let mut token = None;
+    let kept = rebuild(msg, |name, value| {
+        if name == ACCESS_TOKEN_PARAMETER.as_bytes() {
+            token = Some(String::from_utf8_lossy(value).into_owned());
+            None
+        } else {
+            Some(value.to_vec())
+        }
+    })?;
+    Ok(token.map(|t| (t, kept)))
+}
+
+/// `msg`, a complete `StartupMessage`, with its `user` parameter set to `user`, added when it has
+/// none.
+///
+/// # Errors
+///
+/// When the parameters are not terminated, or the message would grow past [`MAX_FIRST_MESSAGE`].
+pub fn with_user(msg: &[u8], user: &str) -> Result<Vec<u8>, ProtocolError> {
+    let mut found = false;
+    let mut out = rebuild(msg, |name, value| {
+        if name == b"user" {
+            found = true;
+            Some(user.as_bytes().to_vec())
+        } else {
+            Some(value.to_vec())
+        }
+    })?;
+    if !found {
+        out.pop();
+        out.extend_from_slice(b"user\0");
+        out.extend_from_slice(user.as_bytes());
+        out.extend_from_slice(b"\0\0");
+    }
+    if out.len() > MAX_FIRST_MESSAGE {
+        return Err(ProtocolError("a startup message too long for its role"));
+    }
+    let len = (out.len() as u32).to_be_bytes();
+    out[..4].copy_from_slice(&len);
+    Ok(out)
+}
+
+/// `msg`, a complete `StartupMessage`, with each parameter's value replaced by what `map` returns
+/// for it, or left out where it returns `None`; its length rewritten.
+fn rebuild(msg: &[u8], mut map: impl FnMut(&[u8], &[u8]) -> Option<Vec<u8>>) -> Result<Vec<u8>, ProtocolError> {
+    let mut params = &msg[8..];
+    let mut out = msg[..8].to_vec();
+    loop {
+        let name = c_string(&mut params)?;
+        if name.is_empty() {
+            break;
+        }
+        let value = c_string(&mut params)?;
+        if let Some(value) = map(name, value) {
+            out.extend_from_slice(name);
+            out.push(0);
+            out.extend_from_slice(&value);
+            out.push(0);
+        }
+    }
+    out.push(0);
+    let len = (out.len() as u32).to_be_bytes();
+    out[..4].copy_from_slice(&len);
+    Ok(out)
+}
+
 /// Whether `msg`, a complete first message, is a `StartupMessage` that names
 /// [`TICKET_PARAMETER`] or [`SESSION_PARAMETER`]. Only a proxy may put them there: a client that
 /// sends one is trying to pick its own ticket.
@@ -702,5 +782,36 @@ mod tests {
         assert_eq!(offers_oauth(&[]), Ok(None));
         assert!(offers_oauth(&[b'R', 0, 0, 0, 3]).is_err());
         assert!(offers_oauth(&[b'R', 0, 0, 0, 4]).is_err());
+    }
+
+    #[test]
+    fn takes_the_access_token_out_and_fills_in_the_role() {
+        let v = 196_608;
+        let msg = startup(
+            &[
+                ("database", "shop"),
+                (ACCESS_TOKEN_PARAMETER, "pgat_x"),
+                ("application_name", "a"),
+            ],
+            v,
+        );
+        let (token, rest) = take_access_token(&msg).unwrap().unwrap();
+        assert_eq!(token, "pgat_x");
+        assert_eq!(rest, startup(&[("database", "shop"), ("application_name", "a")], v));
+        assert_eq!(first_message_len(&rest), Ok(Some(rest.len())));
+        assert_eq!(
+            with_user(&rest, "kiosk").unwrap(),
+            startup(&[("database", "shop"), ("application_name", "a"), ("user", "kiosk")], v)
+        );
+        let named = startup(&[("user", ""), ("database", "shop")], v);
+        assert_eq!(
+            with_user(&named, "kiosk").unwrap(),
+            startup(&[("user", "kiosk"), ("database", "shop")], v)
+        );
+        assert_eq!(take_access_token(&named), Ok(None));
+        let cancel = [&16u32.to_be_bytes()[..], &CANCEL_REQUEST.to_be_bytes(), &[0; 8]].concat();
+        assert_eq!(take_access_token(&cancel), Ok(None));
+        let long = startup(&[("database", "shop")], v);
+        assert!(with_user(&long, &"x".repeat(MAX_FIRST_MESSAGE)).is_err());
     }
 }
