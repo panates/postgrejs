@@ -1,7 +1,11 @@
 # The Rust workspace's scripts. rman's Cargo platform adds none of its own. They cover the
 # default members: crates/extension builds only against a PostgreSQL, in a CI job of its own.
+# lint builds the API docs too, because rustdoc's own lints (a broken intra-doc link, a bare URL)
+# run only there; clippy does not see them.
 run:
-  lint: cargo clippy --all-targets --locked -- -D warnings && cargo fmt --all --check
+  lint: >-
+    cargo clippy --all-targets --locked -- -D warnings && cargo fmt --all --check &&
+    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
   format: cargo fmt --all
   build: cargo build --release --locked
   clean: cargo clean

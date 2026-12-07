@@ -53,7 +53,7 @@ pub struct Args {
     #[arg(long, env = "PGGATEWAY_UPSTREAM")]
     pub upstream: Option<String>,
 
-    /// A web page origin allowed to connect, such as https://app.example.com. Repeat it for more
+    /// A web page origin allowed to connect, such as `https://app.example.com`. Repeat it for more
     /// than one, or give `*` to allow any page, for development only. Without it no browser can
     /// connect; clients that send no Origin header, which browsers always do, still can. The
     /// environment variable takes a comma-separated list.

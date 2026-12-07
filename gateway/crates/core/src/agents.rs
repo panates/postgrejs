@@ -361,9 +361,9 @@ impl fmt::Debug for Target {
     }
 }
 
-/// The reading half of a [`Conn`].
+/// The reading half of a connection [`Target::connect`] opens.
 pub type ConnRead = Box<dyn AsyncRead + Send + Unpin>;
-/// The writing half of a [`Conn`].
+/// The writing half of a connection [`Target::connect`] opens.
 pub type ConnWrite = Box<dyn AsyncWrite + Send + Unpin>;
 
 impl Target {
