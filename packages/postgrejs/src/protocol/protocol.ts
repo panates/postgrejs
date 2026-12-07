@@ -1,3 +1,5 @@
+import type { ProtocolNegotiation } from '../interfaces/protocol-negotiation.js';
+
 /**
  * The wire protocol itself: the message codes, the shapes each message
  * carries, and the version numbers the handshake negotiates.
@@ -233,16 +235,7 @@ export namespace Protocol {
   }
 
   /** The server does not speak the minor version that was asked for, and names the highest it does. */
-  export interface NegotiateProtocolVersionMessage {
-    /** Newest minor protocol version the server supports. */
-    supportedVersionMinor: number;
-    /**
-     * Startup packet options this client sent that the server didn't
-     * recognize - empty when the only mismatch is the protocol minor
-     * version itself.
-     */
-    unrecognizedOptions: string[];
-  }
+  export type NegotiateProtocolVersionMessage = ProtocolNegotiation;
 
   /** What the server resolved each parameter of a prepared statement to. */
   export interface ParameterDescriptionMessage {

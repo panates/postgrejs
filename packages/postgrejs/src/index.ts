@@ -28,6 +28,7 @@ export * from './interfaces/gateway.js';
 export * from './interfaces/pipeline-request.js';
 export * from './interfaces/pool-events.js';
 export * from './interfaces/prepared-statement-events.js';
+export * from './interfaces/protocol-negotiation.js';
 export * from './interfaces/query-options.js';
 export * from './interfaces/query-result.js';
 export * from './interfaces/script-execute-options.js';

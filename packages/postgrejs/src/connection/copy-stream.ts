@@ -61,7 +61,12 @@ export class CopyToStream extends Readable {
   protected _settled = false;
   protected _paused = false;
 
-  /** @param socket - The socket the copy is running on. */
+  /**
+   * Made by `Connection.copyTo()` and `copyFrom()`; an application does not call it.
+   *
+   * @param socket - The socket the copy is running on.
+   * @internal
+   */
   constructor(socket: PgSocket) {
     super();
     this._socket = socket;
@@ -70,6 +75,8 @@ export class CopyToStream extends Readable {
   /**
    * Handles the copy's backend messages. Passed straight to
    * PgSocket.sendQueryMessage() by IntlConnection.copyTo().
+   *
+   * @internal
    */
   readonly capture: CaptureCallback = (code, msg, done) => {
     switch (code) {
@@ -126,6 +133,8 @@ export class CopyToStream extends Readable {
    * Reports a failure that happened outside the message flow (the socket
    * dying, say). A no-op once the copy has already settled, so the normal
    * error path is never reported twice.
+   *
+   * @internal
    */
   fail(err: Error): void {
     if (this._settled) return;
@@ -215,7 +224,12 @@ export class CopyFromStream extends Writable {
   protected _copyEnded = false;
   protected _settled = false;
 
-  /** @param socket - The socket the copy is running on. */
+  /**
+   * Made by `Connection.copyTo()` and `copyFrom()`; an application does not call it.
+   *
+   * @param socket - The socket the copy is running on.
+   * @internal
+   */
   constructor(socket: PgSocket) {
     super();
     this._socket = socket;
@@ -224,6 +238,8 @@ export class CopyFromStream extends Writable {
   /**
    * Handles the copy's backend messages. Passed straight to
    * PgSocket.sendQueryMessage() by IntlConnection.copyFrom().
+   *
+   * @internal
    */
   readonly capture: CaptureCallback = (code, msg, done) => {
     switch (code) {
@@ -266,7 +282,11 @@ export class CopyFromStream extends Writable {
     });
   }
 
-  /** See CopyToStream.fail(). */
+  /**
+   * See CopyToStream.fail().
+   *
+   * @internal
+   */
   fail(err: Error): void {
     if (this._settled) return;
     this._settled = true;
