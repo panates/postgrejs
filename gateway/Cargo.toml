@@ -43,7 +43,7 @@ rustls-native-certs = "0.8.5"
 ring = "0.17.14"
 # The proxy's configuration file: TOML read into the same settings the flags fill.
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.156"
+serde_json = "1.0.157"
 # The state database's client. The relay itself never speaks to PostgreSQL through it.
 tokio-postgres = "0.7.19"
 # yamux for the agent tunnel's streams: tokio-native, with a cloneable handle to open streams from

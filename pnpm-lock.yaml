@@ -177,7 +177,7 @@ importers:
         version: 2.5.2(@eslint/js@10.0.1(eslint@10.13.0(supports-color@8.1.1)))(eslint-config-prettier@10.1.8(eslint@10.13.0(supports-color@8.1.1)))(eslint-plugin-import-x@4.17.1(@typescript-eslint/utils@8.72.0(eslint@10.13.0(supports-color@8.1.1))(supports-color@8.1.1)(typescript@6.0.3))(eslint@10.13.0(supports-color@8.1.1))(supports-color@8.1.1))(eslint-plugin-prettier@5.5.7(eslint-config-prettier@10.1.8(eslint@10.13.0(supports-color@8.1.1)))(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10))(eslint-plugin-security@4.2.0)(eslint-plugin-simple-import-sort@14.0.0(eslint@10.13.0(supports-color@8.1.1)))(eslint@10.13.0(supports-color@8.1.1))(globals@17.15.0)(typescript-eslint@8.72.0(eslint@10.13.0(supports-color@8.1.1))(supports-color@8.1.1)(typescript@6.0.3))(typescript@6.0.3)
       '@panates/rman-preset':
         specifier: ^2.2.4
-        version: 2.2.4(dpdm@4.3.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.47.5)
+        version: 2.2.4(dpdm@4.3.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.48.0)
       '@panates/tsconfig':
         specifier: ^2.1.10
         version: 2.1.10
@@ -212,8 +212,8 @@ importers:
         specifier: ^12.0.3
         version: 12.0.3
       rman:
-        specifier: ^2.47.5
-        version: 2.47.5
+        specifier: ^2.48.0
+        version: 2.48.0
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -1873,6 +1873,10 @@ packages:
     resolution: {integrity: sha512-paNr4LFIFPjeeSmwNYdrb8FafLLG/Cr2Af3GjbsHJ5CxIjH4r0c2emlmRdAtpPAieP1gRVzk6buBbVP5gBMGAg==}
     hasBin: true
 
+  js-yaml@5.5.1:
+    resolution: {integrity: sha512-yGfcrUmqLe9gF2XWYmoS05HHltnn8w+OW/F7EYBUXXTnqTRjOcliEcSQ/K4joI5ioKhwkAemxHAnxMNuwT5JLg==}
+    hasBin: true
+
   json-parse-even-better-errors@6.0.0:
     resolution: {integrity: sha512-2/8adwnK1/+Fdjyts4r6wSpfANWw8zdNhU9U/Llk59c6O+DjSisPWPykwoL8gZmocP9Dy64S7oie2g+Mia123A==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
@@ -2182,8 +2186,8 @@ packages:
     resolution: {integrity: sha512-g6QUff04oZpHs0eG5p83rFLhHeV00ug/Yf9nZM6fLeUrPguBTkTQOdpAWWspMh55TZfVQDPaN3NQJfbVRAxdIw==}
     engines: {iojs: '>=1.0.0', node: '>=0.10.0'}
 
-  rman@2.47.5:
-    resolution: {integrity: sha512-mpLlv/W1ZtH4bPe5R/WZNFZoixXMLHzKITShqvwEd87aeb4PHqQsNjqS4zpYOtzhfwZathiXXuVlwiARYUbPKQ==}
+  rman@2.48.0:
+    resolution: {integrity: sha512-cZDprwLzRY+77Y7OOJm1VBX4idg19epgfnAh2+tAKrTHobetqYjf3Gb1EdVytYBLEjrTuxin7ADeyGE+x67M1w==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -2955,13 +2959,13 @@ snapshots:
       eslint-plugin-simple-import-sort: 14.0.0(eslint@10.13.0(supports-color@8.1.1))
       globals: 17.15.0
 
-  '@panates/rman-preset@2.2.4(dpdm@4.3.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.47.5)':
+  '@panates/rman-preset@2.2.4(dpdm@4.3.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.48.0)':
     dependencies:
       '@npmcli/package-json': 8.0.0
       dpdm: 4.3.0
       eslint: 10.13.0(supports-color@8.1.1)
       prettier: 3.9.10
-      rman: 2.47.5
+      rman: 2.48.0
       tinyglobby: 0.2.17
 
   '@panates/tsconfig@2.1.10': {}
@@ -3842,6 +3846,10 @@ snapshots:
     dependencies:
       argparse: 3.0.3
 
+  js-yaml@5.5.1:
+    dependencies:
+      argparse: 3.0.3
+
   json-parse-even-better-errors@6.0.0: {}
 
   json-schema-traverse@0.4.1: {}
@@ -4162,7 +4170,7 @@ snapshots:
 
   reusify@1.1.0: {}
 
-  rman@2.47.5:
+  rman@2.48.0:
     dependencies:
       '@jsopen/objects': 2.3.4
       '@netlify/parse-npm-script': 0.1.2
@@ -4173,7 +4181,7 @@ snapshots:
       fast-glob: 3.3.3
       fast-tokenizer: 1.10.3
       ini: 7.0.0
-      js-yaml: 5.5.0
+      js-yaml: 5.5.1
       micromatch: 4.0.8
       power-tasks: 1.14.2
       semver: 7.8.6
