@@ -43,6 +43,9 @@ server, all in one throwaway container. Its arguments go to `cargo test`.
 that takes token logins through that module. It reads the same
 `PGGATEWAY_TEST_TOKEN_ROUTE` and `PGGATEWAY_TEST_VALIDATOR_*` variables as the
 Rust tests, so it needs such a server too.
+`pnpm run test:gateway:access` does the same, and the WebSocket tests log in
+with an access token the proxy made, for the plain role
+`postgrejs_test_access`, which the suite creates when it is missing.
 `gateway/crates/extension/` is the agent as a background worker inside
 PostgreSQL 18, built with pgrx. It is not one of the workspace's default
 members, so `cargo build`, `cargo test` and `rman run lint` leave it out. It

@@ -26,6 +26,7 @@ import { WorkerdSocket } from './workerd-socket.js';
    ended, 1008 that the token was for another role or database. */
 const GATEWAY_TOKEN_PARAMETER = 'postgrejs.gateway_token';
 const GATEWAY_SUBPROTOCOL = 'postgrejs.v1';
+const ACCESS_TOKEN_PARAMETER = 'postgrejs.access_token';
 const GATEWAY_TOKEN_PREFIX = 'postgrejs.token.';
 const CLOSE_SESSION_ENDED = 4003;
 const CLOSE_POLICY_VIOLATION = 1008;
@@ -191,6 +192,13 @@ export class PgSocket extends SafeEventEmitter {
         'TLS to PostgreSQL cannot be negotiated over a WebSocket relay; ' +
           'use a wss:// address for encryption and leave ssl, requireSSL and ' +
           "sslNegotiation: 'direct' unset",
+      );
+    if (
+      options.accessToken !== undefined &&
+      !hosts.every(h => isWebSocketHost(h.host))
+    )
+      throw new Error(
+        'accessToken is sent only to a postgrejs-gateway, a ws:// or wss:// host',
       );
     this._hosts = hosts;
     this._hostIndex = 0;
@@ -934,15 +942,41 @@ export class PgSocket extends SafeEventEmitter {
     socket.on('data', (data: Buffer) => this._handleData(data));
     socket.on('error', (err: SocketError) => this._handleError(err));
     socket.on('close', () => this._handleClose());
+    // A login that joins a gateway session needs no access token.
+    const accessToken = this._presentedToken
+      ? undefined
+      : this.options.accessToken;
+    if (typeof accessToken !== 'function') {
+      this._sendStartup(accessToken);
+      return;
+    }
+    (async (): Promise<void> => {
+      const token = await accessToken();
+      // Closed while the token was asked for.
+      if (this._socket === socket) this._sendStartup(token);
+    })().catch(err => this._handleError(err));
+  }
+
+  /**
+   * Sends the StartupMessage.
+   *
+   * @param accessToken - The access token to present to postgrejs-gateway,
+   *   when there is one.
+   */
+  protected _sendStartup(accessToken?: string): void {
     this._send(
       this._frontend.getStartupMessage(
         {
-          user: this.options.user || 'postgres',
+          // Left empty with an access token, whose role the gateway fills in.
+          user: this.options.user || '',
           database: this.options.database || '',
           application_name: this.options.applicationName || '',
           ...(this.options.replication
             ? { replication: this.options.replication }
             : undefined),
+          ...(accessToken === undefined
+            ? undefined
+            : { [ACCESS_TOKEN_PARAMETER]: accessToken }),
         },
         this.options.longCancelKey
           ? Protocol.VERSION_MINOR_LONG_CANCEL_KEY

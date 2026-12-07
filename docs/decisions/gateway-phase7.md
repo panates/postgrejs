@@ -227,6 +227,16 @@ Step 3: the excluded roles, as "Whom a token may become" above. Its limits:
 - An agent older than step 3 says nothing about `access_logins`, so it gets no access token
   logins at all, rather than ones it would not check.
 
+Step 4: the driver's `accessToken`, as "The driver" above. A string or a function; the function
+is asked at each login that presents no gateway token, so a login that joins a session does not
+ask for it, and one whose gateway token was refused asks again. With `accessToken` set, `user`
+is only what the configuration gives: `PGUSER` and the `postgres` default would name a role the
+token is not for. The proxy, for its part, gives a login that joins a session with its gateway
+token and names no role the session's role; before step 4 it refused one, which closed every
+reconnect of a driver that left `user` out. `pnpm run test:gateway:access` runs the suite as `test:gateway:token` does,
+with the WebSocket tests logged in as the plain role `postgrejs_test_access` with a token the
+proxy made, and no password; CI runs it in the gateway job after the token logins.
+
 ## Order of work
 
 Each step is one commit after the user approves it, as in the earlier phases.

@@ -16,6 +16,11 @@ export interface WsRelay {
   gateway: boolean;
   /** The gateway's lines about connections, other than their opening. */
   log: string[];
+  /**
+   * The access token the WebSocket tests log in with, under
+   * `test:gateway:access`; undefined otherwise.
+   */
+  accessToken?: string;
   close(): Promise<void>;
 }
 
@@ -34,7 +39,10 @@ export interface WsRelay {
  * the agent is the background worker of the `postgrejs_agent` extension,
  * which the server must preload: the relay points it at the proxy with
  * `ALTER SYSTEM` and sets its settings back on close
- * (`support/test-gateway.mjs --extension`).
+ * (`support/test-gateway.mjs --extension`). With `PGGATEWAY_ACCESS_TOKENS`
+ * as well, the relay creates the plain role {@link ACCESS_ROLE} and gives
+ * the proxy an access token for it, which the WebSocket tests log in with
+ * (`support/test-gateway.mjs --access`).
  * Without it, the relay is the simplest kind there is, in Node: one TCP
  * connection to PostgreSQL per WebSocket, bytes copied both ways unchanged.
  */
@@ -92,6 +100,10 @@ async function startGateway(
       keys,
     );
   } else args.push('--upstream', `${host}:${port}`);
+  let accessToken: string | undefined;
+  if (process.env.PGGATEWAY_ACCESS_TOKENS) {
+    accessToken = await accessTokenFile(bin, host, port, args);
+  }
   const { PGGATEWAY_TLS_CERT: cert, PGGATEWAY_TLS_KEY: tlsKey } = process.env;
   if (cert && tlsKey) args.push('--tls-cert', cert, '--tls-key', tlsKey);
   const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -112,6 +124,7 @@ async function startGateway(
     sessions: 0,
     gateway: true,
     log: [],
+    accessToken,
     close: async () => {
       if (agent) await stop(agent);
       if (worker)
@@ -230,6 +243,52 @@ async function startGateway(
     await Promise.race([registration, failed]);
   }
   return relay;
+}
+
+/**
+ * The role the WebSocket tests log in as with an access token. An access
+ * token never logs in as a superuser, so it is not the suite's own role.
+ */
+export const ACCESS_ROLE = 'postgrejs_test_access';
+
+/**
+ * Creates {@link ACCESS_ROLE} when it is missing, makes an access token for
+ * it with the gateway's `access-token`, and adds the file that holds it to
+ * the gateway's `args`.
+ *
+ * @returns The access token.
+ */
+async function accessTokenFile(
+  bin: string,
+  host: string,
+  port: number,
+  args: string[],
+): Promise<string> {
+  const admin = new Client({ host, port });
+  await admin.connect();
+  try {
+    await admin.query(
+      `do $$ begin
+         if not exists (select from pg_roles where rolname = '${ACCESS_ROLE}') then
+           create role ${ACCESS_ROLE} login;
+         end if;
+       end $$`,
+    );
+  } finally {
+    await admin.end();
+  }
+  // `access-token` prints the token, then its line for the access token file.
+  const [token, line] = execFileSync(bin, ['access-token', ACCESS_ROLE, '*'], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  })
+    .trim()
+    .split('\n');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'postgrejs-access-'));
+  const file = path.join(dir, 'access.tokens');
+  writeFileSync(file, line + '\n', { mode: 0o600 });
+  args.push('--access-tokens-file', file);
+  return token;
 }
 
 /** The extension's settings the relay sets, by their names after `postgrejs_agent.`. */

@@ -80,6 +80,10 @@ class FakeGatewaySocket {
     return this.sql.filter(q => q.startsWith('LISTEN'));
   }
   started = false;
+  /** The parameters of the client's StartupMessage. */
+  startup: Record<string, string> = {};
+  /** Everything the client sent. */
+  sent: Buffer[] = [];
   onopen: ((ev: any) => void) | null = null;
   onmessage: ((ev: { data: unknown }) => void) | null = null;
   onerror: ((ev: any) => void) | null = null;
@@ -109,10 +113,14 @@ class FakeGatewaySocket {
 
   send(data: Uint8Array) {
     const buf = Buffer.from(data);
+    this.sent.push(buf);
     if (!this.started) {
       this.started = true;
       // A cancel request: 16 bytes, and nothing comes back.
       if (buf.length === 16) return;
+      const fields = buf.toString('utf8', 8, buf.length - 1).split('\0');
+      for (let i = 0; i + 1 < fields.length; i += 2)
+        this.startup[fields[i]] = fields[i + 1];
       const token = this.token;
       if (token && gateway.refused.has(token)) {
         setTimeout(() => this.drop(gateway.refuseWith, 'refused'), 0);
@@ -351,6 +359,103 @@ describe('Gateway sessions', () => {
       gateway.sockets[0].drop(4003, 'session ended');
       await expect(connecting).rejects.toThrow('closed with code 4003');
       expect(gateway.sockets.length).toStrictEqual(1);
+    });
+  });
+
+  describe('an access token', () => {
+    const ACCESS = 'postgrejs.access_token';
+
+    it('should be sent in the startup, with no user unless one is given', async () => {
+      const connection = new Connection({
+        host: HOST,
+        database: 'shop',
+        accessToken: 'pgat_abc',
+      });
+      await connection.connect();
+      expect(gateway.sockets[0].startup).toMatchObject({
+        user: '',
+        database: 'shop',
+        [ACCESS]: 'pgat_abc',
+      });
+      await connection.close();
+
+      const named = new Connection({
+        host: HOST,
+        user: 'kiosk',
+        accessToken: 'pgat_abc',
+      });
+      await named.connect();
+      expect(gateway.sockets[1].startup.user).toStrictEqual('kiosk');
+      await named.close();
+    });
+
+    it('should be asked of the function at every login without a session to join', async () => {
+      gateway.issue = 'tok-1';
+      let asked = 0;
+      const connection = new Connection({
+        host: HOST,
+        accessToken: async () => {
+          await tick(1);
+          return `jwt-${++asked}`;
+        },
+      });
+      await connection.connect();
+      expect(gateway.sockets[0].startup[ACCESS]).toStrictEqual('jwt-1');
+      await connection.close();
+
+      // The session's token is presented, and the access token is not needed.
+      await connection.connect();
+      expect(gateway.sockets[1].token).toStrictEqual('tok-1');
+      expect(gateway.sockets[1].startup[ACCESS]).toBeUndefined();
+      await connection.close();
+
+      // Once the gateway refuses the session's token, the login is made again
+      // with a new access token.
+      gateway.refused.add('tok-1');
+      gateway.issue = undefined;
+      await connection.connect();
+      expect(gateway.sockets[2].startup[ACCESS]).toBeUndefined();
+      expect(gateway.sockets[3].token).toBeUndefined();
+      expect(gateway.sockets[3].startup[ACCESS]).toStrictEqual('jwt-2');
+      expect(asked).toStrictEqual(2);
+      await connection.close();
+    });
+
+    it('should send no startup when the connection closed while it was asked', async () => {
+      let release: (token: string) => void = () => undefined;
+      const connection = new Connection({
+        host: HOST,
+        accessToken: () => new Promise<string>(resolve => (release = resolve)),
+      });
+      /* Not awaited: a connect() that close() interrupts during the login
+         never settles, with or without an access token. */
+      connection.connect().catch(() => undefined);
+      await tick();
+      await connection.close(0);
+      release('jwt-late');
+      await tick();
+      expect(
+        gateway.sockets[0].sent.some(b => b.includes('jwt-late')),
+      ).toStrictEqual(false);
+    });
+
+    it('should fail the connect when the function throws', async () => {
+      const connection = new Connection({
+        host: HOST,
+        accessToken: () => {
+          throw new Error('signed out');
+        },
+      });
+      await expect(connection.connect()).rejects.toThrow('signed out');
+    });
+
+    it('should not be sent to a host that is not a gateway', async () => {
+      for (const host of ['db.example.com', `${HOST},db.example.com`]) {
+        const connection = new Connection({ host, accessToken: 'pgat_abc' });
+        await expect(connection.connect()).rejects.toThrow(
+          'accessToken is sent only to a postgrejs-gateway',
+        );
+      }
     });
   });
 

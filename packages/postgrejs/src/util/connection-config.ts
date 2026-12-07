@@ -96,6 +96,9 @@ function checkForeignKeys(config: object): void {
  *   `port`. `host` and `port` are set to the first entry's.
  * - Anything still unset gets PostgreSQL's defaults: `user` and `database`
  *   become `'postgres'`, `host` becomes `'127.0.0.1'`.
+ * - With `accessToken` set, `user` is only what `config` gives: neither
+ *   `PGUSER` nor the default fills it, since the gateway finds the role in
+ *   the token.
  *
  * @example
  * ```ts
@@ -119,6 +122,10 @@ export function getConnectionConfig(
   config?: ConnectionConfiguration | string,
 ): ConnectionConfiguration {
   const cfg = configFromEnv();
+  /* The gateway takes the role from an access token, and a PGUSER meant
+     for other connections would name another one, which it refuses. */
+  if (typeof config === 'object' && config.accessToken !== undefined)
+    delete cfg.user;
   if (typeof config === 'string') {
     merge(cfg, parseConnectionString(config));
   } else if (typeof config === 'object') {
@@ -161,8 +168,7 @@ export function getConnectionConfig(
     cfg.host = cfg.hosts[0].host;
     cfg.port = cfg.hosts[0].port;
   }
-  /*c8 ignore else */
-  cfg.user = cfg.user || 'postgres';
+  if (cfg.accessToken === undefined) cfg.user = cfg.user || 'postgres';
   /*c8 ignore else */
   cfg.database = cfg.database || 'postgres';
   cfg.host = cfg.host || '127.0.0.1';

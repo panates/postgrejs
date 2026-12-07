@@ -1,6 +1,10 @@
 import { expect } from 'expect';
 import { Connection, ConnectionLostError, DataTypeOIDs, Pool } from 'postgrejs';
-import { startWsRelay, type WsRelay } from '../_support/ws-relay.js';
+import {
+  ACCESS_ROLE,
+  startWsRelay,
+  type WsRelay,
+} from '../_support/ws-relay.js';
 
 /**
  * A `ws://` host against a real server, through the simplest
@@ -14,8 +18,13 @@ describe('Connecting through a WebSocket relay', function () {
   /* A port where nothing listens beside the relay's address: a
      connection that dialled host and port over TCP instead would be
      refused at once, so every test here fails unless it really went
-     through the WebSocket. */
-  const viaRelay = () => ({ host: relay.url, port: 1 });
+     through the WebSocket. Under `test:gateway:access` it logs in with
+     the access token and no user. */
+  const viaRelay = () => ({
+    host: relay.url,
+    port: 1,
+    ...(relay.accessToken ? { accessToken: relay.accessToken } : undefined),
+  });
 
   before(async function () {
     // Node 22 has a global WebSocket; Bun has one too.
@@ -150,7 +159,11 @@ describe('Connecting through a WebSocket relay', function () {
     /** The session each login landed in, in order, from the gateway's log. */
     const sessions = () =>
       relay.log
-        .map(line => / logged in as \S+ to \S+, session (\S+)$/.exec(line))
+        .map(line =>
+          / logged in as \S+ to \S+(?: with an access token)?, session (\S+)$/.exec(
+            line,
+          ),
+        )
         .filter(m => m)
         .map(m => m![1]);
 
@@ -173,6 +186,21 @@ describe('Connecting through a WebSocket relay', function () {
       // The Node relay has no sessions and hands out no token.
       if (!relay.gateway) this.skip();
       relay.log.length = 0;
+    });
+
+    it('should log in with the access token as its role', async function () {
+      if (!relay.accessToken) this.skip();
+      connection = new Connection(viaRelay());
+      await connection.connect();
+      const r = await connection.query('select current_user');
+      expect(r.rows?.[0][0]).toStrictEqual(ACCESS_ROLE);
+      expect(
+        relay.log.filter(
+          line =>
+            line.includes(` logged in as ${ACCESS_ROLE} to `) &&
+            line.includes(' with an access token, session '),
+        ).length,
+      ).toStrictEqual(1);
     });
 
     it('should put the connections of a pool in one session', async () => {

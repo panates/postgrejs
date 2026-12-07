@@ -554,6 +554,25 @@ jobs:
           PGGATEWAY_TEST_TOKEN_ROUTE: '[::1]:5432'
           PGGATEWAY_TEST_VALIDATOR_SOCKET: /run/postgrejs-gateway/validator.sock
 
+      # And once more with access tokens: the WebSocket tests log in as a plain role with a token
+      # the proxy made, and no password, so even a first login goes through the token route and
+      # the agent's check of the role.
+      - name: Run the suite with access tokens
+        run: |
+          PGGATEWAY_TEST_VALIDATOR_UID=$(id -u postgres)
+          PGGATEWAY_TEST_VALIDATOR_GROUP=$(id -g)
+          export PGGATEWAY_TEST_VALIDATOR_UID PGGATEWAY_TEST_VALIDATOR_GROUP
+          pnpm run test:gateway:access
+        env:
+          PGUSER: postgres
+          PGSOCKET: /var/run/postgresql
+          PGDATABASE: postgrejs_test
+          INIT_PG: true
+          LOGIN_MD5: postgrejs_test_md5
+          LOGIN_SCRAM: postgrejs_test_scram
+          PGGATEWAY_TEST_TOKEN_ROUTE: '[::1]:5432'
+          PGGATEWAY_TEST_VALIDATOR_SOCKET: /run/postgrejs-gateway/validator.sock
+
       # Once more with the agent inside the server: the postgrejs_agent extension's worker, which
       # the suite points at the proxy with ALTER SYSTEM, and its own validator on the ::1 route in
       # place of the module the steps above used. The extension's own job lints it and runs its

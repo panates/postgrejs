@@ -52,6 +52,31 @@ export interface DatabaseConnectionParams {
    * which is where a rotating credential or a secret store goes.
    */
   password?: string | (() => string | Promise<string>);
+  /**
+   * An access token to log in with through postgrejs-gateway, in place of
+   * a password: a token the gateway made with its `access-token` command,
+   * or one from an identity provider the gateway trusts. Or
+   * a function that returns one, asked at every login that does not join a
+   * gateway session already, which is where an application refreshes a
+   * provider's token.
+   *
+   * The gateway finds the role in the token, so `user` may be left out; a
+   * `user` that names another role is refused. Only a `ws://` or `wss://`
+   * host takes it, and `connect()` throws with any other: PostgreSQL would
+   * keep the token as a setting that `SHOW` reads.
+   *
+   * Added in 3.18.0.
+   *
+   * @example
+   * ```ts
+   * const connection = new Connection({
+   *   host: 'wss://gateway.example.com',
+   *   database: 'shop',
+   *   accessToken: () => auth.getAccessToken(),
+   * });
+   * ```
+   */
+  accessToken?: string | (() => string | Promise<string>);
   /** Database to connect to. */
   database?: string;
   /** What this connection calls itself, shown in `pg_stat_activity`. */

@@ -16,6 +16,11 @@
  * proxy then logs at `debug`, which is where it says a login used its token,
  * and the WebSocket tests check that every login that joined a session did.
  *
+ * With `--access`, which implies `--token`, the WebSocket tests log in with
+ * an access token the proxy made, for a plain role the relay creates, and
+ * never with a password: the token's first login reaches the server through
+ * the token route as well.
+ *
  * With `--extension` the agent is the `postgrejs_agent` background worker
  * inside the server, which must preload the library and be on this machine:
  * the suite points it at the proxy with `ALTER SYSTEM`, as a superuser, and
@@ -29,7 +34,7 @@
  * startup, which is why this is a script and not something the relay can set
  * up for itself. Any other arguments go to mocha.
  *
- *   node support/test-gateway.mjs [--tls] [--agent | --token | --extension] [mocha arguments...]
+ *   node support/test-gateway.mjs [--tls] [--agent | --token | --access | --extension] [mocha arguments...]
  */
 import { spawnSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
@@ -41,10 +46,11 @@ const target = path.join(root, 'gateway', 'target');
 const args = process.argv.slice(2);
 const tls = args.includes('--tls');
 const extension = args.includes('--extension');
-const token = args.includes('--token');
+const access = args.includes('--access');
+const token = access || args.includes('--token');
 const agent = token || args.includes('--agent');
 const mochaArgs = args.filter(
-  a => !['--tls', '--agent', '--token', '--extension'].includes(a),
+  a => !['--tls', '--agent', '--token', '--access', '--extension'].includes(a),
 );
 const exe = process.platform === 'win32' ? '.exe' : '';
 
@@ -104,6 +110,8 @@ if (extension) {
   if (uid) env.PGAGENT_VALIDATOR_UID = uid;
   if (group) env.PGAGENT_VALIDATOR_GROUP = group;
 }
+
+if (access) env.PGGATEWAY_ACCESS_TOKENS = '1';
 
 if (token || extension) {
   env.PGGATEWAY_LOG_LEVEL = 'debug';

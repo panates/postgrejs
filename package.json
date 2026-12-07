@@ -23,6 +23,7 @@
     "test:gateway:tls": "node support/test-gateway.mjs --tls",
     "test:gateway:agent": "node support/test-gateway.mjs --agent",
     "test:gateway:token": "node support/test-gateway.mjs --token",
+    "test:gateway:access": "node support/test-gateway.mjs --access",
     "test:gateway:extension": "node support/test-gateway.mjs --extension",
     "precover": "rman clean",
     "precitest": "rman clean",
