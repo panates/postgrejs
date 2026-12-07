@@ -1,6 +1,68 @@
 # Changelog
 
-<!-- rman:documented-up-to 9503002d9853e1b1fa7300ce0159ff771974a5ae -->
+<!-- rman:documented-up-to e3606758ebbd6d09253df75b71a80800c2317f2e -->
+
+## v3.18.0 (2026-12-07)
+
+### ✨ Features
+
+- **function-call:** declare signal on FunctionCallOptions (61bba4f)
+- export the PgDateStyle, CopyRow and CopyRowSource types (ea2a132)
+- declare each emitter's events as a typed event map (fba8a43)
+- join postgrejs-gateway sessions, reconnect on request, log out (c13c27c)
+- log in through postgrejs-gateway with an access token (68318c2)
+
+### 🐛 Bug Fixes
+
+- **pipeline:** send the paramTypes each statement declares (e8f5f1c)
+- **replication:** stamp each change with its own commit time (1cf3e5c)
+- **copy:** resolve waitStarted() once the copy has started (1e4f9e8)
+- **replication:** keep a permanent slot when closing (282beed)
+- accept any LargeObjectMode when creating or opening a large object (033f141)
+- **connection:** start a resumed gateway session outside any transaction (e84c66c)
+- **connection:** fail a connect() whose socket closes before it is ready (899174a)
+- **benchmark:** link the benchmark pages to the README that exists (b2d8785)
+
+### 🔧 Refactoring
+
+- deprecate the stringify*ForSQL functions and debugLogger (c3b496c)
+
+### 📚 Documentation
+
+- **tsdoc:** cover what the hand-written API pages say (99b77f4)
+- **tsdoc:** document houseKeepMs's default and pipeline()'s batchResults (66efc18)
+- **tsdoc:** shorten the option and property descriptions (9b40250)
+- **tsdoc:** rewrite class and method docs for readers, with examples (dcef578)
+- **tsdoc:** mark six driver-only helpers @internal (2fbaf4d)
+- leave the user's guides to the documentation site (bf77494)
+
+### 🧪 Tests
+
+- give the notification spec's channels a name of each run's own (9ff9587)
+
+### 📦 Build System
+
+- keep (gateway) commits out of the driver's release notes (d02343d)
+
+### 🤖 Continuous Integration
+
+- lint and test the gateway, and run the suite through it (41e29aa)
+- **release:** attach postgrejs-gateway binaries to each GitHub Release (ebc9fb5)
+- **release:** stop building the gateway for Intel Macs (fe8b291)
+
+### 🧹 Chores
+
+- **deps:** bump the OpenTelemetry devDependencies of postgrejs-otel (3641292)
+- **deps:** bump @panates/rman-preset to 2.2.3 and @panates/tsconfig to 2.1.9 (6134a04)
+- **deps:** move to @panates/eslint-config 2.5.0 and fix the TSDoc it rejects (09949b0)
+- **deps:** update panates tooling and rman to latest patches (ed8b3b1)
+- **deps:** update @swc/core and rcgen to latest patches (ffee9af)
+- **deps:** upgrade rman to 2.48.0 and serde_json to 1.0.157 (d9c761a)
+- **deps:** take the Cargo scripts from @panates/rman-preset 2.3.1 (8f53fa1)
+- **lint:** leave Cargo's target directory out of eslint (82f32e5)
+- **deps:** update rman to 2.49.1 and @panates/rman-preset to 2.3.2 (42ac072)
+
+---
 
 ## v3.17.1 (2026-12-02)
 
