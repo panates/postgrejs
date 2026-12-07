@@ -210,6 +210,34 @@ async fn revokes_with_plain_sql() {
     assert_eq!(close_code(&frame), CLOSE_SESSION_ENDED);
 }
 
+/// A revocation whose notification never arrives, as when the listening connection has died
+/// without the proxy knowing, still ends the session within a round of upkeep.
+#[tokio::test]
+async fn ends_a_session_revoked_while_its_notification_was_lost() {
+    let Some(db) = TestDb::create().await else { return };
+    let settings = Settings {
+        idle_timeout: Duration::from_secs(1),
+        ..Settings::default()
+    };
+    let (relay, _sessions, upstream) = proxy(&db, settings).await;
+    let (mut client, _pg, _) = log_in(relay, &upstream, &[SUBPROTOCOL_V1]).await;
+
+    // The trigger that sends the notification is off for this one delete.
+    db.client()
+        .await
+        .batch_execute(
+            "begin;
+             alter table gateway.sessions disable trigger revoke;
+             delete from gateway.sessions where role = 'alice';
+             alter table gateway.sessions enable trigger revoke;
+             commit",
+        )
+        .await
+        .unwrap();
+    let frame = timeout(WAIT, client.read_frame()).await.unwrap().unwrap();
+    assert_eq!(close_code(&frame), CLOSE_SESSION_ENDED);
+}
+
 /// A session in use stays however long it lives; one nobody uses is swept after the idle timeout.
 #[tokio::test]
 async fn sweeps_only_the_sessions_nobody_uses() {

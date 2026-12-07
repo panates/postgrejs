@@ -73,9 +73,35 @@ pub struct StoredSession {
     pub ends_at: u64,
 }
 
+/// `config` with keepalives that notice a dead path within about a minute, where the URL sets none
+/// of its own.
+/* The listening connection only ever reads, so with the system's defaults a path cut without a
+RST (a NAT or firewall that forgets an idle flow, after 350 s on an AWS NAT gateway) is noticed
+after about two hours, and every revocation in between is missed on this proxy. The defaults are
+tokio-postgres's: an idle time of two hours, no interval, no count, no user timeout. A URL that
+sets the idle time to exactly two hours cannot be told from one that sets none. */
+fn with_keepalives(config: &tokio_postgres::Config) -> tokio_postgres::Config {
+    let mut config = config.clone();
+    if config.get_keepalives_idle() == Duration::from_secs(2 * 60 * 60) {
+        config.keepalives_idle(Duration::from_secs(30));
+    }
+    if config.get_keepalives_interval().is_none() {
+        config.keepalives_interval(Duration::from_secs(10));
+    }
+    if config.get_keepalives_retries().is_none() {
+        config.keepalives_retries(3);
+    }
+    if config.get_tcp_user_timeout().is_none() {
+        config.tcp_user_timeout(Duration::from_secs(60));
+    }
+    config
+}
+
 /// A connection to the state database, made again when it breaks.
 pub struct StateDb {
     config: tokio_postgres::Config,
+    /// `config` with keepalives for the connection that listens for revocations.
+    listen_config: tokio_postgres::Config,
     tls: PgTls,
     client: Mutex<Option<Arc<Client>>>,
 }
@@ -99,6 +125,7 @@ impl StateDb {
         let config: tokio_postgres::Config = url.parse()?;
         let tls = PgTls::new(&config, ca_file)?;
         let db = Arc::new(StateDb {
+            listen_config: with_keepalives(&config),
             config,
             tls,
             client: Mutex::new(None),
@@ -256,19 +283,21 @@ impl StateDb {
         Ok(n > 0)
     }
 
-    /// Marks the sessions `sids` as in use now.
-    pub async fn touch(&self, sids: &[String]) -> Result<(), Error> {
+    /// Marks the sessions `sids` as in use now. Returns the ones that still exist: any other has
+    /// been deleted, which is a revocation.
+    pub async fn touch(&self, sids: &[String]) -> Result<Vec<String>, Error> {
         if sids.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        self.client()
+        let rows = self
+            .client()
             .await?
-            .execute(
-                "update gateway.sessions set last_seen = now() where sid::text = any($1)",
+            .query(
+                "update gateway.sessions set last_seen = now() where sid::text = any($1) returning sid::text",
                 &[&sids],
             )
             .await?;
-        Ok(())
+        Ok(rows.iter().map(|r| r.get(0)).collect())
     }
 
     /// Which of `sids` still exist.
@@ -389,7 +418,7 @@ impl StateDb {
         &self,
         revoked: mpsc::UnboundedSender<Option<String>>,
     ) -> Result<tokio::task::JoinHandle<()>, Error> {
-        let (client, mut connection) = self.config.connect(self.tls.clone()).await?;
+        let (client, mut connection) = self.listen_config.connect(self.tls.clone()).await?;
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<Client>();
         let task = tokio::spawn(async move {
             // Keeps the client, and with it the connection, alive as long as this task.
@@ -417,5 +446,30 @@ impl StateDb {
         client.batch_execute(&format!("listen {REVOKE_CHANNEL}")).await?;
         let _ = ready_tx.send(client);
         Ok(task)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gives_the_listening_connection_keepalives_the_url_does_not_set() {
+        let plain = with_keepalives(&"postgres://gw@db/state".parse().unwrap());
+        assert!(plain.get_keepalives());
+        assert_eq!(plain.get_keepalives_idle(), Duration::from_secs(30));
+        assert_eq!(plain.get_keepalives_interval(), Some(Duration::from_secs(10)));
+        assert_eq!(plain.get_keepalives_retries(), Some(3));
+        assert_eq!(plain.get_tcp_user_timeout(), Some(&Duration::from_secs(60)));
+
+        let own = with_keepalives(
+            &"host=db user=gw keepalives_idle=5 keepalives_interval=2 keepalives_retries=9 tcp_user_timeout=7000"
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(own.get_keepalives_idle(), Duration::from_secs(5));
+        assert_eq!(own.get_keepalives_interval(), Some(Duration::from_secs(2)));
+        assert_eq!(own.get_keepalives_retries(), Some(9));
+        assert_eq!(own.get_tcp_user_timeout(), Some(&Duration::from_secs(7)));
     }
 }

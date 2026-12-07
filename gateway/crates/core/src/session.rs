@@ -7,7 +7,7 @@
 //! With one (see [`crate::state`]), the database holds every session and every proxy's public key,
 //! and each proxy keeps in memory only the sessions it has connections in.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -467,14 +467,22 @@ impl Sessions {
         });
     }
 
-    /// One round of upkeep with a state database: marks the sessions in use here as used, keeps
-    /// this proxy's key from retiring, and deletes what has ended.
+    /// One round of upkeep with a state database: marks the sessions in use here as used, ends here
+    /// any of them the database no longer has, keeps this proxy's key from retiring, and deletes
+    /// what has ended.
+    /* Ending what `touch` did not find covers every revocation this proxy missed within one round:
+    one sent while the listening connection was dead and not yet known to be, and one that
+    came between `join` reading a session and remembering it. A session opened after `sids`
+    was read is not in it, and one opened before is in the database already. */
     async fn maintain(&self, proxy: &str, tick: Duration) -> Result<(), crate::Error> {
         let Some(store) = &self.store else {
             return Ok(());
         };
         let sids: Vec<String> = self.entries.lock().expect("not poisoned").keys().cloned().collect();
-        store.touch(&sids).await?;
+        let alive: HashSet<String> = store.touch(&sids).await?.into_iter().collect();
+        for sid in sids.iter().filter(|s| !alive.contains(*s)) {
+            self.end_here(sid);
+        }
         store
             .put_key(
                 self.signer.kid(),
