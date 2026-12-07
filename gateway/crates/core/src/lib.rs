@@ -1588,8 +1588,13 @@ mod tests {
         keep_alive(&stream);
         let socket = socket2::SockRef::from(&stream);
         assert!(socket.keepalive().unwrap());
-        assert_eq!(socket.tcp_keepalive_time().unwrap(), Duration::from_secs(60));
-        assert_eq!(socket.tcp_keepalive_interval().unwrap(), Duration::from_secs(10));
+        // socket2 has no getter for the idle time or the interval on Windows, which can set
+        // them but not read them back.
+        #[cfg(not(windows))]
+        {
+            assert_eq!(socket.tcp_keepalive_time().unwrap(), Duration::from_secs(60));
+            assert_eq!(socket.tcp_keepalive_interval().unwrap(), Duration::from_secs(10));
+        }
         assert_eq!(socket.tcp_keepalive_retries().unwrap(), 3);
     }
 }
