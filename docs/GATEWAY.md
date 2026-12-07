@@ -11,7 +11,7 @@ TLS to the state database and monitor URLs. The rest of its documentation:
 - [GATEWAY-INSTALL.md](GATEWAY-INSTALL.md): the release binaries, `install.sh`, the systemd
   services and the container images.
 - [GATEWAY-SESSIONS.md](GATEWAY-SESSIONS.md): sessions and their tokens, on the proxy and in
-  postgrejs.
+  postgrejs, and logging in with an access token instead of a password.
 - [GATEWAY-AGENT.md](GATEWAY-AGENT.md): `postgrejs-agent`, token logins on PostgreSQL 18, and the
   agent inside PostgreSQL.
 - [GATEWAY-OBSERVABILITY.md](GATEWAY-OBSERVABILITY.md): logs, metrics and health checks.
@@ -51,6 +51,9 @@ postgrejs-gateway --listen 0.0.0.0:8443 --upstream 10.0.0.5:5432 \
   gets (`28000`), and the log says why. See [Security](BROWSER.md#security).
 - `--connections-per-role`, `--handshakes-per-second` and `--handshakes-per-second-per-address`
   set [limits](#limits). There are none by default.
+- `--access-tokens-file` names the file of the access tokens the proxy made, which a login can
+  present in place of a password ([GATEWAY-SESSIONS.md](GATEWAY-SESSIONS.md#logging-in-with-an-access-token)).
+  `postgrejs-gateway access-token` makes a token and its line.
 - `--token-lifetime`, `--token-renewal`, `--session-idle` and `--session-lifetime` set how long
   sessions and their tokens live ([GATEWAY-SESSIONS.md](GATEWAY-SESSIONS.md)). They take a number with `s`, `m` or `h`, and default to
   `10m`, `6m`, `30m` and `12h`.
@@ -103,6 +106,16 @@ interval = "1m"
 [log]
 format = "text"
 level = "info"
+
+[access]
+tokens_file = "/etc/postgrejs-gateway/access.tokens"
+
+[[access.oidc]]
+issuer = "https://login.example.com/realms/shop"
+audience = "postgrejs"
+role_claim = "pg_role"
+roles = ["shop_*"]
+databases = ["shop"]
 ```
 
 Each `[[upstream]]` takes the logins for its `database`; the one without a `database` takes every
@@ -121,8 +134,8 @@ other users can read it. A misspelt key is an error, and so is a file without `v
 - `--print-config` prints the configuration in effect, after flags and variables, with every
   password replaced by `***`.
 - On `SIGHUP` the proxy reads the file again and applies the origins, the limits, the TLS
-  certificates (read from their files again), the registration keys, the monitor interval and the
-  log level. It logs any other change as needing a restart and leaves it alone. A file that no
+  certificates (read from their files again), the registration keys, the access token file, the
+  monitor interval and the log level. It logs any other change as needing a restart and leaves it alone. A file that no
   longer parses changes nothing. Windows has no `SIGHUP`; there the certificate check above is how
   a renewed certificate gets in.
 

@@ -155,6 +155,15 @@ const db = new Pool({
 });
 ```
 
+The first login can do without the password too, with an
+[access token](GATEWAY-SESSIONS.md#logging-in-with-an-access-token) in its place. Such a login
+takes the same token route. Before the agent keeps its ticket, it checks the token's role through
+its monitor URL and refuses a superuser, a role with `REPLICATION` or `BYPASSRLS`, and any role
+that can become one; the list is in
+[GATEWAY-SESSIONS.md](GATEWAY-SESSIONS.md#the-roles-a-token-may-not-become). An agent tells the
+proxies that it checks, and an agent older than 1.1.0 does not, so the proxies send it no access
+token logins.
+
 ## The agent inside PostgreSQL
 
 On PostgreSQL 18 on Linux, the agent can also run inside the server, as a background worker of

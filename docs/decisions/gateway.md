@@ -303,8 +303,8 @@ esbuild does, can come later and needs nothing new from rman.
 6. The agent as a pgrx extension. Designed in [gateway-phase6.md](gateway-phase6.md). Done, on
    `dev`.
 7. Logging in with an access token instead of a password, from the application's identity
-   provider or made by the proxy. Designed in [gateway-phase7.md](gateway-phase7.md), for after
-   the gateway's 1.0.0.
+   provider or made by the proxy. Designed in [gateway-phase7.md](gateway-phase7.md). Done, on
+   `dev`, to be released in the gateway's 1.1.0.
 
 Phase 2 has started. Its first slice is on `dev`: `postgrejs-gateway` relays plain `ws://`
 connections to one PostgreSQL server given on the command line, sends binary frames only, closes on

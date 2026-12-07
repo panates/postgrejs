@@ -1,8 +1,7 @@
 # Gateway phase 7: logging in with an access token
 
-Status: decided on 2026-12-07. Steps 1 and 2 of the order of work are built (see "Built so far"). As
-in the earlier phase pages, each section first describes the problem and then what was chosen and
-why. The list at the end records the decisions themselves.
+Status: decided on 2026-12-07, and built the same day (see "Built so far"). As in the earlier
+phase pages, each section first describes the problem and then what was chosen and why. The list at the end records the decisions themselves.
 
 ## What phase 7 delivers, and what it does not
 
@@ -233,9 +232,16 @@ ask for it, and one whose gateway token was refused asks again. With `accessToke
 is only what the configuration gives: `PGUSER` and the `postgres` default would name a role the
 token is not for. The proxy, for its part, gives a login that joins a session with its gateway
 token and names no role the session's role; before step 4 it refused one, which closed every
-reconnect of a driver that left `user` out. `pnpm run test:gateway:access` runs the suite as `test:gateway:token` does,
-with the WebSocket tests logged in as the plain role `postgrejs_test_access` with a token the
-proxy made, and no password; CI runs it in the gateway job after the token logins.
+reconnect of a driver that left `user` out. `pnpm run test:gateway:access` runs the suite as
+`test:gateway:token` does, with the WebSocket tests logged in as the plain role
+`postgrejs_test_access` with a token the proxy made, and no password; CI runs it in the gateway
+job after the token logins.
+
+Step 5: the guide. Logging in with an access token is in
+[GATEWAY-SESSIONS.md](../GATEWAY-SESSIONS.md#logging-in-with-an-access-token), the agent's part in
+[GATEWAY-AGENT.md](../GATEWAY-AGENT.md#token-logins-on-postgresql-18), and the flag and the
+configuration in [GATEWAY.md](../GATEWAY.md). The documentation site is synced from these by
+hand.
 
 ## Order of work
 

@@ -113,7 +113,10 @@ password.
 **Credentials in a browser belong to whoever runs the browser.** A password compiled into a page
 is visible to every visitor. This fits when each user signs in with their own PostgreSQL role and
 the database's grants and row-level security decide what they may see. It does not fit a shared
-application role. For that, keep the queries on a server.
+application role. For that, keep the queries on a server. An application that already signs its
+users in can give the page an
+[access token](GATEWAY-SESSIONS.md#logging-in-with-an-access-token) in place of a password; the
+token names a role of its own, and whoever holds it can use it until it expires or is revoked.
 
 **Encryption is the WebSocket's.** Use a `wss://` address. TLS between the client and PostgreSQL
 is not negotiated over the relay, so `ssl`, `requireSSL` and `sslNegotiation: 'direct'` are
