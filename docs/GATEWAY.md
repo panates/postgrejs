@@ -155,13 +155,14 @@ handshakes_per_second_per_address = 20
 - `connections` is how many connections the proxy holds open in all, and `connections_per_address`
   how many from one client address. They default to 10000 and 256. A connection holds its place from
   the moment it is accepted until it closes, so a socket that connects and sends nothing counts too,
-  for the 30 seconds the proxy waits for its request. One more is dropped as soon as it is accepted,
-  and the log says so (`connections_limited`) once for each run of dropped connections. Without a
-  cap one host could open sockets until the proxy had no file descriptor left, and then nobody could
-  connect. A relayed connection takes two descriptors, so keep `connections` well under half the
-  proxy's descriptor limit; the systemd unit sets `LimitNOFILE=65536`. Raise
-  `connections_per_address` when many clients share one address the proxy cannot see past, such as a
-  NAT gateway or a balancer that is not trusted to name the client.
+  for the 30 seconds the proxy waits for its request, and a client that went away without closing
+  its connection, for the minute and a half TCP keepalive takes to notice. One more is dropped as
+  soon as it is accepted, and the log says so (`connections_limited`) once for each run of dropped
+  connections. Without a cap one host could open sockets until the proxy had no file descriptor
+  left, and then nobody could connect. A relayed connection takes two descriptors, so keep
+  `connections` well under half the proxy's descriptor limit; the systemd unit sets
+  `LimitNOFILE=65536`. Raise `connections_per_address` when many clients share one address the proxy
+  cannot see past, such as a NAT gateway or a balancer that is not trusted to name the client.
 - `connections_per_role` is how many connections one role may hold open on this proxy, logins
   still in progress included. One more gets the error PostgreSQL sends a role with too many
   connections, `53300`, before the proxy connects anywhere. A role is counted on each server apart,

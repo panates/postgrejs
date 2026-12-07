@@ -1282,6 +1282,7 @@ dependencies = [
  "ring",
  "rustls-native-certs",
  "serde_json",
+ "socket2",
  "tokio",
  "tokio-postgres",
  "tokio-rustls",

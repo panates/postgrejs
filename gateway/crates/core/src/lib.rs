@@ -69,7 +69,7 @@ use limits::{Admission, Limiter, Limits, Refusal};
 use metrics::RelayStats;
 use session::{Membership, Sessions};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 use tokio_rustls::TlsAcceptor;
@@ -221,6 +221,7 @@ pub async fn serve_live(
             }
         };
         let _ = stream.set_nodelay(true);
+        keep_alive(&stream);
         let shared = shared.clone();
         let acceptor = shared.live.acceptor();
         tokio::spawn(async move {
@@ -272,6 +273,17 @@ pub async fn serve_live(
             }
         });
     }
+}
+
+/// Has the system probe an accepted socket once it has been idle for a minute, so that a client
+/// gone without closing its connection, such as a laptop put to sleep, is noticed within about a
+/// minute and a half and gives its place among the open connections back.
+pub(crate) fn keep_alive(stream: &TcpStream) {
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(60))
+        .with_interval(Duration::from_secs(10))
+        .with_retries(3);
+    let _ = socket2::SockRef::from(stream).set_tcp_keepalive(&keepalive);
 }
 
 /// Counts a connection over a rate or a cap, and logs it once for each run of them.
@@ -1560,4 +1572,22 @@ fn parameter_status(name: &str, value: &str) -> Vec<u8> {
     msg.extend_from_slice(value.as_bytes());
     msg.push(0);
     msg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn probes_an_accepted_socket_after_a_minute_idle() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        keep_alive(&stream);
+        let socket = socket2::SockRef::from(&stream);
+        assert!(socket.keepalive().unwrap());
+        assert_eq!(socket.tcp_keepalive_time().unwrap(), Duration::from_secs(60));
+        assert_eq!(socket.tcp_keepalive_interval().unwrap(), Duration::from_secs(10));
+        assert_eq!(socket.tcp_keepalive_retries().unwrap(), 3);
+    }
 }

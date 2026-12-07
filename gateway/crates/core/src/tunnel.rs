@@ -110,6 +110,7 @@ pub async fn serve_agents(
             }
         };
         let _ = stream.set_nodelay(true);
+        crate::keep_alive(&stream);
         let shared = shared.clone();
         tokio::spawn(async move {
             let Some(acceptor) = shared.live.acceptor() else {
