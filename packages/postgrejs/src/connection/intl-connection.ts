@@ -1127,15 +1127,37 @@ export class IntlConnection extends SafeEventEmitter {
       });
   }
 
+  /* The socket can also close before it is ready without an error: close()
+     called during the login, or a far end that ends the connection cleanly
+     (a WebSocket closed with 1000). Waiting only for 'ready' and 'error'
+     left that connect() pending forever, and its 'ready' listener stayed on
+     the socket until a later connect() resolved it. */
   protected async _connect(): Promise<void> {
+    const socket = this.socket;
     await new Promise<void>((resolve, reject) => {
-      const handleConnectError = (err: Error) => reject(err);
-      this.socket.once('ready', () => {
-        this.socket.removeListener('error', handleConnectError);
+      const done = () => {
+        socket.removeListener('ready', onReady);
+        socket.removeListener('error', onError);
+        socket.removeListener('close', onClose);
+      };
+      const onReady = () => {
+        done();
         resolve();
-      });
-      this.socket.once('error', handleConnectError);
-      this.socket.connect();
+      };
+      const onError = (err: Error) => {
+        done();
+        reject(err);
+      };
+      // No reason means close() asked for it; the message is the one
+      // PgSocket rejects a query in flight with then.
+      const onClose = (reason?: Error) => {
+        done();
+        reject(reason ?? new Error('Connection closed'));
+      };
+      socket.on('ready', onReady);
+      socket.on('error', onError);
+      socket.on('close', onClose);
+      socket.connect();
     });
     let startupCommand = '';
     if (this.config.schema)

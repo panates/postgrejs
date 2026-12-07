@@ -1805,9 +1805,9 @@ export class Connection
       if (run.cancelled || this.state !== ConnectionState.CLOSED) return;
       try {
         await this._intlCon.connect();
-        /* A close() during the try leaves that connect() pending, and the
-           next connect() of the caller's own settles it: this run is over
-           by then. */
+        /* A close() during the try rejects it, and the catch returns. One
+           from a 'ready' listener comes after the login, so it is caught
+           here. */
         if (run.cancelled) return;
         const channels = this._notificationListeners?.eventNames() || [];
         for (const channel of channels)

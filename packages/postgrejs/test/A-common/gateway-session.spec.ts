@@ -427,11 +427,10 @@ describe('Gateway sessions', () => {
         host: HOST,
         accessToken: () => new Promise<string>(resolve => (release = resolve)),
       });
-      /* Not awaited: a connect() that close() interrupts during the login
-         never settles, with or without an access token. */
-      connection.connect().catch(() => undefined);
+      const connecting = connection.connect();
       await tick();
       await connection.close(0);
+      await expect(connecting).rejects.toThrow('Connection closed');
       release('jwt-late');
       await tick();
       expect(
@@ -456,6 +455,33 @@ describe('Gateway sessions', () => {
           'accessToken is sent only to a postgrejs-gateway',
         );
       }
+    });
+  });
+
+  describe('a connect() under way', () => {
+    it('should fail when close() is called during the login', async () => {
+      const connection = new Connection(HOST);
+      gateway.silent = true;
+      const connecting = connection.connect();
+      while (!gateway.sockets[0]?.started) await tick(1);
+      await connection.close();
+      await expect(connecting).rejects.toThrow('Connection closed');
+      expect(connection.state).toStrictEqual(ConnectionState.CLOSED);
+      // Nothing of the failed try is left to answer the next one.
+      gateway.silent = false;
+      await connection.connect();
+      expect(connection.state).toStrictEqual(ConnectionState.READY);
+      await connection.close();
+    });
+
+    it('should fail when the gateway closes normally during the login', async () => {
+      const connection = new Connection(HOST);
+      gateway.silent = true;
+      const connecting = connection.connect();
+      while (!gateway.sockets[0]?.started) await tick(1);
+      gateway.sockets[0].drop(1000);
+      await expect(connecting).rejects.toBeInstanceOf(ConnectionLostError);
+      expect(connection.state).toStrictEqual(ConnectionState.CLOSED);
     });
   });
 
@@ -727,6 +753,31 @@ describe('Gateway sessions', () => {
       await tick();
       expect(reconnected).toStrictEqual(false);
       await connection.close();
+    });
+
+    it('should stop when close() is called as the try logs in', async () => {
+      let called = 0;
+      const connection = new Connection({
+        host: HOST,
+        reconnect: () => {
+          called++;
+          return 0;
+        },
+      });
+      let reconnected = false;
+      connection.on('reconnect', () => (reconnected = true));
+      await connection.connect();
+      await connection.listen('orders', () => undefined);
+      // The internals report the login before connect() resolves, which
+      // is the last moment a close() can come before the try goes on.
+      (connection as any)._intlCon.once('ready', () => connection.close());
+      gateway.sockets[0].drop(1006);
+      while (gateway.sockets[1]?.readyState !== 3) await tick(1);
+      await tick();
+      expect(called).toStrictEqual(1);
+      expect(reconnected).toStrictEqual(false);
+      expect(gateway.sockets[1].listens).toStrictEqual([]);
+      expect(connection.state).toStrictEqual(ConnectionState.CLOSED);
     });
 
     it('should stop when close() is called while it listens again', async () => {
