@@ -325,8 +325,8 @@ token logins. What it settled:
   connection the suite makes to `localhost` would meet the `oauth` line. The mode starts the
   suite with `--dns-result-order=ipv4first`.
 - **Where it runs.** In CI, after the module's tests, which leave the module loaded. On a Mac
-  it needs the same kind of Linux container as `docker-test.sh`, with Node beside Rust; the
-  run that measured this step used one, but the repository does not carry it yet.
+  it needs the same kind of Linux container as `docker-test.sh`, with Node beside Rust:
+  `gateway/validator/docker-suite.sh`.
 
 Step 5 is the release and the user's guide. What it settled:
 

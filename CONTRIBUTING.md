@@ -46,6 +46,9 @@ Rust tests, so it needs such a server too.
 `pnpm run test:gateway:access` does the same, and the WebSocket tests log in
 with an access token the proxy made, for the plain role
 `postgrejs_test_access`, which the suite creates when it is missing.
+`gateway/validator/docker-suite.sh` sets up such a server in a container and
+runs `test:gateway:access` there, or `test:gateway:token` when its first
+argument is `token`; the arguments after that go to mocha.
 `gateway/crates/extension/` is the agent as a background worker inside
 PostgreSQL 18, built with pgrx. It is not one of the workspace's default
 members, so `cargo build`, `cargo test` and `rman run lint` leave it out. It
