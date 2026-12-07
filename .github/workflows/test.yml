@@ -519,6 +519,7 @@ jobs:
           printf '%s\n' \
             "oauth_validator_libraries = 'postgrejs_gateway'" \
             "postgrejs_gateway.agent_socket = '$PGGATEWAY_TEST_VALIDATOR_SOCKET'" \
+            "postgrejs_gateway.agent_uid = $(id -u)" \
             | sudo tee -a $conf/postgresql.conf
           sudo sed -i '1i host all all ::1/128 oauth issuer="https://gateway.test" scope="postgrejs" validator=postgrejs_gateway delegate_ident_mapping=1' \
             $conf/pg_hba.conf

@@ -30,7 +30,7 @@ exec docker run --rm \
 
     echo "----- The validator module -----"
     cp -r /src/validator /tmp/validator
-    make -s -C /tmp/validator PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config install
+    make -s -C /tmp/validator PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config COPT=-Werror install
 
     echo "----- Configuring -----"
     conf=/etc/postgresql/18/main
@@ -40,6 +40,7 @@ exec docker run --rm \
 listen_addresses = '"'"'127.0.0.1,::1'"'"'
 oauth_validator_libraries = '"'"'postgrejs_gateway'"'"'
 postgrejs_gateway.agent_socket = '"'"'$socket'"'"'
+postgrejs_gateway.agent_uid = $(id -u)
 EOF
     cat > $conf/pg_hba.conf <<EOF
 local all all trust

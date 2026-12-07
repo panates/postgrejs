@@ -4,9 +4,9 @@
 //! `host:port` or a socket directory, which `pg_hba.conf` sends to `oauth` with
 //! `validator=postgrejs_gateway` and `delegate_ident_mapping=1`, for the `postgres` role and
 //! database. `PGGATEWAY_TEST_VALIDATOR_SOCKET` is the server's `postgrejs_gateway.agent_socket`,
-//! where each test binds the agent's socket. When the server runs as another user,
-//! `PGGATEWAY_TEST_VALIDATOR_UID` is that user's id and `PGGATEWAY_TEST_VALIDATOR_GROUP` a group
-//! both users are in. Without the route the tests pass without doing anything, and say so.
+//! where each test binds the agent's socket, and its `postgrejs_gateway.agent_uid` the user the
+//! tests run as. When the server runs as another user, `PGGATEWAY_TEST_VALIDATOR_UID` is that
+//! user's id and `PGGATEWAY_TEST_VALIDATOR_GROUP` a group both users are in. Without the route the tests pass without doing anything, and say so.
 
 #![cfg(unix)]
 
@@ -194,6 +194,66 @@ async fn refuses_every_ticket_while_the_agent_is_away() {
     // Gone.
     std::fs::remove_file(&setup.validator.socket).unwrap();
     refused(log_in(&setup.route, "postgres", "ticket-1").await);
+}
+
+/// Sets the server's `postgrejs_gateway.agent_uid`, or resets it with `None`, and waits for the
+/// server to take the change.
+async fn set_agent_uid(server: &str, uid: Option<u32>) {
+    let (admin, connection) = tokio_postgres::connect(&monitor_url(server), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let sql = match uid {
+        Some(uid) => format!("alter system set postgrejs_gateway.agent_uid = {uid}"),
+        None => "alter system reset postgrejs_gateway.agent_uid".to_string(),
+    };
+    admin.batch_execute(&sql).await.unwrap();
+    admin.batch_execute("select pg_reload_conf()").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+}
+
+/// Something at the socket path that says yes to every ticket, run by this test's user.
+fn impostor(socket: &std::path::Path) -> tokio::task::JoinHandle<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::remove_file(socket);
+    let listener = tokio::net::UnixListener::bind(socket).unwrap();
+    // Anyone may connect, so a refusal can only come from the module's check.
+    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o666)).unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut question = [0u8; 256];
+            let _ = stream.read(&mut question).await;
+            let _ = stream.write_all(b"ok\0impostor\0").await;
+        }
+    })
+}
+
+/// The module believes the answer at its socket only from a process of the agent's user:
+/// whoever else binds the path, while the agent is stopped, cannot say yes to a ticket.
+#[tokio::test]
+async fn believes_only_the_agent_s_user_at_the_socket() {
+    use std::os::unix::fs::MetadataExt;
+    let Some(setup) = setup() else { return };
+    let _turn = TURN.lock().await;
+    // This process's user, as the owner of a file it creates.
+    let probe = std::env::temp_dir().join(format!("postgrejs-uid-{}", std::process::id()));
+    std::fs::write(&probe, b"").unwrap();
+    let own = std::fs::metadata(&probe).unwrap().uid();
+    std::fs::remove_file(&probe).unwrap();
+    let impostor = impostor(&setup.validator.socket);
+
+    // Taken for the agent's user, it is believed: the path and the socket work.
+    set_agent_uid(&setup.server, Some(own)).await;
+    let mut pg = log_in(&setup.route, "postgres", "any").await.unwrap();
+    assert_eq!(system_user(&mut pg).await, "oauth:impostor");
+
+    // As anyone else, it is not.
+    set_agent_uid(&setup.server, Some(own + 1)).await;
+    refused(log_in(&setup.route, "postgres", "any").await);
+
+    set_agent_uid(&setup.server, None).await;
+    impostor.abort();
+    let _ = std::fs::remove_file(&setup.validator.socket);
 }
 
 fn quick() -> Options {

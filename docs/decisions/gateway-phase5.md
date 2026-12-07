@@ -280,6 +280,11 @@ settled:
   `oauth_validator_libraries`, and has no default: a module whose setting is empty refuses every
   ticket and says why in the log. A client cannot set it, since the startup's options are
   applied only after authentication.
+- **A second setting, added on 2026-12-07 after the gateway review.** The module believed any
+  process at the socket path, so a local user who bound it while the agent was stopped could
+  answer `ok` and, with `delegate_ident_mapping`, log in as any role. It now checks the peer's
+  user with `getpeereid()` against `postgrejs_gateway.agent_uid` (`PGC_SIGHUP`, `-1` by default,
+  meaning the server's own user), as the agent checks the module's.
 - **Refused and failed are told apart.** When the agent says `no`, the module returns `true` with
   `authorized` false, and logs the agent's reason beside the role and the database. When it cannot
   ask (no socket, nobody listening, no answer within two seconds, an answer it cannot read), it

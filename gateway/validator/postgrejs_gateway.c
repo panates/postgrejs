@@ -12,6 +12,7 @@
 #include "postgres.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -37,6 +38,9 @@ PG_MODULE_MAGIC_EXT(.name = "postgrejs_gateway");
 
 static char *agent_socket = NULL;
 
+/* The user id postgrejs-agent runs as; -1 for the server's own. */
+static int	agent_uid = -1;
+
 static bool validate_ticket(const ValidatorModuleState *state, const char *token,
 							const char *role, ValidatorModuleResult *result);
 
@@ -56,6 +60,15 @@ _PG_init(void)
 							   PGC_SIGHUP,
 							   0,
 							   NULL, NULL, NULL);
+	DefineCustomIntVariable("postgrejs_gateway.agent_uid",
+							"The user id postgrejs-agent runs as.",
+							"Only a process of this user is believed at the socket. -1, the default, "
+							"is the server's own user.",
+							&agent_uid,
+							-1, -1, INT_MAX,
+							PGC_SIGHUP,
+							0,
+							NULL, NULL, NULL);
 	MarkGUCPrefixReserved("postgrejs_gateway");
 }
 
@@ -159,6 +172,35 @@ ask_agent(const char *question, size_t question_len, char *answer, size_t size)
 				(errmsg("could not connect to postgrejs-agent at \"%s\": %m", agent_socket)));
 		close(fd);
 		return -1;
+	}
+
+	/*
+	 * Whoever can bind the path could answer "ok" for any ticket, and with delegate_ident_mapping
+	 * that is a login as any role: a local user, while the agent is stopped and its socket sits in
+	 * a directory others can write to. So the answer counts only from a process of the agent's
+	 * user, as the agent in turn answers only the server's.
+	 */
+	{
+		uid_t		expected = agent_uid >= 0 ? (uid_t) agent_uid : geteuid();
+		uid_t		peer_uid;
+		gid_t		peer_gid;
+
+		if (getpeereid(fd, &peer_uid, &peer_gid) < 0)
+		{
+			ereport(LOG_SERVER_ONLY,
+					(errmsg("could not tell which user listens at \"%s\": %m", agent_socket)));
+			close(fd);
+			return -1;
+		}
+		if (peer_uid != expected)
+		{
+			ereport(LOG_SERVER_ONLY,
+					(errmsg("refused the answer at \"%s\": its process runs as user %u, and postgrejs-agent as user %u",
+							agent_socket, (unsigned) peer_uid, (unsigned) expected),
+					 errhint("Set postgrejs_gateway.agent_uid to the user id postgrejs-agent runs as.")));
+			close(fd);
+			return -1;
+		}
 	}
 
 	while (sent < question_len)

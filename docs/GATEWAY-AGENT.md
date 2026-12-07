@@ -110,12 +110,18 @@ make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config
 sudo make install PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config
 ```
 
-Then load it in `postgresql.conf` and reload the server. Neither setting needs a restart:
+Then load it in `postgresql.conf` and reload the server. None of these settings needs a restart:
 
 ```
 oauth_validator_libraries = 'postgrejs_gateway'
 postgrejs_gateway.agent_socket = '/run/postgrejs-agent/validator.sock'
+postgrejs_gateway.agent_uid = 998
 ```
+
+The module believes an answer at the socket only from a process of the user
+`postgrejs_gateway.agent_uid` names, which `id -u postgrejs` prints for the user `install.sh`
+creates; without it, only from the server's own user. Anyone else who binds the path while the
+agent is stopped could otherwise let any ticket in. Keep the socket out of `/tmp` all the same.
 
 The agent gets the route and the socket the module asks:
 
