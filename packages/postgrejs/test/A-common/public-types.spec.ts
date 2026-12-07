@@ -6,6 +6,7 @@ import {
   LargeObjectMode,
   parseDate,
   type PgDateStyle,
+  type ProtocolNegotiation,
 } from 'postgrejs';
 
 /*
@@ -25,6 +26,22 @@ describe('Public types', () => {
     const rows: CopyRow[] = [[1, 'a'], { id: 2, name: 'b' }];
     const source: CopyRowSource = rows;
     expect([...(source as Iterable<CopyRow>)]).toHaveLength(2);
+  });
+
+  it('should export ProtocolNegotiation, the type of Connection.protocolNegotiation', () => {
+    // The getter's type was Protocol.NegotiateProtocolVersionMessage, from a
+    // namespace the package does not export, so a caller could not name it.
+    const read = (connection: Connection): number | undefined => {
+      const negotiation: ProtocolNegotiation | undefined =
+        connection.protocolNegotiation;
+      return negotiation?.supportedVersionMinor;
+    };
+    const negotiation: ProtocolNegotiation = {
+      supportedVersionMinor: 0,
+      unrecognizedOptions: ['_pq_.test'],
+    };
+    expect(negotiation.unrecognizedOptions).toStrictEqual(['_pq_.test']);
+    expect(typeof read).toStrictEqual('function');
   });
 
   it('should take any LargeObjectMode in createLargeObject() and openLargeObject()', () => {

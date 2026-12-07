@@ -10,6 +10,7 @@ import type { FunctionCallOptions } from '../interfaces/function-call-options.js
 import type { FunctionCallResult } from '../interfaces/function-call-result.js';
 import type { CloseOptions, ReconnectHook } from '../interfaces/gateway.js';
 import type { PipelineRequest } from '../interfaces/pipeline-request.js';
+import type { ProtocolNegotiation } from '../interfaces/protocol-negotiation.js';
 import type { QueryOptions } from '../interfaces/query-options.js';
 import type { QueryResult } from '../interfaces/query-result.js';
 import type { ScriptExecuteOptions } from '../interfaces/script-execute-options.js';
@@ -202,7 +203,7 @@ export class Connection
    * requested protocol version or a `_pq_.*` option. Check it if such a
    * feature, like `longCancelKey`, seems to have no effect.
    */
-  get protocolNegotiation(): Maybe<Protocol.NegotiateProtocolVersionMessage> {
+  get protocolNegotiation(): Maybe<ProtocolNegotiation> {
     return this._intlCon.protocolNegotiation;
   }
 
