@@ -6,8 +6,8 @@ WebSocket to PostgreSQL, and an agent that lets the database reach the proxy wit
 port of its own, as a binary or inside PostgreSQL. This page records what was decided, from
 2026-11-28 to the gateway's first release, why, and what was set aside.
 
-`docs/BROWSER.md` is the user's guide to the browser build and to the relay it connects through, and
-`docs/GATEWAY.md`, with the `docs/GATEWAY-*.md` files beside it, the guide to the proxy and the agent.
+The user's guides are on the documentation site: [browsers](https://www.postgrejs.com/docs/guides/browsers) for the browser build
+and the relay it connects through, and [the gateway](https://www.postgrejs.com/docs/guides/gateway) for the proxy and the agent.
 
 ## What already exists, and what is left to add
 
@@ -91,7 +91,7 @@ The user accepted the agent's design on 2026-12-05: yamux streams in one WebSock
 file of hashed registration keys bound to databases, the proxies listing each other in the state
 database, passwordless logins refused in every mode, the agent before an `[[upstream]]` for the
 same database, and `PGAGENT_*` variables. How to run it is in
-[GATEWAY-AGENT.md](../GATEWAY-AGENT.md).
+[the agents guide](https://www.postgrejs.com/docs/guides/gateway/agents).
 
 ### The tunnel
 
@@ -834,7 +834,7 @@ instead, and the log says `method_refused`. A review found that the driver answe
 MD5 request, so anyone holding a registration key, or a compromised agent host, could collect
 passwords from browsers, against the promise that SCRAM keeps the password from the agent. A role
 behind an agent with an `md5` line in `pg_hba.conf` can no longer log in through it;
-GATEWAY-AGENT.md tells its owner to switch the role to SCRAM. `[[upstream]]` servers, which the
+The agents guide tells its owner to switch the role to SCRAM. `[[upstream]]` servers, which the
 proxy reaches itself, are not limited this way.
 
 ### Origin

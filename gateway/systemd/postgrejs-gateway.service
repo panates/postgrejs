@@ -1,13 +1,13 @@
 # postgrejs-gateway as a systemd service. gateway/install.sh --systemd installs it to
 # /etc/systemd/system with the postgrejs user and /etc/postgrejs; the configuration file is yours
-# to write (see docs/GATEWAY-INSTALL.md).
+# to write (see https://www.postgrejs.com/docs/guides/gateway/installing).
 #
 #   systemctl enable --now postgrejs-gateway
 #   systemctl reload postgrejs-gateway     # SIGHUP: reads the file and the certificates again
 
 [Unit]
 Description=postgrejs-gateway, a WebSocket proxy that lets browsers reach PostgreSQL
-Documentation=https://github.com/panates/postgrejs/blob/main/docs/GATEWAY.md
+Documentation=https://www.postgrejs.com/docs/guides/gateway
 Wants=network-online.target
 After=network-online.target
 

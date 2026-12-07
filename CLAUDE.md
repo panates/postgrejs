@@ -38,7 +38,7 @@ Directory layout of the driver:
   `build.mjs` bundles `src/` with esbuild, minified, and `shims/` stands in for each Node module the
   driver imports and for `src/protocol/workerd-socket.ts`; `rman build` writes the result to
   `build/browser/index.js`, which the package's `browser` export condition points at. A browser
-  connects only through a `ws://` or `wss://` host; `docs/BROWSER.md` is the user-facing guide.
+  connects only through a `ws://` or `wss://` host; the user-facing guide is https://www.postgrejs.com/docs/guides/browsers.
 
 Tests mirror this in `test/`:
 
@@ -81,6 +81,10 @@ contributor workflow (lint/compile/test commands, commit message convention, PR 
   already sitting in the index, so an unrelated in-progress change can end up folded into your commit if you
   don't check first.
 - Don't run the full benchmark suite (`npm run bench`) unless asked.
+- The user's guides live only on the documentation site, `panates/postgrejs-doc`
+  (https://www.postgrejs.com/docs). `docs/` here keeps what is not a guide: `docs/decisions/`, the
+  `MIGRATION-*.md` notes and the generated `BENCHMARKS*.md`. A change a user would notice needs a
+  pull request there as well; this repository is released first, and the site follows it.
 - Before pushing, run `rman deps`. If anything has a newer version, upgrade and install it with
   `rman deps -u`, run the tests, and push only once they pass. A dependency that breaks something
   is cheaper to find here than on a branch other people have already pulled, and the upgrade then

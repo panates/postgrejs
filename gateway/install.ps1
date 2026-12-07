@@ -222,7 +222,8 @@ try {
         foreach ($name in $names) { Register-PostgrejsService $name }
         Initialize-DataDirectory ($names | ForEach-Object { "postgrejs-$_" })
         Write-Output ''
-        Write-Output "Next: write $DataDir\<gateway|agent>.toml (docs/GATEWAY.md), then"
+        Write-Output "Next: write $DataDir\<gateway|agent>.toml, as described at"
+        Write-Output "https://www.postgrejs.com/docs/guides/gateway/configuration, then"
         foreach ($name in $names) { Write-Output "  Start-Service postgrejs-$name" }
         Write-Output "Each service logs to $LogDir. A running service keeps the old binary until it restarts."
     }

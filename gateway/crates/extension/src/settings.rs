@@ -113,7 +113,7 @@ fn string(name: &'static CStr, description: &'static CStr, setting: &'static Guc
     GucRegistry::define_string_guc(
         name,
         description,
-        c"See docs/GATEWAY-AGENT.md in the postgrejs repository.",
+        c"See https://www.postgrejs.com/docs/guides/gateway/agents#extension-settings",
         setting,
         GucContext::Sighup,
         GucFlags::SUPERUSER_ONLY,

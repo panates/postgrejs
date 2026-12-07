@@ -1,13 +1,14 @@
 # postgrejs-agent as a systemd service, on the PostgreSQL server's host. gateway/install.sh
 # --systemd installs it to /etc/systemd/system with the postgrejs user and /etc/postgrejs; the
-# configuration file and the key file are yours to write (see docs/GATEWAY-INSTALL.md).
+# configuration file and the key file are yours to write (see
+# https://www.postgrejs.com/docs/guides/gateway/installing).
 #
 #   systemctl enable --now postgrejs-agent
 #   systemctl reload postgrejs-agent     # SIGHUP: reads the file, the key file included, again
 
 [Unit]
 Description=postgrejs-agent, which dials postgrejs-gateway proxies for this PostgreSQL server
-Documentation=https://github.com/panates/postgrejs/blob/main/docs/GATEWAY-AGENT.md
+Documentation=https://www.postgrejs.com/docs/guides/gateway/agents
 Wants=network-online.target
 After=network-online.target postgresql.service
 
