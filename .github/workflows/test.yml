@@ -714,10 +714,12 @@ jobs:
 
   # The release builds both binaries for Windows as well, and nothing else here builds them there:
   # the agent's Unix socket, SIGHUP and file permissions each have a fallback that only a Windows
-  # build compiles. A break found here costs a push; found by the release, it comes after npm has
-  # published.
+  # build compiles, and the Windows service (`--service`, core's service.rs) is compiled nowhere
+  # else at all. A break found here costs a push; found by the release, it comes after npm has
+  # published. It also installs both binaries as Windows services with gateway/install.ps1 and
+  # runs them, which only a Windows machine can.
   gateway-windows:
-    name: Gateway binaries on Windows
+    name: Gateway binaries and services on Windows
     if: >
       github.event_name == 'workflow_dispatch' ||
       (
@@ -726,7 +728,7 @@ jobs:
       )
     # The runner the release's binaries job builds the Windows target on.
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -734,7 +736,7 @@ jobs:
       - name: Setup Rust
         shell: bash
         run: |
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
           cargo --version
 
@@ -742,6 +744,12 @@ jobs:
         working-directory: gateway
         shell: bash
         run: cargo build --locked --bin postgrejs-gateway --bin postgrejs-agent
+
+      # The only place the code under cfg(windows) is linted.
+      - name: Lint for Windows
+        working-directory: gateway
+        shell: bash
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       # What each crate's build.rs embeds (gateway/windows): the version information, the
       # application manifest and the icon. A build script that silently skipped them would leave
@@ -765,6 +773,27 @@ jobs:
             # The icon's images are PNGs, and nothing else in the exe is.
             if (-not $text.Contains('IHDR')) { throw "$bin has no icon" }
           }
+
+      - name: Lint the install scripts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) {
+            Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+          }
+          # -Path takes one file.
+          $found = 'gateway/install.ps1', 'gateway/test-install.ps1' |
+            ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Severity Warning, Error }
+          $found | Format-Table -AutoSize | Out-String -Width 200
+          if ($found) { throw "PSScriptAnalyzer found $(@($found).Count) problems" }
+
+      # Windows PowerShell 5.1, what a Windows Server has before anything is installed, and the
+      # stricter of the two about quoting a native command's arguments. The runner's user is an
+      # administrator, as -Service needs.
+      - name: Install and run the services
+        working-directory: gateway
+        shell: powershell
+        run: ./test-install.ps1
 
   # The two ways the release is installed, from an x86_64 musl binary: the container images it
   # pushes (gateway/Dockerfile), and gateway/install.sh with the systemd services, on a runner

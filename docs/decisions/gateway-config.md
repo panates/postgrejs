@@ -198,7 +198,9 @@ that live 90 days. Between signals the proxy reads the certificate files every
 `certificates.check_interval` and serves a pair that changed, so a renewal needs no signal either
 (see "Certificates" below). A change to anything else (`listen.address`, `upstream`, `state`, `sessions`, `metrics`) is reported in the log
 as needing a restart and is not applied. A file that no longer parses leaves the running
-configuration as it was. Windows has no `SIGHUP`; there a reload is a restart.
+configuration as it was. Windows has no `SIGHUP`. A proxy that runs as a Windows service reloads
+on the ParamChange control instead (`sc.exe control postgrejs-gateway paramchange`, added on
+2026-12-07); one run at a prompt there reloads only by a restart.
 
 ## Sections for later phases
 

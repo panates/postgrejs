@@ -53,6 +53,12 @@ pub struct Args {
     #[arg(long)]
     pub print_config: bool,
 
+    /// Runs as a Windows service, under the Service Control Manager; install.ps1 registers the
+    /// service with this flag. The log then goes to
+    /// `%ProgramData%\postgrejs\logs\postgrejs-gateway.log` rather than to standard error. Windows only.
+    #[arg(long, conflicts_with_all = ["check", "print_config"])]
+    pub service: bool,
+
     /// Address to accept WebSocket connections on. Port 0 picks a free one; the address in use is
     /// printed to standard output as `listening on ws://<address>` (`wss://` with TLS).
     /// Default: 127.0.0.1:8080.

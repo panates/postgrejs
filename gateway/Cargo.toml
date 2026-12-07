@@ -60,6 +60,9 @@ toml = "1.2.3"
 # The version information, manifest and icon of the Windows executables, from each binary's build.rs.
 # Without `toml`, which reads `[package.metadata.winresource]`: the build scripts set everything.
 winresource = { version = "0.1.34", default-features = false }
+# The Windows service the binaries run as with --service: the Service Control Manager's dispatcher
+# and control handler, on windows-sys, which the tree already has.
+windows-service = "0.8.1"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
 
 [profile.release]

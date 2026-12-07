@@ -26,5 +26,8 @@ tokio-rustls.workspace = true
 socket2.workspace = true
 tokio-yamux.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-service.workspace = true
+
 [dev-dependencies]
 rcgen.workspace = true

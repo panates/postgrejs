@@ -39,6 +39,12 @@ pub struct Args {
     #[arg(long)]
     pub print_config: bool,
 
+    /// Runs as a Windows service, under the Service Control Manager; install.ps1 registers the
+    /// service with this flag. The log then goes to
+    /// `%ProgramData%\postgrejs\logs\postgrejs-agent.log` rather than to standard error. Windows only.
+    #[arg(long, conflicts_with_all = ["check", "print_config"])]
+    pub service: bool,
+
     /// The proxy's agents' listener, such as wss://gateway.example.com:9443.
     #[arg(long, value_name = "URL", env = "PGAGENT_GATEWAY")]
     pub gateway: Option<String>,

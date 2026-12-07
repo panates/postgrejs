@@ -296,6 +296,24 @@ Windows MSVC. `release.yml` calls it after `release`, and the release build itse
 `gateway-release.yml` calls it by hand to rebuild a release, and as a dry run on every push that
 changes the release workflows.
 
+**Windows services.** Decided by Eray on 2026-12-07, before the first release: the binaries run as
+Windows services themselves, rather than under a wrapper such as WinSW or NSSM, or with no service
+at all and a note in the docs. `--service` hands the process to the Service Control Manager
+(`windows-service` crate, core's `service.rs`). Stop and Shutdown stop it as Ctrl-C does, and
+ParamChange reloads it as `SIGHUP` does. A failed start ends with service-specific error 1.
+`gateway/install.ps1 -Service` registers both, each as its own virtual account
+(`NT SERVICE\<name>`), started delayed after boot and restarted after a failure, the failure flag
+included so that an exit with an error counts. It closes `%ProgramData%\postgrejs` to everyone but
+SYSTEM, the Administrators and those accounts, which is what stands in for the permission check
+the binaries skip on Windows.
+
+A service has no standard error, so it logs to `%ProgramData%\postgrejs\logs\<binary>.log`, renamed
+aside past 10 MiB with four old files kept. The Event Log lost: without a message table compiled
+into the binary, Event Viewer puts "the description for Event ID 0 cannot be found" before every
+line. The path is fixed rather than a setting until someone needs another. CI's `gateway-windows`
+job installs and runs both services with `gateway/test-install.ps1` under Windows PowerShell 5.1;
+nothing else has run them.
+
 Checked before the first such release on 2026-12-03: `rman version`, run in a scratch clone, wrote
 the new version to `[workspace.package]` and to both crates' entries in `Cargo.lock`, and the
 binary built with `--locked` reported it. A linux musl build with rustls on ring, made in the

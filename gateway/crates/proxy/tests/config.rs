@@ -124,6 +124,35 @@ async fn checks_a_configuration_without_listening() {
     );
 }
 
+/// `--service` is for the Windows Service Control Manager to start the proxy with: anywhere else,
+/// and at a prompt on Windows, it stops at once and says why, as it does next to `--check` or a
+/// subcommand.
+#[tokio::test]
+async fn runs_as_a_service_only_under_the_service_manager() {
+    for args in [
+        &["--upstream", "127.0.0.1:1", "--service"][..],
+        &["--upstream", "127.0.0.1:1", "--service", "--check"],
+        &["--service", "agent-key", "shop"],
+    ] {
+        let output = timeout(WAIT, gateway().args(args).output()).await.unwrap().unwrap();
+        assert!(!output.status.success(), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("--service"), "{args:?}: {stderr}");
+    }
+    let output = timeout(
+        WAIT,
+        gateway().args(["--upstream", "127.0.0.1:1", "--service"]).output(),
+    );
+    let stderr = String::from_utf8(output.await.unwrap().unwrap().stderr).unwrap();
+    let expected = if cfg!(windows) {
+        "--service is for the Windows Service Control Manager, which did not start this process"
+    } else {
+        "--service is for Windows"
+    };
+    assert!(stderr.starts_with(expected), "{stderr}");
+}
+
 #[tokio::test]
 async fn prints_the_configuration_in_effect_without_passwords() {
     let path = config_file(

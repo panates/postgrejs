@@ -43,6 +43,30 @@ fn flags(command: &mut Command, gateway: &str) {
         .arg("postgres://monitor:s3cret@127.0.0.1/postgres");
 }
 
+/// `--service` is for the Windows Service Control Manager to start the agent with: anywhere
+/// else, and at a prompt on Windows, it stops at once and says why.
+#[tokio::test]
+async fn runs_as_a_service_only_under_the_service_manager() {
+    let mut command = agent();
+    flags(&mut command, "ws://127.0.0.1:1");
+    command.env("PGAGENT_KEY", KEY).arg("--service");
+    let (ok, stdout, stderr) = output(command).await;
+    assert!(!ok);
+    assert_eq!(stdout, "");
+    let expected = if cfg!(windows) {
+        "--service is for the Windows Service Control Manager, which did not start this process"
+    } else {
+        "--service is for Windows"
+    };
+    assert!(stderr.starts_with(expected), "{stderr}");
+
+    let mut command = agent();
+    command.args(["--service", "--check"]);
+    let (ok, _, stderr) = output(command).await;
+    assert!(!ok);
+    assert!(stderr.contains("--check"), "{stderr}");
+}
+
 #[tokio::test]
 async fn checks_and_prints_its_configuration() {
     let mut command = agent();

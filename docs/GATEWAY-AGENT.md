@@ -2,7 +2,7 @@
 
 `postgrejs-agent` lets [postgrejs-gateway](GATEWAY.md) reach a PostgreSQL server that takes no
 connections from outside. [GATEWAY-INSTALL.md](GATEWAY-INSTALL.md) installs the binary and its
-systemd service.
+systemd or Windows service.
 
 ## Agents: a server the proxy cannot reach
 

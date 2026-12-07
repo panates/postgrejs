@@ -8,8 +8,8 @@ internet needs: an origin check, sessions, limits, and agents for servers it can
 This page covers running the proxy: its flags and configuration file, limits, load balancers, and
 TLS to the state database and monitor URLs. The rest of its documentation:
 
-- [GATEWAY-INSTALL.md](GATEWAY-INSTALL.md): the release binaries, `install.sh`, the systemd
-  services and the container images.
+- [GATEWAY-INSTALL.md](GATEWAY-INSTALL.md): the release binaries, `install.sh` and the systemd
+  services, `install.ps1` and the Windows services, and the container images.
 - [GATEWAY-SESSIONS.md](GATEWAY-SESSIONS.md): sessions and their tokens, on the proxy and in
   postgrejs, and logging in with an access token instead of a password.
 - [GATEWAY-AGENT.md](GATEWAY-AGENT.md): `postgrejs-agent`, token logins on PostgreSQL 18, and the
@@ -138,8 +138,9 @@ other users can read it. A misspelt key is an error, and so is a file without `v
 - On `SIGHUP` the proxy reads the file again and applies the origins, the limits, the TLS
   certificates (read from their files again), the registration keys, the access token file, the
   monitor interval and the log level. It logs any other change as needing a restart and leaves it alone. A file that no
-  longer parses changes nothing. Windows has no `SIGHUP`; there the certificate check above is how
-  a renewed certificate gets in.
+  longer parses changes nothing. Windows has no `SIGHUP`: there the Windows service reloads on
+  `sc.exe control postgrejs-gateway paramchange`, and a proxy run at a prompt gets a renewed
+  certificate in through the certificate check above.
 
 ## Limits
 

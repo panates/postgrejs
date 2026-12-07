@@ -14,7 +14,7 @@
 #                      downloading them; the tests use it
 #
 # Linux on x86_64 and arm64 gets the static musl binaries, macOS on Apple silicon its own. Windows
-# takes the .zip from the release page by hand. The gateway is versioned apart from the npm
+# has install.ps1 beside this script, with the Windows services. The gateway is versioned apart from the npm
 # packages: its releases are tagged gateway-v1.0.0 and on, the driver's v3.18.0 and on, and only
 # the gateway's carry binaries.
 #

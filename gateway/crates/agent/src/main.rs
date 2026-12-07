@@ -1,5 +1,6 @@
 //! `postgrejs-agent`: reads its settings ([`config`]), then keeps a tunnel open to the proxy until
-//! it is told to stop. `SIGHUP` reads the settings again.
+//! it is told to stop. `SIGHUP` reads the settings again, and so does ParamChange under a Windows
+//! service (`--service`).
 
 use std::net::IpAddr;
 use std::process::ExitCode;
@@ -9,17 +10,24 @@ use clap::Parser;
 use postgrejs_agent::config::{self, Args, Settings};
 use postgrejs_agent::metrics::AgentMetrics;
 use postgrejs_agent::run::{Agent, Options, run};
-use postgrejs_gateway_core::event;
-use postgrejs_gateway_core::log;
+use postgrejs_gateway_core::{event, log, service};
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let args = Args::parse();
+    service::run("postgrejs-agent", args.service, move || start(args))
+}
+
+/// Reads the settings and keeps the tunnels open until the agent is told to stop.
+async fn start(args: Args) -> ExitCode {
     let settings = match config::load(&args) {
         Ok(settings) => settings,
         Err(errors) => {
             for e in errors {
-                eprintln!("{e}");
+                if service::is_service() {
+                    event!(Error, "config_invalid", { error: e.clone() }, "{e}");
+                } else {
+                    eprintln!("{e}");
+                }
             }
             return ExitCode::FAILURE;
         }
@@ -59,7 +67,7 @@ async fn main() -> ExitCode {
             }
         };
         if let Ok(addr) = listener.local_addr() {
-            println!("metrics on http://{addr}");
+            service::say(&format!("metrics on http://{addr}"));
         }
         let metrics = Arc::new(AgentMetrics(agent.stats.clone()));
         tokio::spawn(async move {
@@ -71,7 +79,7 @@ async fn main() -> ExitCode {
     let reloads = reload_on_hangup(args, settings, agent.clone());
     tokio::select! {
         () = run(agent) => {}
-        () = shutdown_signal() => {}
+        () = service::shutdown() => {}
     }
     drop(reloads);
     ExitCode::SUCCESS
@@ -85,20 +93,14 @@ fn agent_name() -> String {
     format!("{host}/{}", std::process::id())
 }
 
-/// Reads the settings again on every `SIGHUP` and hands them to [`Agent::reload`]. Settings with
-/// errors change nothing.
-#[cfg(unix)]
+/// Reads the settings again on every `SIGHUP`, or under a Windows service on every
+/// `sc.exe control postgrejs-agent paramchange`, and hands them to [`Agent::reload`]. Settings
+/// with errors change nothing.
 fn reload_on_hangup(args: Args, mut current: Settings, agent: Arc<Agent>) -> Option<tokio::task::JoinHandle<()>> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut hangups = match signal(SignalKind::hangup()) {
-        Ok(hangups) => hangups,
-        Err(e) => {
-            event!(Warn, "reload_unavailable", { error: e.to_string() }, "cannot watch for SIGHUP: {e}");
-            return None;
-        }
-    };
+    let mut reloads = service::Reloads::new();
     Some(tokio::spawn(async move {
-        while hangups.recv().await.is_some() {
+        loop {
+            reloads.next().await;
             // PGAGENT_KEY is read again too: Args::parse would read the old one from argv's time.
             let args = Args {
                 key: std::env::var("PGAGENT_KEY").ok(),
@@ -122,31 +124,4 @@ fn reload_on_hangup(args: Args, mut current: Settings, agent: Arc<Agent>) -> Opt
             agent.reload(&mut current, &next);
         }
     }))
-}
-
-#[cfg(not(unix))]
-fn reload_on_hangup(_: Args, _: Settings, _: Arc<Agent>) -> Option<tokio::task::JoinHandle<()>> {
-    None
-}
-
-/// Resolves on Ctrl-C, and on SIGTERM where there is one, which is how a container is stopped.
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        match signal(SignalKind::terminate()) {
-            Ok(mut term) => {
-                tokio::select! {
-                    () = ctrl_c => {}
-                    _ = term.recv() => {}
-                }
-            }
-            Err(_) => ctrl_c.await,
-        }
-    }
-    #[cfg(not(unix))]
-    ctrl_c.await;
 }

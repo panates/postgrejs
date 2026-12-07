@@ -51,8 +51,61 @@ of [token logins](GATEWAY-AGENT.md#token-logins-on-postgresql-18): set `socket =
 "/run/postgrejs-agent/validator.sock"` under `[validator]`.
 
 Both services run with a read-only filesystem and no capabilities, except that the proxy may bind
-a port below 1024. The proxy's open-file limit is 65536, two for each connection. On Windows,
-take the `.zip` from the release page; Intel Macs have no binary, so build one there.
+a port below 1024. The proxy's open-file limit is 65536, two for each connection. Windows has
+[install.ps1](#installps1-and-windows-services); Intel Macs have no binary, so build one there.
+
+## install.ps1 and Windows services
+
+`gateway/install.ps1` does the same on Windows. It downloads the `.zip` archives of a release for
+x86_64, which Windows on Arm runs emulated, checks each against `SHA256SUMS`, and installs them to
+`C:\Program Files\postgrejs`. `-Service` registers the services as well, so run it in a PowerShell
+started as an administrator:
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod https://raw.githubusercontent.com/panates/postgrejs/main/gateway/install.ps1))) -Service
+```
+
+`-Version 1.0.0`, `-Binary gateway` or `-Binary agent`, and `-Prefix D:\postgrejs` work as
+install.sh's flags do.
+
+`-Service` registers `postgrejs-gateway` and `postgrejs-agent` with the Service Control Manager.
+Each runs as a virtual account of its own, `NT SERVICE\postgrejs-gateway` and
+`NT SERVICE\postgrejs-agent`, starts after boot (delayed), and is restarted 2 seconds after it
+fails. It reads `%ProgramData%\postgrejs\gateway.toml` or `agent.toml`, and writes its log to
+`%ProgramData%\postgrejs\logs\postgrejs-gateway.log` or `postgrejs-agent.log`, a line for each
+event with the time in UTC and the level in front. Past 10 MiB the file is renamed to
+`postgrejs-gateway.1.log` and a new one started; four old files are kept. The script starts
+nothing. Write the file, then start the service:
+
+```powershell
+notepad C:\ProgramData\postgrejs\gateway.toml
+Start-Service postgrejs-gateway
+```
+
+`sc.exe control postgrejs-gateway paramchange` reads the file and the certificates again, as
+`SIGHUP` does on Linux.
+
+`%ProgramData%\postgrejs` is open to SYSTEM and the Administrators, and the two service accounts
+may read it; they may write only in `logs`. The binaries do not check a file's permissions on
+Windows as they do on Linux, so this directory is what keeps a password in a configuration file
+private: keep such files, the agent's `key_file` and the TLS keys in it, where the services can
+also read them. A service that cannot start, because its file has an error for instance, stops
+with the service-specific error 1, which the System event log records, and its own log says what
+was wrong.
+
+Running the script again installs another release over the first and keeps the services and
+their files. A running service keeps the old binary until it restarts:
+`Restart-Service postgrejs-gateway`.
+
+Windows Firewall keeps other machines off the proxy's port until a rule lets them in; the agent
+only connects out and needs none. For a proxy on port 443:
+
+```powershell
+New-NetFirewallRule -DisplayName postgrejs-gateway -Direction Inbound -Action Allow -Protocol TCP -LocalPort 443 -Program "C:\Program Files\postgrejs\postgrejs-gateway.exe"
+```
+
+The binaries take `--service` from the Service Control Manager only; given at a prompt, it stops
+with an error.
 
 ## Container images
 

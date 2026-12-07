@@ -23,16 +23,19 @@ use postgrejs_gateway_core::session::Sessions;
 use postgrejs_gateway_core::state::StateDb;
 use postgrejs_gateway_core::tunnel::{TunnelSettings, serve_agents};
 use postgrejs_gateway_core::{
-    Config, HANDSHAKE_TIMEOUT, Live, Origins, access, event, monitor, oidc, peers, serve_live, session, tls,
+    Config, HANDSHAKE_TIMEOUT, Live, Origins, access, event, monitor, oidc, peers, serve_live, service, session, tls,
 };
 use postgrejs_gateway_protocol::keys::{self, Keys};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let args = Args::parse();
     match &args.command {
+        Some(_) if args.service => {
+            eprintln!("--service runs the proxy itself, not a subcommand");
+            return ExitCode::FAILURE;
+        }
         Some(Command::AgentKey { databases }) => return agent_key(databases),
         Some(Command::AccessToken {
             role,
@@ -41,11 +44,20 @@ async fn main() -> ExitCode {
         }) => return access_token(role, databases, expires.as_deref()),
         None => {}
     }
+    service::run("postgrejs-gateway", args.service, move || start(args))
+}
+
+/// Reads the settings and runs the proxy until it is told to stop.
+async fn start(args: Args) -> ExitCode {
     let settings = match config::load(&args) {
         Ok(settings) => settings,
         Err(errors) => {
             for e in errors {
-                eprintln!("{e}");
+                if service::is_service() {
+                    event!(Error, "config_invalid", { error: e.clone() }, "{e}");
+                } else {
+                    eprintln!("{e}");
+                }
             }
             return ExitCode::FAILURE;
         }
@@ -91,7 +103,7 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
         );
     }
     let scheme = if tls.is_some() { "wss" } else { "ws" };
-    println!("listening on {scheme}://{addr}");
+    service::say(&format!("listening on {scheme}://{addr}"));
     let metrics_listener = match &settings.metrics_listen {
         Some(address) => {
             let listener = TcpListener::bind(address)
@@ -100,7 +112,7 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
             let addr = listener
                 .local_addr()
                 .map_err(|e| format!("cannot read the metrics' address: {e}"))?;
-            println!("metrics on http://{addr}");
+            service::say(&format!("metrics on http://{addr}"));
             Some(listener)
         }
         None => None,
@@ -237,7 +249,7 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
     );
     tokio::select! {
         result = serve_live(listener, config, sessions, live) => result?,
-        () = shutdown_signal() => {}
+        () = service::shutdown() => {}
     }
     drop(reloads);
     if let Some(metrics) = &metrics {
@@ -272,22 +284,23 @@ async fn leave(
     }
 }
 
-/// Reads the configuration again on every `SIGHUP` and applies what can change while the proxy
+/// Reads the configuration again on every `SIGHUP`, or under a Windows service on every
+/// `sc.exe control postgrejs-gateway paramchange`, and applies what can change while the proxy
 /// runs: the origins, the trusted balancers, the limits, the TLS certificates of the relay and of the agents' listener
 /// (read from their files again even when their names are the same), the registration keys, the
 /// monitor interval and the log level. Everything else is reported as needing a restart. A
 /// configuration with errors leaves the running one as it was.
 ///
 /// Between signals it reads the certificate files every `certificate_check_interval`, and serves a
-/// pair that changed from the next connection on. Windows has no `SIGHUP`, so there this check is
-/// the only reload.
+/// pair that changed from the next connection on. Run on Windows outside a service, where there is
+/// no `SIGHUP`, this check is the only reload.
 fn reload_on_hangup(args: Args, mut current: Settings, running: Running) -> Option<tokio::task::JoinHandle<()>> {
-    let mut hangups = hangups();
+    let mut reloads = service::Reloads::new();
     Some(tokio::spawn(async move {
         let mut certificates = Certificates::new(&current);
         loop {
             tokio::select! {
-                () = next_hangup(&mut hangups) => {}
+                () = reloads.next() => {}
                 () = tokio::time::sleep(current.certificate_check_interval) => {
                     certificates.check(&mut current, &running);
                     continue;
@@ -312,40 +325,6 @@ fn reload_on_hangup(args: Args, mut current: Settings, running: Running) -> Opti
             certificates = Certificates::new(&current);
         }
     }))
-}
-
-/// The `SIGHUP`s to the process, where there are any.
-#[cfg(unix)]
-fn hangups() -> Option<tokio::signal::unix::Signal> {
-    use tokio::signal::unix::{SignalKind, signal};
-    match signal(SignalKind::hangup()) {
-        Ok(hangups) => Some(hangups),
-        Err(e) => {
-            event!(Warn, "reload_unavailable", { error: e.to_string() }, "cannot watch for SIGHUP: {e}");
-            None
-        }
-    }
-}
-
-#[cfg(not(unix))]
-fn hangups() -> Option<()> {
-    None
-}
-
-/// Resolves on the next `SIGHUP`; never, where there are none.
-#[cfg(unix)]
-async fn next_hangup(hangups: &mut Option<tokio::signal::unix::Signal>) {
-    if let Some(signals) = hangups
-        && signals.recv().await.is_some()
-    {
-        return;
-    }
-    std::future::pending().await
-}
-
-#[cfg(not(unix))]
-async fn next_hangup(_: &mut Option<()>) {
-    std::future::pending().await
 }
 
 /// The certificate files the proxy serves, as last read.
@@ -554,7 +533,7 @@ async fn listen_for_agents(
         );
     }
     let scheme = if tls.is_some() { "wss" } else { "ws" };
-    println!("agents listening on {scheme}://{addr}");
+    service::say(&format!("agents listening on {scheme}://{addr}"));
     let live = Live::with(Origins::any(), tls);
     live.set_expiry(certificate.and_then(|c| c.not_after));
     let serving = live.clone();
@@ -628,26 +607,4 @@ fn proxy_name() -> String {
         .or_else(|_| std::env::var("COMPUTERNAME"))
         .unwrap_or_else(|_| "proxy".to_string());
     format!("{host}/{}", std::process::id())
-}
-
-/// Resolves on Ctrl-C, and on SIGTERM where there is one, which is how a container is stopped.
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        match signal(SignalKind::terminate()) {
-            Ok(mut term) => {
-                tokio::select! {
-                    () = ctrl_c => {}
-                    _ = term.recv() => {}
-                }
-            }
-            Err(_) => ctrl_c.await,
-        }
-    }
-    #[cfg(not(unix))]
-    ctrl_c.await;
 }
