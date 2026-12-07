@@ -904,10 +904,12 @@ async fn reconnects_an_access_token_session_through_a_token_login() {
 
     let presented = format!("{TOKEN_SUBPROTOCOL_PREFIX}{token}");
     let (mut again, _) = connect_with_protocols(proxy.relay, &[SUBPROTOCOL, &presented]).await;
-    send(&mut again, &startup_with(&[("user", "kiosk"), ("database", "shop")])).await;
+    // As the driver sends it: no role, which is the session's.
+    send(&mut again, &startup_with(&[("user", ""), ("database", "shop")])).await;
     let mut stream = agent.next_stream().await;
     let ticketed = take_ticket(&first_message(&mut stream).await).unwrap().unwrap();
     assert_eq!(ticketed.session, first.session);
+    assert_eq!(ticketed.startup.user, "kiosk", "the session's role filled in");
     assert!(!ticketed.access_login, "a reconnect presents no access token");
     assert!(timeout(Duration::from_millis(200), plain.streams.recv()).await.is_err());
 }

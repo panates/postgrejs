@@ -604,7 +604,8 @@ impl Route<'_> {
 ///
 /// A `token` from the subprotocol list is checked before PostgreSQL sees anything: a token that
 /// fails, or names a session that has ended, closes the connection with code 4003, and one that
-/// names another role or database than the `StartupMessage` with code 1008. A login is logged as
+/// names another role or database than the `StartupMessage` with code 1008. A `StartupMessage`
+/// that names no role takes the session's. A login is logged as
 /// `connection <id> logged in as <role> to <database>, session <sid>` or
 /// `connection <id> login as <role> to <database> failed` when the server settles it.
 ///
@@ -638,6 +639,17 @@ where
             // An access token comes out of the message whatever becomes of the login: no server
             // ever sees it. Beside a gateway token it is not needed, and is ignored.
             let presented = take_access_token(&mut received)?;
+            let checked = match &token {
+                Some(t) => Some(sessions.check(t).await),
+                None => None,
+            };
+            // A login that joins a session may leave the role out, as one with an access token
+            // may: it is the session's role.
+            if startup.user.is_empty()
+                && let Some(Ok(claims)) = &checked
+            {
+                set_user(&mut received, &mut startup, &claims.sub)?;
+            }
             let opening = match presented {
                 Some(access) if token.is_none() => {
                     match admit_access(&route, &access, &mut startup, &mut received).await {
@@ -696,10 +708,6 @@ where
                     let _ = ws.write_frame(Frame::close(1000, b"")).await;
                     return Ok(());
                 }
-            };
-            let checked = match token {
-                Some(t) => Some(sessions.check(&t).await),
-                None => None,
             };
             let joining = match checked {
                 None => None,
@@ -926,13 +934,22 @@ async fn admit_access(
             startup.user
         ));
     }
-    let len = first_message_len(received)
-        .map_err(|e| e.to_string())?
-        .expect("a whole first message was read");
-    let message = wire::with_user(&received[..len], &role).map_err(|e| e.to_string())?;
-    received.splice(..len, message);
-    *startup = Startup { user: role, database };
+    startup.database = database;
+    set_user(received, startup, &role).map_err(|e| e.to_string())?;
     Ok(hash)
+}
+
+/// Names `role` in the `StartupMessage` at the start of `received`, and in `startup`.
+///
+/// # Errors
+///
+/// When the message cannot be read.
+fn set_user(received: &mut Vec<u8>, startup: &mut Startup, role: &str) -> Result<(), wire::ProtocolError> {
+    let len = first_message_len(received)?.expect("a whole first message was read");
+    let message = wire::with_user(&received[..len], role)?;
+    received.splice(..len, message);
+    startup.user = role.to_string();
+    Ok(())
 }
 
 /// Ends a login whose access token gets it nowhere: the client gets `28000`, and the log says
