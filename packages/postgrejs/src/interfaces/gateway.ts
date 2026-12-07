@@ -85,7 +85,11 @@ export type ReconnectHook = (
 export interface CloseOptions {
   /**
    * How long, in milliseconds, to wait for running queries before closing
-   * anyway.
+   * anyway. The two `close()` methods differ when it is left out:
+   * `Connection.close()` does not wait at all, and `Pool.close()` waits
+   * 10 seconds.
+   *
+   * @defaultValue `0` for `Connection.close()`, `10000` for `Pool.close()`
    */
   terminateWait?: number;
   /**
