@@ -17,12 +17,13 @@
 # from nowhere else. These are environment variables, and a variable wins over a configuration
 # file: to set the address in the file, unset or override the variable as well.
 
+# The version label is written by rman: a release stamps the gateway's version into it, as it does
+# into Cargo.toml, so the image built from the release commit carries it.
 FROM gcr.io/distroless/static-debian12:nonroot AS base
 ARG TARGETARCH
-ARG VERSION=unknown
 LABEL org.opencontainers.image.source="https://github.com/panates/postgrejs" \
       org.opencontainers.image.licenses="BSD-3-Clause" \
-      org.opencontainers.image.version="${VERSION}"
+      org.opencontainers.image.version="0.0.0"
 
 FROM base AS agent
 LABEL org.opencontainers.image.title="postgrejs-agent" \

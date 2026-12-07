@@ -38,7 +38,7 @@ wait_for() {
 }
 
 for target in gateway agent; do
-  docker buildx build --quiet --load --target "$target" --build-arg VERSION=test \
+  docker buildx build --quiet --load --target "$target" \
     --tag "$tag-$target" . >/dev/null
 done
 

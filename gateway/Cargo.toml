@@ -1,8 +1,9 @@
 # The browser gateway: a WebSocket proxy that carries the PostgreSQL wire protocol between a
 # browser and PostgreSQL. Design and decisions: docs/decisions/gateway.md.
 #
-# rman versions this workspace in lockstep with the npm packages: it writes
-# `[workspace.package] version` below, and every crate inherits it.
+# rman versions this workspace on a line of its own (gateway/.rmanrc.yml), tagged `gateway-v*`
+# apart from the npm packages' `v*`: it writes `[workspace.package] version` below, and every
+# crate inherits it.
 
 [workspace]
 resolver = "3"
@@ -12,7 +13,7 @@ members = ["crates/*"]
 default-members = ["crates/protocol", "crates/core", "crates/proxy", "crates/agent"]
 
 [workspace.package]
-version = "3.17.1"
+version = "0.0.0"
 edition = "2024"
 license = "BSD-3-Clause"
 repository = "https://github.com/panates/postgrejs"
