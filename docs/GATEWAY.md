@@ -18,8 +18,8 @@ TLS to the state database and monitor URLs. The rest of its documentation:
 
 ## Running it
 
-Releases after 3.17.1 attach the binaries to the GitHub Release; [GATEWAY-INSTALL.md](GATEWAY-INSTALL.md)
-installs them. To build one yourself, run `cargo build --release` in `gateway/`.
+Each gateway release, tagged `gateway-v1.0.0` and on, attaches the binaries to its GitHub Release;
+[GATEWAY-INSTALL.md](GATEWAY-INSTALL.md) installs them. To build one yourself, run `cargo build --release` in `gateway/`.
 
 ```bash
 postgrejs-gateway --listen 0.0.0.0:8443 --upstream 10.0.0.5:5432 \

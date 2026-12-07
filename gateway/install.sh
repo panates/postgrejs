@@ -3,10 +3,10 @@
 # checking each archive against the release's SHA256SUMS. On Linux, --systemd also installs the
 # services, the postgrejs user and /etc/postgrejs.
 #
-#   curl -fsSL https://raw.githubusercontent.com/panates/postgrejs/main/gateway/install.sh | sh -s -- --systemd
+#   curl -fsSL https://www.postgrejs.com/gateway/install.sh | sh -s -- --systemd
 #
 # Options:
-#   --version vX.Y.Z   the release to install (default: the latest)
+#   --version X.Y.Z    the gateway release to install, tagged gateway-vX.Y.Z (default: the latest)
 #   --binary NAME      gateway, agent or all (default: all)
 #   --prefix DIR       install the binaries to DIR/bin (default: /usr/local)
 #   --systemd          install the systemd services as well (Linux, as root)
@@ -14,7 +14,9 @@
 #                      downloading them; the tests use it
 #
 # Linux on x86_64 and arm64 gets the static musl binaries, macOS on Apple silicon its own. Windows
-# takes the .zip from the release page by hand. Releases up to 3.17.1 carry no binaries.
+# takes the .zip from the release page by hand. The gateway is versioned apart from the npm
+# packages: its releases are tagged gateway-v1.0.0 and on, the driver's v3.18.0 and on, and only
+# the gateway's carry binaries.
 #
 # Everything is in functions and main runs on the last line, so a download cut off halfway runs
 # nothing.
@@ -22,6 +24,7 @@ set -eu
 
 REPO=panates/postgrejs
 version=
+tag=
 binary=all
 prefix=/usr/local
 systemd=no
@@ -35,7 +38,7 @@ die() {
 }
 
 usage() {
-  say "install.sh [--version vX.Y.Z] [--binary gateway|agent|all] [--prefix DIR] [--systemd] [--from DIR]"
+  say "install.sh [--version X.Y.Z] [--binary gateway|agent|all] [--prefix DIR] [--systemd] [--from DIR]"
   say "Installs postgrejs-gateway and postgrejs-agent from a GitHub Release of $REPO."
 }
 
@@ -50,21 +53,18 @@ fetch() {
   fi
 }
 
-# The tag of the latest release, from the redirect of /releases/latest: the API allows 60
-# unauthenticated requests an hour, the redirect has no such limit.
+# The version of the latest gateway release. /releases/latest is no help: it is the driver's
+# release, which carries no binaries. So it asks the API for the newest releases and takes the
+# first gateway-vX.Y.Z, newest first as the API lists them; a prerelease (gateway-v1.1.0-rc.1) is
+# skipped. The API allows 60 unauthenticated requests an hour, one per install.
 latest() {
-  if command -v curl >/dev/null 2>&1; then
-    url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest") ||
-      die "cannot reach github.com to find the latest release"
-  else
-    url=$(wget -q -S --max-redirect=0 -O /dev/null "https://github.com/$REPO/releases/latest" 2>&1 |
-      sed -n 's/^ *[Ll]ocation: *//p' | tr -d '\r' | tail -1)
-  fi
-  tag=${url##*/}
-  case "$tag" in
-    v[0-9]*) printf '%s' "$tag" ;;
-    *) die "cannot tell the latest release from $url" ;;
-  esac
+  url="https://api.github.com/repos/$REPO/releases?per_page=100"
+  list="$work/releases.json"
+  fetch "$url" "$list" || die "cannot ask $url for the latest gateway release; pass --version"
+  found=$(grep -o '"tag_name": *"gateway-v[0-9]*\.[0-9]*\.[0-9]*"' "$list" | head -1 |
+    sed 's/.*"gateway-v\([^"]*\)"/\1/')
+  [ -n "$found" ] || die "$REPO has no gateway release yet; the first is gateway-v1.0.0"
+  printf '%s' "$found"
 }
 
 # The Rust target of this machine's binaries.
@@ -96,8 +96,8 @@ get() {
     [ -f "$from/$1" ] || die "$from/$1 does not exist"
     cp "$from/$1" "$work/$1"
   else
-    fetch "https://github.com/$REPO/releases/download/$version/$1" "$work/$1" ||
-      die "cannot download $1 from release $version; releases up to v3.17.1 carry no binaries"
+    fetch "https://github.com/$REPO/releases/download/$tag/$1" "$work/$1" ||
+      die "cannot download $1 from release $tag"
   fi
 }
 
@@ -107,8 +107,8 @@ service() {
     [ -f "$from/$1" ] || die "$from/$1 does not exist"
     cp "$from/$1" "$work/$1"
   else
-    fetch "https://raw.githubusercontent.com/$REPO/$version/gateway/systemd/$1" "$work/$1" ||
-      die "cannot download $1 for $version"
+    fetch "https://raw.githubusercontent.com/$REPO/$tag/gateway/systemd/$1" "$work/$1" ||
+      die "cannot download $1 for $tag"
   fi
 }
 
@@ -176,16 +176,16 @@ main() {
     all) names="gateway agent" ;;
     *) die "--binary takes gateway, agent or all" ;;
   esac
+  # 1.0.0, v1.0.0 and gateway-v1.0.0 all name the same release.
+  version=${version#gateway-}
+  version=${version#v}
   case "$version" in
-    '' | v*) ;;
-    *) version=v$version ;;
+    '' | [0-9]*.[0-9]*.[0-9]*) ;;
+    *) die "--version takes a version such as 1.0.0, not $version" ;;
   esac
   target=$(target)
-  if [ -z "$version" ]; then
-    if [ -n "$from" ]; then
-      die "--from needs --version, to name the archives"
-    fi
-    version=$(latest)
+  if [ -z "$version" ] && [ -n "$from" ]; then
+    die "--from needs --version, to name the archives"
   fi
   if [ "$systemd" = yes ] && [ "$(id -u)" != 0 ]; then
     die "--systemd needs root"
@@ -194,7 +194,11 @@ main() {
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
   trap 'exit 1' INT TERM
-  say "postgrejs $version for $target"
+  if [ -z "$version" ]; then
+    version=$(latest)
+  fi
+  tag=gateway-v$version
+  say "postgrejs gateway $version for $target"
   get SHA256SUMS
   units=
   for name in $names; do

@@ -177,8 +177,8 @@ in [docs/BROWSER.md](docs/BROWSER.md).
 
 The relay can be `postgrejs-gateway`, the proxy this repository builds in Rust. It checks the page's origin, keeps
 a session for each login, limits connections, and through `postgrejs-agent` reaches a database that takes no
-connections from outside. Releases after 3.17.1 carry its binaries and container images; see
-[docs/GATEWAY.md](docs/GATEWAY.md).
+connections from outside. It is released on its own, from 1.0.0, with binaries and container images
+under `gateway-v*` tags; see [docs/GATEWAY.md](docs/GATEWAY.md).
 
 ## Installation
 

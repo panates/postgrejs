@@ -1,10 +1,10 @@
 # Installing postgrejs-gateway and postgrejs-agent
 
-Releases after 3.17.1 attach the binaries of [the proxy](GATEWAY.md) and [the
-agent](GATEWAY-AGENT.md) to the GitHub Release for each platform: Linux (static, x86_64 and
-arm64), macOS (Apple silicon) and Windows (x86_64), with a `SHA256SUMS`, and push container images
-of both. 3.17.1 and earlier have none. To build one yourself, run `cargo build --release` in
-`gateway/`.
+The gateway is versioned apart from the npm packages, from 1.0.0 on, and each of its releases
+is a GitHub Release of its own, tagged `gateway-v1.0.0` and so on. It attaches the binaries of
+[the proxy](GATEWAY.md) and [the agent](GATEWAY-AGENT.md) for each platform: Linux (static, x86_64
+and arm64), macOS (Apple silicon) and Windows (x86_64), with a `SHA256SUMS`, and pushes container
+images of both. To build one yourself, run `cargo build --release` in `gateway/`.
 
 The same release attaches the validator module for token logins and the agent's PostgreSQL
 extension; [GATEWAY-AGENT.md](GATEWAY-AGENT.md) says how to install each.
@@ -16,10 +16,10 @@ Apple silicon, checks each archive against the release's `SHA256SUMS`, and insta
 `/usr/local/bin`. On Linux, `--systemd` also installs the services:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/panates/postgrejs/main/gateway/install.sh | sudo sh -s -- --systemd
+curl -fsSL https://www.postgrejs.com/gateway/install.sh | sudo sh -s -- --systemd
 ```
 
-- `--version 3.18.0` installs that release instead of the latest.
+- `--version 1.0.0` installs that release instead of the latest. `gateway-v1.0.0` works too.
 - `--binary gateway` or `--binary agent` installs one of the two. The default is both.
 - `--prefix /opt/postgrejs` installs to `/opt/postgrejs/bin`, and the services run them from
   there.
@@ -56,15 +56,15 @@ take the `.zip` from the release page; Intel Macs have no binary, so build one t
 
 ## Container images
 
-Releases after 3.17.1 push `ghcr.io/panates/postgrejs-gateway` and
+Each gateway release pushes `ghcr.io/panates/postgrejs-gateway` and
 `ghcr.io/panates/postgrejs-agent` for `linux/amd64` and `linux/arm64`, tagged with the version
-(`3.18.0`, without the `v`) and `latest`. Each holds the static binary attached to the same
+(`1.0.0`, without `gateway-v`) and `latest`. Each holds the static binary attached to the same
 release, on `gcr.io/distroless/static-debian12:nonroot`: no shell, uid 65532, and the CA bundle
 the agent checks a proxy's certificate against. The image's entry point is the binary, so
 arguments after the image name are its flags.
 
 ```bash
-docker run -p 8080:8080 -p 127.0.0.1:9090:9090 ghcr.io/panates/postgrejs-gateway:3.18.0 \
+docker run -p 8080:8080 -p 127.0.0.1:9090:9090 ghcr.io/panates/postgrejs-gateway:1.0.0 \
   --upstream db.internal:5432 --allow-origin https://app.example.com
 ```
 

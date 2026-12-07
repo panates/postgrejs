@@ -16,7 +16,8 @@ case "$(uname -m)" in
   aarch64 | arm64) arch=arm64 target=aarch64-unknown-linux-musl ;;
   *) echo "no binaries for $(uname -m)" >&2; exit 1 ;;
 esac
-tag=v9.9.9
+# The gateway release gateway-v9.9.9, as install.sh names it from --version.
+version=9.9.9
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -29,7 +30,7 @@ fail() {
 release="$tmp/release"
 mkdir -p "$release"
 for bin in postgrejs-gateway postgrejs-agent; do
-  tar -C "dist/$arch" -czf "$release/$bin-$tag-$target.tar.gz" "$bin"
+  tar -C "dist/$arch" -czf "$release/$bin-$version-$target.tar.gz" "$bin"
 done
 (cd "$release" && sha256sum -- *.tar.gz >SHA256SUMS)
 cp systemd/postgrejs-gateway.service systemd/postgrejs-agent.service "$release/"
@@ -38,7 +39,7 @@ cp systemd/postgrejs-gateway.service systemd/postgrejs-agent.service "$release/"
 shell=$(command -v dash || command -v sh)
 
 # Into a prefix of its own, no service.
-"$shell" install.sh --from "$release" --version "$tag" --prefix "$tmp/prefix" >"$tmp/out"
+"$shell" install.sh --from "$release" --version "$version" --prefix "$tmp/prefix" >"$tmp/out"
 for bin in postgrejs-gateway postgrejs-agent; do
   "$tmp/prefix/bin/$bin" --version | grep -q "^$bin " || fail "$bin is not installed in the prefix"
 done
@@ -47,18 +48,26 @@ grep -q "installed $tmp/prefix/bin/postgrejs-gateway" "$tmp/out" || fail "$(cat 
 # An archive that does not match SHA256SUMS is refused, and nothing is installed from it.
 tampered="$tmp/tampered"
 cp -r "$release" "$tampered"
-printf 'x' >>"$tampered/postgrejs-gateway-$tag-$target.tar.gz"
-if "$shell" install.sh --from "$tampered" --version "$tag" --binary gateway --prefix "$tmp/other" 2>"$tmp/err"; then
+printf 'x' >>"$tampered/postgrejs-gateway-$version-$target.tar.gz"
+if "$shell" install.sh --from "$tampered" --version "$version" --binary gateway --prefix "$tmp/other" 2>"$tmp/err"; then
   fail "installed an archive that does not match SHA256SUMS"
 fi
 grep -q "does not match SHA256SUMS" "$tmp/err" || fail "$(cat "$tmp/err")"
 [ ! -e "$tmp/other/bin/postgrejs-gateway" ] || fail "the tampered binary was installed"
 
+# The release's tag names the same version, and anything that is not a version is refused.
+"$shell" install.sh --from "$release" --version "gateway-v$version" --binary agent --prefix "$tmp/tagged" >/dev/null
+[ -x "$tmp/tagged/bin/postgrejs-agent" ] || fail "--version gateway-v$version installed nothing"
+if "$shell" install.sh --from "$release" --version latest --prefix "$tmp/other" 2>"$tmp/err"; then
+  fail "accepted --version latest"
+fi
+grep -q "takes a version such as" "$tmp/err" || fail "$(cat "$tmp/err")"
+
 # An unknown option is an error, not ignored.
 if "$shell" install.sh --frm "$release" 2>/dev/null; then fail "accepted --frm"; fi
 
 # --systemd: the binaries in /usr/local/bin, the user, /etc/postgrejs and both services.
-"$shell" install.sh --from "$release" --version "$tag" --systemd >"$tmp/out"
+"$shell" install.sh --from "$release" --version "$version" --systemd >"$tmp/out"
 id postgrejs >/dev/null || fail "no postgrejs user"
 [ "$(stat -c '%U:%G %a' /etc/postgrejs)" = "root:postgrejs 750" ] ||
   fail "/etc/postgrejs is $(stat -c '%U:%G %a' /etc/postgrejs)"
@@ -67,7 +76,7 @@ for unit in postgrejs-gateway.service postgrejs-agent.service; do
 done
 grep -q "systemctl enable --now postgrejs-gateway" "$tmp/out" || fail "$(cat "$tmp/out")"
 # A second run replaces the binaries and keeps the user.
-"$shell" install.sh --from "$release" --version "$tag" --systemd >/dev/null
+"$shell" install.sh --from "$release" --version "$version" --systemd >/dev/null
 
 if [ ! -d /run/systemd/system ]; then
   echo "ok: install.sh ($(uname -m)); systemd is not running here, so the services were not started"
