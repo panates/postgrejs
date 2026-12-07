@@ -49,6 +49,13 @@ PGAGENT_KEY=pgak_... postgrejs-agent --gateway wss://gateway.example.com:9443 \
 - `--config` takes a file instead, with the same names, as `postgrejs-agent --print-config` shows.
   Its variables start with `PGAGENT_`.
 
+Through an agent, the proxy relays a login only when the server asks for SCRAM (or, on the token
+route, `OAUTHBEARER`), so the agent sees an exchange that never reveals the password. When the
+server asks for the password in cleartext or for an MD5 hash of it, or for GSSAPI or SSPI, the
+proxy refuses the login with `28000` and logs `method_refused`; the browser never sees the
+request. Give the roles that log in through an agent a SCRAM password (`password_encryption =
+scram-sha-256`, the default since PostgreSQL 14) and `scram-sha-256` in `pg_hba.conf`.
+
 A login goes to an agent that serves its database as a primary, and only to an `--upstream` when
 no agent does. An agent reads its databases again every minute, so after a failover the proxy
 stops sending logins to the old primary within a minute. Every `--monitor-interval` the proxy asks

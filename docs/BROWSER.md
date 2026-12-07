@@ -130,7 +130,9 @@ is the relay's to protect.
 SCRAM runs on WebCrypto (`crypto.subtle`), which browsers offer only in a secure context: a page
 served over `https:`, or from `localhost`. MD5 uses the JavaScript implementation the browser build
 carries, since WebCrypto has no MD5. Both are checked in CI, where the browser build logs in
-through a relay with each method on PostgreSQL 12, 16 and 18.
+through a relay with each method on PostgreSQL 12, 16 and 18. Through a `postgrejs-agent` the
+proxy relays SCRAM only and refuses a server that asks for MD5 or a cleartext password, so roles
+behind an agent need a SCRAM password ([GATEWAY-AGENT.md](GATEWAY-AGENT.md)).
 
 ## What has been checked
 

@@ -1195,10 +1195,16 @@ impl<W: AsyncWrite + Unpin> Outbound<W> {
         let mut held = None;
         if let Some(bytes) = self.preread.take() {
             held = Some(bytes).filter(|b| !b.is_empty());
-        } else if self.pending.is_some() && !self.allow_passwordless {
+        } else if self.pending.is_some() && (!self.allow_passwordless || self.through_agent()) {
             let (bytes, first) = read_first_authentication(&mut tcp).await?;
-            if first == Some(FirstAuthentication::Passwordless) {
-                return self.refuse_passwordless().await;
+            match first {
+                Some(FirstAuthentication::Passwordless) if !self.allow_passwordless => {
+                    return self.refuse_passwordless().await;
+                }
+                Some(FirstAuthentication::Other(code)) if self.through_agent() => {
+                    return self.refuse_method(code).await;
+                }
+                _ => {}
             }
             held = Some(bytes).filter(|b| !b.is_empty());
         }
@@ -1391,6 +1397,43 @@ impl<W: AsyncWrite + Unpin> Outbound<W> {
             Warn, "passwordless_refused", { connection: id, role: user, database: database, upstream: upstream },
             "connection {id} refused: {upstream} let {user} log in to {database} without a password \
              (allow_passwordless is off)"
+        );
+        let message = format!("login refused for role \"{user}\"");
+        let mut writer = self.writer.lock().await;
+        writer
+            .send(Frame::binary(Payload::Owned(error_response("28000", &message))))
+            .await?;
+        writer.send(Frame::close(1000, b"")).await?;
+        Ok(())
+    }
+
+    /// Whether this connection reaches its server through an agent's tunnel.
+    fn through_agent(&self) -> bool {
+        matches!(self.upstream, Target::Agent(_))
+    }
+
+    /// Refuses a login whose server, reached through an agent, asked for a credential other than
+    /// SASL: a cleartext or MD5 password would show the password, or a hash that logs in as well
+    /// as the password does, to the agent, and the agent is not trusted with either. The browser
+    /// never sees the request.
+    async fn refuse_method(self, code: u32) -> Result<(), Error> {
+        let id = self.id;
+        let (user, database) = match &self.pending {
+            Some(Pending { startup, .. }) => (startup.user.clone(), startup.database.clone()),
+            None => unreachable!("only a login is checked"),
+        };
+        let upstream = self.upstream.to_string();
+        let method = match code {
+            3 => "a cleartext password".to_string(),
+            5 => "an MD5 password".to_string(),
+            7 => "GSSAPI".to_string(),
+            9 => "SSPI".to_string(),
+            other => format!("authentication method {other}"),
+        };
+        event!(
+            Warn, "method_refused", { connection: id, role: user, database: database, upstream: upstream, code: code },
+            "connection {id} refused: {upstream} asked {user}'s login to {database} for {method}, and through an \
+             agent only SCRAM or a token login is relayed"
         );
         let message = format!("login refused for role \"{user}\"");
         let mut writer = self.writer.lock().await;

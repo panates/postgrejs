@@ -274,6 +274,30 @@ async fn relays_a_login_through_the_agent_that_serves_its_database() {
     assert!(rest.is_empty());
 }
 
+/// A server behind an agent that asks for the password in cleartext, or for its MD5 hash, would
+/// show it to the agent. The proxy refuses the login instead of relaying the request.
+#[tokio::test]
+async fn refuses_a_cleartext_or_md5_password_request_through_an_agent() {
+    let proxy = proxy(Upstreams::new(), TunnelSettings::default()).await;
+    let mut agent = FakeAgent::connect(&proxy).await;
+    agent.hello(1, &["shop"]).await;
+    for request in [
+        server_message(b'R', &3u32.to_be_bytes()),
+        server_message(b'R', b"\0\0\0\x05salt"),
+    ] {
+        let mut client = connect(proxy.relay).await;
+        send(&mut client, &startup_message("alice", Some("shop"))).await;
+        let mut stream = agent.next_stream().await;
+        first_message(&mut stream).await;
+        write(&mut stream, &request).await;
+        assert_eq!(refusal_code(&mut client).await, "28000");
+        // The request never reached the client, and the agent's stream is closed.
+        let mut rest = Vec::new();
+        timeout(WAIT, stream.read_to_end(&mut rest)).await.unwrap().unwrap();
+        assert!(rest.is_empty());
+    }
+}
+
 #[tokio::test]
 async fn refuses_a_database_its_key_does_not_admit() {
     let proxy = proxy(Upstreams::new(), TunnelSettings::default()).await;

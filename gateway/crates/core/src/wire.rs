@@ -268,8 +268,14 @@ pub enum FirstAuthentication {
     /// `AuthenticationOk` came before any request for a password or other credential: the
     /// server trusts the connection.
     Passwordless,
-    /// The server asked for a credential first, or refused the login with an `ErrorResponse`.
-    Asked,
+    /// The server asked for SASL authentication: SCRAM, or `OAUTHBEARER`. Neither shows the
+    /// password to whoever relays the exchange.
+    Sasl,
+    /// The server asked for another credential, by its authentication code: 3 for the password in
+    /// cleartext, 5 for an MD5 hash of it, 7 for GSSAPI, 9 for SSPI.
+    Other(u32),
+    /// The server refused the login with an `ErrorResponse`.
+    Refused,
 }
 
 /// Reads `buf`, the server's bytes after a `StartupMessage`, up to its first authentication
@@ -294,14 +300,13 @@ pub fn first_authentication(buf: &[u8]) -> Result<Option<FirstAuthentication>, P
                 let Some(code) = buf.get(pos + 5..pos + 9) else {
                     return Ok(None);
                 };
-                let passwordless = code == [0, 0, 0, 0];
-                return Ok(Some(if passwordless {
-                    FirstAuthentication::Passwordless
-                } else {
-                    FirstAuthentication::Asked
+                return Ok(Some(match u32::from_be_bytes(code.try_into().expect("four bytes")) {
+                    0 => FirstAuthentication::Passwordless,
+                    10 => FirstAuthentication::Sasl,
+                    other => FirstAuthentication::Other(other),
                 }));
             }
-            b'E' => return Ok(Some(FirstAuthentication::Asked)),
+            b'E' => return Ok(Some(FirstAuthentication::Refused)),
             _ if len < 4 => return Err(ProtocolError("a message length below 4")),
             _ => pos += 1 + len,
         }
@@ -581,12 +586,22 @@ mod tests {
     fn tells_a_server_that_asks_for_a_password_from_one_that_does_not() {
         let ok = message(b'R', &0u32.to_be_bytes());
         let sasl = message(b'R', b"\0\0\0\x0aSCRAM-SHA-256\0\0");
+        let md5 = message(b'R', b"\0\0\0\x05salt");
+        let cleartext = message(b'R', &3u32.to_be_bytes());
         let error = message(b'E', b"SFATAL\0\0");
         let negotiate = message(b'v', &[0, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(first_authentication(&ok), Ok(Some(FirstAuthentication::Passwordless)));
-        assert_eq!(first_authentication(&sasl), Ok(Some(FirstAuthentication::Asked)));
+        assert_eq!(first_authentication(&sasl), Ok(Some(FirstAuthentication::Sasl)));
+        assert_eq!(first_authentication(&md5), Ok(Some(FirstAuthentication::Other(5))));
+        assert_eq!(
+            first_authentication(&cleartext),
+            Ok(Some(FirstAuthentication::Other(3)))
+        );
         assert_eq!(first_authentication(&error[..1]), Ok(None));
-        assert_eq!(first_authentication(&error[..5]), Ok(Some(FirstAuthentication::Asked)));
+        assert_eq!(
+            first_authentication(&error[..5]),
+            Ok(Some(FirstAuthentication::Refused))
+        );
         // The code decides, so it has to have arrived.
         assert_eq!(first_authentication(&ok[..8]), Ok(None));
         assert_eq!(first_authentication(&[]), Ok(None));

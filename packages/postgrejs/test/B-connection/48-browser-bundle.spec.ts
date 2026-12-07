@@ -99,6 +99,15 @@ describe('Browser build', function () {
       user,
       password: user,
     });
+    /* Through an agent the proxy relays only SCRAM and token logins, and
+       answers a server that asks for an MD5 password with an error of its
+       own (the proxy's `method_refused`). */
+    if (process.env.PGAGENT_BIN || process.env.PGAGENT_EXTENSION) {
+      await expect(connection.connect()).rejects.toThrow(
+        `login refused for role "${user}"`,
+      );
+      return;
+    }
     await connection.connect();
     await connection.close(0);
   });

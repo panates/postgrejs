@@ -150,6 +150,17 @@ shared memory: the extension keeps them there, and its own validator reads them 
 Before PostgreSQL 18 there is no equally clean path. Token mode is offered on 18 and later; on older
 servers every new connection runs SCRAM again, with the password held in the tab's memory.
 
+**Only SCRAM through an agent.** Decided by the user on 2026-12-07, before the first release:
+through an agent the proxy relays a login only when the server asks for SCRAM, or for
+`OAUTHBEARER` on the token route. A server that asks for a cleartext or MD5 password, GSSAPI or
+SSPI gets the browser a `28000` from the proxy instead, and the log says `method_refused`. A
+review found that the driver answers a cleartext or MD5 request, so anyone holding a registration
+key, or a compromised agent host, could collect passwords from browsers, against phase 4's promise
+that SCRAM keeps the password from the agent ([gateway-phase4.md](gateway-phase4.md)). A role
+behind an agent with an `md5` line in `pg_hba.conf` can no longer log in through it;
+GATEWAY-AGENT.md tells its owner to switch the role to SCRAM. `[[upstream]]` servers, which the
+proxy reaches itself, are not limited this way.
+
 **Origin.** A WebSocket handshake is not subject to CORS. The proxy checks the `Origin` header
 against a configured list, or a page on another site could open a connection with the user's
 cookies.
