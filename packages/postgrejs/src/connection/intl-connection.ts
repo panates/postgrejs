@@ -391,8 +391,14 @@ export class IntlConnection extends SafeEventEmitter {
         this._mappingDefaults.typeMap || GlobalTypeMap,
       );
     this.socket = new PgSocket(this._config);
+    // A new session starts outside any transaction. The status is otherwise
+    // written only by statements, so without this one a transaction open
+    // when the last socket was lost would carry over to the next session:
+    // its startup command would run inside a savepoint and fail, and with
+    // autoCommit off the first statement would skip its BEGIN.
     this.socket.on('ready', () => {
       this._live = true;
+      this.transactionStatus = 'I';
     });
     // The reason travels with it: 'close' on its own cannot tell an
     // ordinary shutdown from the backend being terminated under us.

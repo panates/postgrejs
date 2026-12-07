@@ -608,6 +608,31 @@ describe('Gateway sessions', () => {
       expect(calls[0].inTransaction).toStrictEqual(true);
     });
 
+    it('should start the new session outside the lost transaction', async () => {
+      const connection = new Connection({
+        host: HOST,
+        schema: 'app',
+        autoCommit: false,
+        reconnect: () => 0,
+      });
+      await connection.connect();
+      gateway.status = 'T';
+      await connection.execute('begin');
+      gateway.status = 'I';
+      const reconnected = once(connection, 'reconnect');
+      gateway.sockets[0].drop(1006);
+      await reconnected;
+      expect(connection.inTransaction).toStrictEqual(false);
+      // The startup command runs without a savepoint, and the next
+      // statement opens a transaction of its own.
+      await connection.execute('insert into t values (1)');
+      const sql = gateway.sockets[1].sql;
+      expect(sql).toHaveLength(3);
+      expect(sql[0]).toMatch(/^SET search_path = 'app';/);
+      expect(sql.slice(1)).toStrictEqual(['BEGIN', 'insert into t values (1)']);
+      await connection.close();
+    });
+
     it('should ask again with the next attempt and the error when a try fails', async () => {
       const calls: ReconnectContext[] = [];
       const connection = new Connection({
