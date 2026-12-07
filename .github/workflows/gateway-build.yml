@@ -1,0 +1,307 @@
+name: Gateway build
+
+# Builds everything a gateway release ships and attaches it to that release's GitHub Release:
+#
+# - postgrejs-gateway and postgrejs-agent for linux musl (x86_64 and arm64), macOS on Apple silicon
+#   and Windows, with a SHA256SUMS;
+# - the container images ghcr.io/panates/postgrejs-gateway and ghcr.io/panates/postgrejs-agent;
+# - the OAuth validator module and the agent extension for PostgreSQL 18, on Linux x86_64 and arm64.
+#
+# release.yml calls it after `rman version` cut a `gateway-v*` tag, and gateway-release.yml calls it
+# to rebuild a release that exists, or for a dry run. Everything is built from the tag, so each
+# binary reports the version that was released; assets and image tags are named after that version
+# (`gateway-v1.0.0` gives `postgrejs-gateway-1.0.0-<target>.tar.gz` and the image tag `1.0.0`).
+#
+# `dry-run` builds the same things from the commit the run is for, and pushes and attaches nothing.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "The gateway release to build and attach to, such as gateway-v1.0.0. Optional in a dry run"
+        type: string
+        default: ""
+      dry-run:
+        description: "Build without a release: no tag needed, no image pushed, nothing attached"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  # What to check out and what the assets are called, and whether the release exists to attach to.
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      ref: ${{ steps.plan.outputs.ref }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -n "$TAG" ]; then
+            case "$TAG" in
+              gateway-v[0-9]*.[0-9]*.[0-9]*) ;;
+              *) echo "::error::$TAG is not a gateway release tag (gateway-v<major>.<minor>.<patch>)."; exit 1 ;;
+            esac
+            ref=$TAG
+            version=${TAG#gateway-v}
+          elif [ "$DRY_RUN" = true ]; then
+            ref=$SHA
+            version=${SHA:0:7}
+          else
+            echo "::error::A tag is needed unless this is a dry run."
+            exit 1
+          fi
+          if [ "$DRY_RUN" != true ] && ! gh release view "$TAG" --repo "$REPO" --json tagName >/dev/null; then
+            echo "::error::$TAG has no GitHub Release to attach to."
+            exit 1
+          fi
+          echo "Building $ref as $version$([ "$DRY_RUN" = true ] && echo ', dry run' || true)"
+          { echo "ref=$ref"; echo "version=$version"; } >> "$GITHUB_OUTPUT"
+
+  # The reusable workflow's default list also builds x86_64-apple-darwin; it is left out here
+  # because no Intel Mac is left to run it on, and a target nobody runs is one more build that can
+  # fail a release. The agent on Windows reaches its server over TCP only: Unix sockets need a Unix
+  # system.
+  binaries:
+    needs: plan
+    uses: panates/github-actions/.github/workflows/rust-binaries.yaml@v3
+    permissions:
+      contents: write
+    with:
+      workspace: gateway
+      binaries: postgrejs-gateway postgrejs-agent
+      tag: ${{ inputs.tag }}
+      version: ${{ needs.plan.outputs.version }}
+      dry-run: ${{ inputs.dry-run }}
+      targets: >-
+        [
+          {"target":"x86_64-unknown-linux-musl","os":"ubuntu-latest"},
+          {"target":"aarch64-unknown-linux-musl","os":"ubuntu-24.04-arm"},
+          {"target":"aarch64-apple-darwin","os":"macos-latest"},
+          {"target":"x86_64-pc-windows-msvc","os":"windows-latest"}
+        ]
+
+  # linux/amd64 and linux/arm64, tagged with the version, and with `latest` when this is the newest
+  # gateway release, so rebuilding an older one does not move it back. They hold the musl binaries
+  # the binaries job built, taken from its artifacts, so the images run the same bytes as the
+  # archives on the release; gateway/Dockerfile only copies them, so neither platform is compiled
+  # or emulated here. test.yml's "Gateway images and installer" job runs the same Dockerfile on
+  # every push. In a dry run both platforms are built and nothing is pushed.
+  images:
+    name: Container images
+    needs: [plan, binaries]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      # With the tags, to tell whether this release is the newest.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: rust-binaries-*-linux-musl
+          path: archives
+          merge-multiple: true
+
+      - name: Unpack the binaries
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          for pair in x86_64:amd64 aarch64:arm64; do
+            target="${pair%%:*}-unknown-linux-musl"
+            dir="gateway/dist/${pair##*:}"
+            mkdir -p "$dir"
+            for bin in postgrejs-gateway postgrejs-agent; do
+              tar -xzf "archives/$bin-$VERSION-$target.tar.gz" -C "$dir"
+            done
+          done
+          ls -lR gateway/dist
+
+      - name: Build and push
+        env:
+          TAG: ${{ inputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # A prerelease (gateway-v1.1.0-rc.1) never counts as the newest.
+          newest=$(git tag --list 'gateway-v*' | grep -E '^gateway-v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
+          latest=false
+          if [ -n "$TAG" ] && [ "$TAG" = "$newest" ]; then latest=true; fi
+          output=(--push)
+          if [ "$DRY_RUN" = true ]; then
+            output=()
+          else
+            printf '%s' "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+          fi
+          docker buildx create --use
+          for target in gateway agent; do
+            image="ghcr.io/panates/postgrejs-$target"
+            tags=(--tag "$image:$VERSION")
+            if [ "$latest" = true ]; then tags+=(--tag "$image:latest"); fi
+            echo "$image: ${tags[*]}"
+            docker buildx build gateway \
+              --target "$target" \
+              --platform linux/amd64,linux/arm64 \
+              "${tags[@]}" \
+              "${output[@]}"
+          done
+
+  # The OAuth validator module for PostgreSQL 18, for Linux on x86_64 and arm64, attached to the
+  # release as `postgrejs_gateway-<version>-pg18-<arch>-linux-gnu.tar.gz`, each with a `.sha256` of
+  # its own: the binaries job rewrites `SHA256SUMS` from its own files. Built on Ubuntu 22.04, the
+  # oldest runner PGDG builds 18 for, so that it asks for an old glibc. Built there on arm64, it
+  # needed GLIBC_2.17 and nothing but libc (measured on 2026-12-06). It loads into any PostgreSQL 18
+  # built with the default ABI settings, which PGDG's packages and the official images are.
+  validator:
+    name: Validator module for ${{ matrix.arch }}
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-22.04 }
+          - { arch: aarch64, os: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+
+      # libpq-be.h includes the OpenSSL and Kerberos headers as well as the server's.
+      - name: PostgreSQL 18 headers
+        run: |
+          sudo install -d -m 0755 /etc/apt/keyrings
+          wget --quiet -O - https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/pgdg.gpg
+          echo "deb [signed-by=/etc/apt/keyrings/pgdg.gpg] http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update
+          sudo apt-get -y install postgresql-server-dev-18 libkrb5-dev libssl-dev
+
+      # No LLVM bitcode: the module is too small for JIT inlining to matter.
+      - name: Build
+        run: |
+          make -C gateway/validator PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config COPT=-Werror with_llvm=no
+          echo "glibc versions it needs:"
+          objdump -T gateway/validator/postgrejs_gateway.so | grep -o 'GLIBC_[0-9.]*' | sort -uV
+
+      - name: Package
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          name="postgrejs_gateway-$VERSION-pg18-$ARCH-linux-gnu"
+          mkdir "$name"
+          cp gateway/validator/postgrejs_gateway.so "$name/"
+          tar -czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          cat "$name.tar.gz.sha256"
+          echo "NAME=$name" >> "$GITHUB_ENV"
+
+      - name: Attach to the release
+        if: ${{ !inputs.dry-run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: gh release upload "$TAG" --clobber --repo "$GITHUB_REPOSITORY" "$NAME.tar.gz" "$NAME.tar.gz.sha256"
+
+  # The agent as a PostgreSQL 18 extension (gateway/crates/extension), for Linux on x86_64 and
+  # arm64, attached to the release as `postgrejs_agent-<version>-pg18-<arch>-linux-gnu.tar.gz` with
+  # a `.sha256` of its own, as the validator module is. Built on Ubuntu 22.04 for the same reason,
+  # with pgrx against PGDG's pg_config and headers. The library holds the agent, its ticket table
+  # and its validator. Built there on arm64 it needed libc, libm and libgcc_s, and GLIBC_2.34 at
+  # most (measured on 2026-12-06).
+  extension:
+    name: Extension for ${{ matrix.arch }}
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-22.04 }
+          - { arch: aarch64, os: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      PGRX_PG_CONFIG_PATH: /usr/lib/postgresql/18/bin/pg_config
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+
+      # pgrx reads the server's headers through pg_config and runs bindgen, which needs libclang.
+      - name: PostgreSQL 18 headers and libclang
+        run: |
+          sudo install -d -m 0755 /etc/apt/keyrings
+          wget --quiet -O - https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            | sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/pgdg.gpg
+          echo "deb [signed-by=/etc/apt/keyrings/pgdg.gpg] http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update
+          sudo apt-get -y install postgresql-server-dev-18 libclang-dev clang
+
+      - name: Setup Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo --version
+
+      - name: Build
+        working-directory: gateway
+        run: |
+          cargo build --release --locked -p postgrejs-agent-extension
+          echo "libraries it links:"
+          objdump -p target/release/libpostgrejs_agent.so | grep NEEDED
+          echo "glibc versions it needs:"
+          objdump -T target/release/libpostgrejs_agent.so | grep -o 'GLIBC_[0-9.]*' | sort -uV
+
+      - name: Package
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          name="postgrejs_agent-$VERSION-pg18-$ARCH-linux-gnu"
+          mkdir "$name"
+          cp gateway/target/release/libpostgrejs_agent.so "$name/postgrejs_agent.so"
+          tar -czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          cat "$name.tar.gz.sha256"
+          echo "NAME=$name" >> "$GITHUB_ENV"
+
+      - name: Attach to the release
+        if: ${{ !inputs.dry-run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: gh release upload "$TAG" --clobber --repo "$GITHUB_REPOSITORY" "$NAME.tar.gz" "$NAME.tar.gz.sha256"

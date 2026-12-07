@@ -330,7 +330,7 @@ Step 4 runs the driver's suite through the worker: `pnpm run test:gateway:extens
 Step 5 releases the extension and documents it.
 
 - **The release** gets an `extension` job beside the validator module's, for `x86_64` and
-  `aarch64` on Ubuntu 22.04. It attaches `postgrejs_agent-<tag>-pg18-<arch>-linux-gnu.tar.gz`
+  `aarch64` on Ubuntu 22.04. It attaches `postgrejs_agent-<version>-pg18-<arch>-linux-gnu.tar.gz`
   with a `.sha256`. Built that way on arm64 on 2026-12-06, the library is 3.3 MB, needs `libc`,
   `libm` and `libgcc_s` and nothing past `GLIBC_2.34`, so it runs on Ubuntu 22.04, Debian 12,
   RHEL 9 and later, but not on Debian 11. It loaded into PGDG's PostgreSQL 18 on Ubuntu 22.04,

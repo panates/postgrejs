@@ -326,7 +326,7 @@ token logins. What it settled:
 Step 5 is the release and the user's guide. What it settled:
 
 - **Prebuilt modules.** The release workflow builds the module on Ubuntu 22.04 for `x86_64` and
-  `aarch64` and attaches each as `postgrejs_gateway-<tag>-pg18-<arch>-linux-gnu.tar.gz`. Built
+  `aarch64` and attaches each as `postgrejs_gateway-<version>-pg18-<arch>-linux-gnu.tar.gz`. Built
   there, the module needs `GLIBC_2.17` and nothing but libc, so it loads on any Linux with a
   PostgreSQL 18 built with the default ABI settings. Each archive gets a `.sha256` of its own:
   the binaries' `SHA256SUMS` is rewritten by their own job, and a second writer would race it.

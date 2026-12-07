@@ -88,8 +88,9 @@ PostgreSQL requires `issuer` and `scope` but only shows them to a client whose t
 `delegate_ident_mapping=1` lets the module's answer stand for the requested role. Anything that
 can reach the token route can only present tickets, which are useless without the agent.
 
-The module, `postgrejs_gateway`, is attached to each GitHub Release for PostgreSQL 18 on Linux,
-`x86_64` and `aarch64`, with a `.sha256` beside it. Copy `postgrejs_gateway.so` into the server's
+The module, `postgrejs_gateway`, is attached to each gateway release for PostgreSQL 18 on Linux,
+`x86_64` and `aarch64`, as `postgrejs_gateway-<version>-pg18-<arch>-linux-gnu.tar.gz` with a
+`.sha256` beside it. Copy `postgrejs_gateway.so` into the server's
 `pg_config --pkglibdir`. To build it instead, from `gateway/validator/` in the repository, with
 the server's headers and those of OpenSSL and Kerberos installed (`postgresql-server-dev-18`,
 `libssl-dev` and `libkrb5-dev` on Debian and Ubuntu):
@@ -177,8 +178,8 @@ It has two costs. The library must be in `shared_preload_libraries`, which takes
 server, and a managed PostgreSQL service does not let you load it at all. The binary stays the
 choice there. Run one or the other for a server, never both.
 
-The extension is attached to each GitHub Release for Linux `x86_64` and `aarch64`, as
-`postgrejs_agent-<tag>-pg18-<arch>-linux-gnu.tar.gz` with a `.sha256`. Copy `postgrejs_agent.so`
+The extension is attached to each gateway release for Linux `x86_64` and `aarch64`, as
+`postgrejs_agent-<version>-pg18-<arch>-linux-gnu.tar.gz` with a `.sha256`. Copy `postgrejs_agent.so`
 into the server's `pg_config --pkglibdir`. To build it instead, from `gateway/` in the
 repository, with Rust, libclang and the server's headers installed (`libclang-dev`, `clang` and
 `postgresql-server-dev-18` on Debian and Ubuntu):

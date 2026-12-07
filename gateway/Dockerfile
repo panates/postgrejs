@@ -5,8 +5,9 @@
 # Nothing is compiled here. The images take the static musl binaries the release builds natively
 # on x86_64 and arm64 runners, from dist/<arch>/ (amd64 or arm64, as Docker names them), so an
 # image runs the same bytes as the archive attached to the release, and arm64 is never built under
-# emulation. .github/workflows/release.yml fills dist/ from the release's own build; to build an
-# image by hand, put a binary there from `cargo build --release --target <arch>-unknown-linux-musl`.
+# emulation. .github/workflows/gateway-build.yml fills dist/ from the release's own build; to
+# build an image by hand, put a binary there from
+# `cargo build --release --target <arch>-unknown-linux-musl`.
 #
 # distroless/static has no shell and no package manager, runs as uid 65532 ("nonroot"), and
 # carries the CA bundle that the agent, and the proxy's state and monitor connections, check

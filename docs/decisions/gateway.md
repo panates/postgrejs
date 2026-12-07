@@ -260,8 +260,8 @@ gateway/                   Rust workspace, outside pnpm-workspace.yaml
 ### Tooling
 
 rman 2.47.0 and later (panates/rman#81) versions, lints, builds and checks the dependencies of a
-Cargo workspace in the same lockstep release as the npm packages. The development machine has
-2.47.2.
+Cargo workspace. The workspace was first versioned in lockstep with the npm packages; since rman
+2.48.0 it is a version group of its own (see Versioning below).
 
 - The root `.rmanrc.yml` keeps `extends: '@panates/rman-preset'`, adds the `rman:node` and
   `rman:cargo` presets - with the `rman:` prefix, since a bare `cargo` is read as an npm package -
@@ -276,17 +276,42 @@ Cargo workspace in the same lockstep release as the npm packages. The developmen
 - `gateway/Cargo.lock` is committed and `target/` and `gateway/dist/` are ignored.
 
 Release binaries come from the shared workflow
-`panates/github-actions/.github/workflows/rust-binaries.yaml@v3`, added to `release.yml` as a job
-after `release`. It builds from the `v*` tag on native runners for linux musl x86_64 and aarch64,
-both macOS targets and Windows MSVC, and attaches one archive per binary and target with a
-`SHA256SUMS`. The job lists only `postgrejs-gateway` until the agent exists. The release build
-itself runs `rman build --ignore gateway`, since the binaries job builds the workspace anyway.
+`panates/github-actions/.github/workflows/rust-binaries.yaml@v3`, called from
+`.github/workflows/gateway-build.yml`, which also builds the container images, the validator module
+and the extension, and attaches them to the gateway's GitHub Release. It builds from the
+`gateway-v*` tag on native runners for linux musl x86_64 and aarch64, macOS on Apple silicon and
+Windows MSVC. `release.yml` calls it after `release`, and the release build itself runs
+`rman build --ignore gateway`, since gateway-build.yml builds the workspace anyway.
+`gateway-release.yml` calls it by hand to rebuild a release, and as a dry run on every push that
+changes the release workflows.
 
 Checked before the first such release on 2026-12-03: `rman version`, run in a scratch clone, wrote
 the new version to `[workspace.package]` and to both crates' entries in `Cargo.lock`, and the
 binary built with `--locked` reported it. A linux musl build with rustls on ring, made in the
-`rust:1` container, came out statically linked at 2.2 MB. The shared workflow itself has not run
-yet: the first release with the gateway in it is its test.
+`rust:1` container, came out statically linked at 2.2 MB.
+
+### Versioning
+
+Settled before the first gateway release: the gateway has a version line of its own, starting at
+1.0.0 and tagged `gateway-v1.0.0`, beside the driver's `v*`. Built on 2026-12-07.
+
+- `gateway/.rmanrc.yml` sets `group: gateway` and `changelog.tagPattern: 'gateway-v*'`; the root
+  sets `tagPattern: 'v*'` for every other package, so the driver's changelog does not take a
+  gateway tag as its own previous release.
+- `githubRelease.perGroup` gives each group its own GitHub Release, and `latest: default` keeps the
+  driver's marked latest. `gateway/install.sh` therefore asks the API for the newest `gateway-v*`
+  release instead of reading `/releases/latest`.
+- `rman version` makes one release commit per group, so the branch's tip carries one group's tag
+  only. release.yml gates the gateway on `node-release`'s `groups` output and passes the tag it
+  names; `released` counts npm publishes and cannot gate it.
+- The crates start at `0.0.0` and the commit that set it carries `Release-As: major`, measured in a
+  scratch clone to give exactly 1.0.0. Setting 1.0.0 by hand gave 1.1.0, because the gateway's
+  history has `feat` commits since. The footer must sit on a commit that touches `gateway/`: on a
+  root-only commit it counts for every package, and the driver would have gone to 4.0.0.
+- rman stamps the version into the `org.opencontainers.image.version` label of
+  `gateway/Dockerfile` too, so the label is a literal rather than a build argument.
+- Assets and image tags are named after the version: `postgrejs-gateway-1.0.0-<target>.tar.gz`,
+  `postgrejs_gateway-1.0.0-pg18-<arch>-linux-gnu.tar.gz`, `ghcr.io/panates/postgrejs-gateway:1.0.0`.
 
 An npm wrapper that installs the right binary through per-platform `optionalDependencies`, as
 esbuild does, can come later and needs nothing new from rman.
@@ -306,7 +331,7 @@ esbuild does, can come later and needs nothing new from rman.
    `dev`.
 7. Logging in with an access token instead of a password, from the application's identity
    provider or made by the proxy. Designed in [gateway-phase7.md](gateway-phase7.md). Done, on
-   `dev`, to be released in the gateway's 1.1.0.
+   `dev`, to be released in the gateway's 1.0.0.
 
 Phase 2 has started. Its first slice is on `dev`: `postgrejs-gateway` relays plain `ws://`
 connections to one PostgreSQL server given on the command line, sends binary frames only, closes on

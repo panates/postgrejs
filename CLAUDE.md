@@ -4,8 +4,9 @@
 bindings. See README.md's "Why PostgreJS?" section for the pitch and `docs/BENCHMARKS.md` for performance data
 against `pg` and `postgres.js`.
 
-The repository is a pnpm workspace with lockstep versioning (one version, one `v*` tag for every
-package, see `.rmanrc.yml`):
+The repository is a pnpm workspace with lockstep versioning (one version, one `v*` tag for both npm
+packages, see `.rmanrc.yml`), plus the gateway's Rust workspace on a version line of its own
+(`gateway-v*` tags, from 1.0.0):
 
 - `packages/postgrejs/` - the driver. Its `src/`, `test/` and `benchmark/` sit together because the tests
   import benchmark code. The paths below are relative to this directory.
@@ -17,8 +18,10 @@ package, see `.rmanrc.yml`):
   the package has none of its own.
 - `gateway/`, a Rust workspace outside the pnpm workspace: the WebSocket proxy `postgrejs-gateway`
   (`crates/proxy`, over the relay in `crates/core`), later an agent, that let a browser reach PostgreSQL.
-  rman treats the whole workspace as one package; its `run` scripts come from `@panates/rman-preset`'s
-  `[platform:cargo]` block, and an override goes in a `gateway/.rmanrc.yml`.
+  rman treats the whole workspace as one package in a version group of its own (`gateway/.rmanrc.yml`);
+  its `run` scripts come from `@panates/rman-preset`'s `[platform:cargo]` block, and an override goes
+  in that `gateway/.rmanrc.yml`. `.github/workflows/gateway-build.yml` builds
+  and attaches a release; `gateway-release.yml` rebuilds one or does a dry run.
   What was decided and why is in `docs/decisions/gateway.md`; read it before working on it.
 
 Directory layout of the driver:

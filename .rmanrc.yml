@@ -1,6 +1,6 @@
 # The company preset, then the Node and Cargo platforms: the npm packages under packages/ and
-# the Rust workspace in gateway/ release together. The `rman:` prefix names rman's own presets;
-# a bare `cargo` would be looked up as an npm package.
+# the Rust workspace in gateway/. The `rman:` prefix names rman's own presets; a bare `cargo`
+# would be looked up as an npm package.
 extends: ['@panates/rman-preset', 'rman:node', 'rman:cargo']
 
 # Added to the pnpm workspace's packages. A Cargo workspace is one rman package, named
@@ -15,7 +15,8 @@ packages: [gateway]
 packageManager:
   node: pnpm
 
-# All packages release together, under one version and one `v*` tag.
+# The npm packages release together, under one version and one `v*` tag. gateway/ has a line
+# of its own, `gateway-v*`, which its own .rmanrc.yml sets.
 group: true
 
 version:
@@ -23,8 +24,16 @@ version:
   cascade: group
 
 changelog:
-  # One changelog for the whole release, at the repository root.
+  # One changelog per version group, at the repository root: CHANGELOG.md for the npm
+  # packages, CHANGELOG-gateway.md for the gateway.
   groupBy: group
+
+# One GitHub Release per version group, each with its own notes. The driver's stays the one
+# GitHub marks latest, so /releases/latest keeps pointing at it; gateway/install.sh finds the
+# latest gateway release through the API instead.
+githubRelease:
+  perGroup: true
+  latest: default
 
 '[postgrejs]':
   run:
@@ -34,3 +43,9 @@ changelog:
       # browser bundle goes to build/browser/, where the package's `browser` export
       # condition points.
       after: "${{ [...value, 'node ../../support/npm-readme.mjs build/README.md', 'node browser/build.mjs'] }}"
+
+# Every package reads its previous release from `v*` tags unless it says otherwise, so the
+# driver's changelog does not count a `gateway-v*` tag as one of its own releases.
+'[*]':
+  changelog:
+    tagPattern: 'v*'
