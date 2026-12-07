@@ -57,6 +57,14 @@ async fn serves_metrics_and_health_checks() {
     assert_eq!(value(&text, "postgrejs_gateway_connections"), Some(0), "{text}");
     assert_eq!(value(&text, "postgrejs_gateway_sessions"), Some(0));
     assert_eq!(value(&text, "postgrejs_gateway_agents"), Some(0));
+    assert_eq!(
+        value(
+            &text,
+            "postgrejs_gateway_connections_refused_total{limit=\"per_address\"}"
+        ),
+        Some(0),
+        "{text}"
+    );
     assert!(!text.contains("certificate_expiry"), "no TLS, no expiry: {text}");
 
     // A connection counts while it is open, and so do the bytes of its first message.

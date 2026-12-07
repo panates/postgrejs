@@ -182,6 +182,8 @@ pub struct RelayStats {
     to_client: AtomicU64,
     refused_per_address: AtomicU64,
     refused_in_all: AtomicU64,
+    refused_open_per_address: AtomicU64,
+    refused_open_in_all: AtomicU64,
 }
 
 impl RelayStats {
@@ -208,6 +210,15 @@ impl RelayStats {
         )
     }
 
+    /// The connections dropped for going over a cap on open connections: from one address, and
+    /// in all.
+    pub fn refused_open(&self) -> (u64, u64) {
+        (
+            self.refused_open_per_address.load(Ordering::Relaxed),
+            self.refused_open_in_all.load(Ordering::Relaxed),
+        )
+    }
+
     /// Counts a connection open until the result is dropped.
     pub(crate) fn opened(self: &Arc<Self>) -> Open {
         self.open.fetch_add(1, Ordering::Relaxed);
@@ -222,11 +233,13 @@ impl RelayStats {
         self.to_client.fetch_add(n as u64, Ordering::Relaxed);
     }
 
-    pub(crate) fn refuse(&self, per_address: bool) {
-        let counter = if per_address {
-            &self.refused_per_address
-        } else {
-            &self.refused_in_all
+    pub(crate) fn refuse(&self, why: crate::limits::Refusal) {
+        use crate::limits::Refusal;
+        let counter = match why {
+            Refusal::Address(_) => &self.refused_per_address,
+            Refusal::All(_) => &self.refused_in_all,
+            Refusal::OpenAddress(_) => &self.refused_open_per_address,
+            Refusal::OpenAll(_) => &self.refused_open_in_all,
         };
         counter.fetch_add(1, Ordering::Relaxed);
     }
@@ -244,6 +257,7 @@ impl Drop for Open {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::limits::Refusal;
 
     #[test]
     fn writes_the_text_format() {
@@ -282,9 +296,11 @@ mod tests {
         assert_eq!(stats.open(), 1);
         drop(two);
         assert_eq!(stats.open(), 0);
-        stats.refuse(true);
-        stats.refuse(false);
-        stats.refuse(false);
+        stats.refuse(Refusal::Address(1));
+        stats.refuse(Refusal::All(1));
+        stats.refuse(Refusal::All(1));
+        stats.refuse(Refusal::OpenAll(1));
         assert_eq!(stats.refused(), (1, 2));
+        assert_eq!(stats.refused_open(), (0, 1));
     }
 }

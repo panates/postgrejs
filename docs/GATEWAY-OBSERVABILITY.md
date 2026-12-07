@@ -42,6 +42,7 @@ What the proxy reports:
 | `postgrejs_gateway_sessions` | Sessions in this proxy's memory |
 | `postgrejs_gateway_agents` | Agents with a tunnel open to this proxy |
 | `postgrejs_gateway_handshakes_refused_total{limit}` | Connections dropped by a [rate limit](GATEWAY.md#limits), `per_address` or `in_all` |
+| `postgrejs_gateway_connections_refused_total{limit}` | Connections dropped by a [cap on open connections](GATEWAY.md#limits), `per_address` or `in_all` |
 | `postgrejs_gateway_certificate_expiry_timestamp_seconds{listener}` | When the certificate of `relay` and of `agents` expires, in Unix seconds |
 | `postgrejs_gateway_events_total{event}` | Every event in the log, by its name in `json` format: `login`, `login_failed`, `role_limited`, `origin_refused`, `token_refused` and the rest |
 | `postgrejs_gateway_info{version}` | Always 1; the version is the label |

@@ -53,7 +53,9 @@ key = "/etc/postgrejs-gateway/key.pem"
 check_interval = "1m"
 
 [limits]
-# None of them by default.
+# Open connections are capped at 10000 and 256 by default; the others have no limit unless set.
+connections = 10000
+connections_per_address = 256
 connections_per_role = 20
 handshakes_per_second = 200
 handshakes_per_second_per_address = 20
@@ -112,6 +114,8 @@ Durations are strings with `s`, `m` or `h`, as the flags take them.
 | `listen.tls.cert`               | `--tls-cert`               | `PGGATEWAY_TLS_CERT`               |
 | `listen.tls.key`                | `--tls-key`                | `PGGATEWAY_TLS_KEY`                |
 | `certificates.check_interval`   | `--certificate-check-interval` | `PGGATEWAY_CERTIFICATE_CHECK_INTERVAL` |
+| `limits.connections`            | `--connections`            | `PGGATEWAY_CONNECTIONS`            |
+| `limits.connections_per_address` | `--connections-per-address` | `PGGATEWAY_CONNECTIONS_PER_ADDRESS` |
 | `limits.connections_per_role`   | `--connections-per-role`   | `PGGATEWAY_CONNECTIONS_PER_ROLE`   |
 | `limits.handshakes_per_second`  | `--handshakes-per-second`  | `PGGATEWAY_HANDSHAKES_PER_SECOND`  |
 | `limits.handshakes_per_second_per_address` | `--handshakes-per-second-per-address` | `PGGATEWAY_HANDSHAKES_PER_SECOND_PER_ADDRESS` |
@@ -269,6 +273,15 @@ Decided by the user on 2026-12-06:
   not a trusted proxy counts, since the client may have written the rest. The agents' listener
   takes no balancer's word: its peers are agents with a key.
 - No limit by default, so that an upgrade changes nothing for a proxy already running.
+- Changed on 2026-12-07, before the first release, at the user's choice: `connections` caps the
+  connections the proxy holds open in all and `connections_per_address` those from one address,
+  by default 10000 and 256. A review found that one host could open silent sockets until the proxy
+  had no file descriptor left and `accept` failed for everyone; the rates alone, off by default,
+  did not stop that. A connection holds its place from accept to close, and one over a cap is
+  dropped at accept, as with the rates. Behind a trusted balancer it counts per client once the
+  PROXY header or `X-Forwarded-For` names one. These two have a default because without one they
+  protect nothing; the 30-second wait for a first request and TCP keepalive on accepted sockets
+  (probes after a minute idle) make sure a silent or vanished client gives its place back.
 
 ## Metrics
 

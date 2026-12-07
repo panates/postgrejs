@@ -59,6 +59,14 @@ impl Source for ProxyMetrics {
         )
         .sample(&[("limit", "per_address")], per_address)
         .sample(&[("limit", "in_all")], in_all);
+        let (per_address, in_all) = stats.refused_open();
+        out.family(
+            "postgrejs_gateway_connections_refused_total",
+            Kind::Counter,
+            "Connections dropped for going over [limits] connections_per_address or connections.",
+        )
+        .sample(&[("limit", "per_address")], per_address)
+        .sample(&[("limit", "in_all")], in_all);
         out.family(
             "postgrejs_gateway_sessions",
             Kind::Gauge,

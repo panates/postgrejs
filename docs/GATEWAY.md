@@ -49,8 +49,10 @@ postgrejs-gateway --listen 0.0.0.0:8443 --upstream 10.0.0.5:5432 \
 - `--allow-passwordless` lets a login go on when the server lets it in without asking for a
   password. By default the proxy refuses such a login: the client gets the error a failed login
   gets (`28000`), and the log says why. See [Security](BROWSER.md#security).
-- `--connections-per-role`, `--handshakes-per-second` and `--handshakes-per-second-per-address`
-  set [limits](#limits). There are none by default.
+- `--connections`, `--connections-per-address`, `--connections-per-role`,
+  `--handshakes-per-second` and `--handshakes-per-second-per-address` set [limits](#limits).
+  Open connections are capped at 10000 in all and 256 from one address by default; the others
+  have no limit unless set.
 - `--access-tokens-file` names the file of the access tokens the proxy made, which a login can
   present in place of a password ([GATEWAY-SESSIONS.md](GATEWAY-SESSIONS.md#logging-in-with-an-access-token)).
   `postgrejs-gateway access-token` makes a token and its line.
@@ -143,11 +145,23 @@ other users can read it. A misspelt key is an error, and so is a file without `v
 
 ```toml
 [limits]
+connections = 10000
+connections_per_address = 256
 connections_per_role = 20
 handshakes_per_second = 200
 handshakes_per_second_per_address = 20
 ```
 
+- `connections` is how many connections the proxy holds open in all, and `connections_per_address`
+  how many from one client address. They default to 10000 and 256. A connection holds its place from
+  the moment it is accepted until it closes, so a socket that connects and sends nothing counts too,
+  for the 30 seconds the proxy waits for its request. One more is dropped as soon as it is accepted,
+  and the log says so (`connections_limited`) once for each run of dropped connections. Without a
+  cap one host could open sockets until the proxy had no file descriptor left, and then nobody could
+  connect. A relayed connection takes two descriptors, so keep `connections` well under half the
+  proxy's descriptor limit; the systemd unit sets `LimitNOFILE=65536`. Raise
+  `connections_per_address` when many clients share one address the proxy cannot see past, such as a
+  NAT gateway or a balancer that is not trusted to name the client.
 - `connections_per_role` is how many connections one role may hold open on this proxy, logins
   still in progress included. One more gets the error PostgreSQL sends a role with too many
   connections, `53300`, before the proxy connects anywhere. A role is counted on each server apart,
@@ -161,7 +175,7 @@ handshakes_per_second_per_address = 20
 - Each proxy counts on its own: three proxies with `connections_per_role = 20` let a role hold
   up to 60 connections between them.
 - `SIGHUP` applies a change to any of them from the next connection on. Connections already open
-  stay open.
+  stay open, even over a lowered cap.
 
 ## Behind a load balancer
 
@@ -172,7 +186,7 @@ proxy_protocol = true
 ```
 
 `trusted_proxies` (`--trusted-proxy`) names the balancers whose word on the client's address the
-proxy takes, as addresses or networks. The log and the limit per address then use the client's
+proxy takes, as addresses or networks. The log and the limits per address then use the client's
 address. A peer not on the list is the client, whatever it sends.
 
 - With `proxy_protocol` (`--proxy-protocol`), every connection from such a balancer must start with
@@ -183,8 +197,8 @@ address. A peer not on the list is the client, whatever it sends.
 - Without it, the handshake's `X-Forwarded-For` names the client: the rightmost address in it that
   is not a trusted balancer, since a client can write anything to the left of what its balancer
   adds. This suits a balancer that ends TLS itself and talks `ws://` to the proxy. Its connections
-  count against the rate in all when they arrive, and against the client's rate once the request
-  is read; a client over its rate gets `429`.
+  count against the limits in all when they arrive, and against the client's own once the request
+  is read; a client over its rate or its cap gets `429`.
 - `SIGHUP` applies a change to either from the next connection on.
 
 ## TLS to the state database and monitor URLs

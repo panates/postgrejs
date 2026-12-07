@@ -1,5 +1,12 @@
-//! Limits at the relay: how many new connections a second it accepts, in all and from one
-//! address, and how many connections one role may hold open on this proxy.
+//! Limits at the relay: how many connections it holds open and how many new ones a second it
+//! accepts, each in all and from one address, and how many connections one role may hold open on
+//! this proxy.
+//!
+//! A connection holds its place among the open ones from the moment it is accepted until it
+//! closes, the TLS handshake and a connection that never sends anything included. One over a cap
+//! is dropped as soon as it is accepted, so that a host cannot take every file descriptor the
+//! proxy has. Behind a balancer the client's address is known only from the PROXY protocol header
+//! or the handshake's `X-Forwarded-For`; until then the connection counts in all alone.
 //!
 //! The rates are token buckets that hold a second's worth of connections, so a burst of `n` is let
 //! through at once and then `n` a second. A connection over a rate is dropped as soon as it is
@@ -20,6 +27,10 @@ use std::time::{Duration, Instant};
 /// The limits in effect. `None` is no limit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Limits {
+    /// Connections the relay holds open, from every address together.
+    pub connections: Option<u32>,
+    /// Connections the relay holds open from one address.
+    pub connections_per_address: Option<u32>,
     /// Connections one role of one server may hold open on this proxy.
     pub connections_per_role: Option<u32>,
     /// New connections a second, from every address together.
@@ -35,6 +46,10 @@ pub enum Refusal {
     Address(u32),
     /// The proxy went over `handshakes_per_second`.
     All(u32),
+    /// Its address holds `connections_per_address` open already.
+    OpenAddress(u32),
+    /// The relay holds `connections` open already.
+    OpenAll(u32),
 }
 
 /// What [`Limiter::admit`] decided.
@@ -63,6 +78,36 @@ struct State {
     /// By server, then role.
     roles: HashMap<(String, String), u32>,
     pruned: Option<Instant>,
+    /// Connections open, and whether the cap in all refused the last one.
+    open: u32,
+    refusing_open: bool,
+    /// Connections open by address, for the addresses with one open.
+    open_by_address: HashMap<IpAddr, OpenFrom>,
+}
+
+#[derive(Debug, Default)]
+struct OpenFrom {
+    open: u32,
+    refusing: bool,
+}
+
+impl State {
+    /// Counts one more connection open from `address`: `Err` with whether this is the first
+    /// refusal in a row when the address holds its cap already.
+    fn open_from(&mut self, address: IpAddr) -> Result<(), (Refusal, bool)> {
+        let limit = self.limits.connections_per_address;
+        let from = self.open_by_address.entry(address).or_default();
+        if let Some(limit) = limit
+            && from.open >= limit
+        {
+            let first = !from.refusing;
+            from.refusing = true;
+            return Err((Refusal::OpenAddress(limit), first));
+        }
+        from.open += 1;
+        from.refusing = false;
+        Ok(())
+    }
 }
 
 /// A token bucket of one second's worth.
@@ -166,6 +211,38 @@ impl Limiter {
         Admission::Admitted
     }
 
+    /// A place among the open connections for one just accepted from `address`, or from a
+    /// client not known yet when `None`, held until the returned slot is dropped. `Err` with why,
+    /// and whether this is the first refusal in a row, when a cap is reached.
+    pub fn enter(self: &Arc<Self>, address: Option<IpAddr>) -> Result<Arc<ConnectionSlot>, (Refusal, bool)> {
+        let mut state = self.state.lock().expect("not poisoned");
+        if let Some(limit) = state.limits.connections
+            && state.open >= limit
+        {
+            let first = !state.refusing_open;
+            state.refusing_open = true;
+            return Err((Refusal::OpenAll(limit), first));
+        }
+        if let Some(address) = address {
+            state.open_from(address)?;
+        }
+        state.open += 1;
+        state.refusing_open = false;
+        Ok(Arc::new(ConnectionSlot {
+            limiter: self.clone(),
+            address: Mutex::new(address),
+        }))
+    }
+
+    /// How many connections are open: in all, and from `address`.
+    pub fn open(&self, address: IpAddr) -> (u32, u32) {
+        let state = self.state.lock().expect("not poisoned");
+        (
+            state.open,
+            state.open_by_address.get(&address).map_or(0, |from| from.open),
+        )
+    }
+
     /// A place for one connection of `role` on `server`, held until the returned guard is
     /// dropped; `Err` with the limit when the role already holds that many there.
     pub fn enter_role(self: &Arc<Self>, server: &str, role: &str) -> Result<RoleSlot, u32> {
@@ -194,6 +271,43 @@ impl Limiter {
             .get(&(server.to_string(), role.to_string()))
             .copied()
             .unwrap_or(0)
+    }
+}
+
+/// One connection's place among the open connections. Dropping the last handle gives it back.
+#[derive(Debug)]
+pub struct ConnectionSlot {
+    limiter: Arc<Limiter>,
+    address: Mutex<Option<IpAddr>>,
+}
+
+impl ConnectionSlot {
+    /// Counts the connection against `address` too, once the client behind a balancer is known.
+    /// A connection counted against an address already stays with it.
+    pub fn place(&self, address: IpAddr) -> Result<(), (Refusal, bool)> {
+        let mut placed = self.address.lock().expect("not poisoned");
+        if placed.is_some() {
+            return Ok(());
+        }
+        self.limiter.state.lock().expect("not poisoned").open_from(address)?;
+        *placed = Some(address);
+        Ok(())
+    }
+}
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        let address = *self.address.get_mut().expect("not poisoned");
+        let mut state = self.limiter.state.lock().expect("not poisoned");
+        state.open -= 1;
+        if let Some(address) = address
+            && let Some(from) = state.open_by_address.get_mut(&address)
+        {
+            from.open -= 1;
+            if from.open == 0 {
+                state.open_by_address.remove(&address);
+            }
+        }
     }
 }
 
@@ -325,6 +439,65 @@ mod tests {
         limiter.admit_at(Some(B), true, now + Duration::from_millis(1100));
         let kept: Vec<IpAddr> = limiter.state.lock().unwrap().by_address.keys().copied().collect();
         assert_eq!(kept, [B]);
+    }
+
+    #[test]
+    fn holds_an_open_connections_place_until_it_closes() {
+        let limiter = limiter(Limits {
+            connections: Some(3),
+            connections_per_address: Some(2),
+            ..Limits::default()
+        });
+        let a1 = limiter.enter(Some(A)).unwrap();
+        let a2 = limiter.enter(Some(A)).unwrap();
+        assert_eq!(limiter.enter(Some(A)).unwrap_err(), (Refusal::OpenAddress(2), true));
+        assert_eq!(limiter.enter(Some(A)).unwrap_err(), (Refusal::OpenAddress(2), false));
+        let b = limiter.enter(Some(B)).unwrap();
+        assert_eq!(limiter.enter(Some(B)).unwrap_err(), (Refusal::OpenAll(3), true));
+        assert_eq!(limiter.open(A), (3, 2));
+        drop(a1);
+        // A refusal does not hold a place, and a closed connection gives one back.
+        assert_eq!(limiter.open(A), (2, 1));
+        let a3 = limiter.enter(Some(A)).unwrap();
+        drop((a2, a3, b));
+        assert_eq!(limiter.open(A), (0, 0));
+        assert!(limiter.state.lock().unwrap().open_by_address.is_empty());
+    }
+
+    #[test]
+    fn counts_a_client_known_later_against_its_address_from_then_on() {
+        let limiter = limiter(Limits {
+            connections_per_address: Some(1),
+            ..Limits::default()
+        });
+        // A balancer's connections count in all only, however many there are...
+        let first = limiter.enter(None).unwrap();
+        let second = limiter.enter(None).unwrap();
+        // ...until each names its client.
+        first.place(A).unwrap();
+        first.place(B).unwrap();
+        assert_eq!(second.place(A).unwrap_err(), (Refusal::OpenAddress(1), true));
+        assert!(second.place(B).is_ok());
+        assert_eq!(limiter.open(A), (2, 1));
+        // A handle kept by the relay keeps the place after the accepting task lets go of its own.
+        let kept = second.clone();
+        drop((first, second));
+        assert_eq!(limiter.open(B), (1, 1));
+        drop(kept);
+        assert_eq!(limiter.open(B), (0, 0));
+    }
+
+    #[test]
+    fn counts_open_connections_without_a_limit_so_that_a_new_one_applies_at_once() {
+        let limiter = Limiter::new();
+        let held: Vec<_> = (0..3).map(|_| limiter.enter(Some(A)).unwrap()).collect();
+        limiter.set_limits(Limits {
+            connections_per_address: Some(3),
+            ..Limits::default()
+        });
+        assert_eq!(limiter.enter(Some(A)).unwrap_err().0, Refusal::OpenAddress(3));
+        drop(held);
+        assert!(limiter.enter(Some(A)).is_ok());
     }
 
     #[test]

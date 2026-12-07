@@ -210,12 +210,26 @@ pub async fn serve_live(
                 continue;
             }
         }
+        // Counted among the open connections from here until it closes: against its address too
+        // when that is known, and behind a balancer once the balancer names the client.
+        let known = (!reads_header && !forwarded).then(|| peer.ip());
+        let slot = match shared.live.limiter.enter(known) {
+            Ok(slot) => slot,
+            Err((why, first)) => {
+                log_refused(&shared.live.stats, why, first, peer.ip());
+                continue;
+            }
+        };
         let _ = stream.set_nodelay(true);
         let shared = shared.clone();
         let acceptor = shared.live.acceptor();
         tokio::spawn(async move {
             let mut stream = stream;
-            let mut peer = Peer { addr: peer, forwarded };
+            let mut peer = Peer {
+                addr: peer,
+                forwarded,
+                slot,
+            };
             if reads_header {
                 let via = peer.addr;
                 match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, client::read_proxy_header(&mut stream)).await {
@@ -236,30 +250,33 @@ pub async fn serve_live(
                 if let Admission::Refused { why, first } = shared.live.limiter.admit(peer.addr.ip()) {
                     return log_refused(&shared.live.stats, why, first, peer.addr.ip());
                 }
+                if let Err((why, first)) = peer.slot.place(peer.addr.ip()) {
+                    return log_refused(&shared.live.stats, why, first, peer.addr.ip());
+                }
             }
             let Some(acceptor) = acceptor else {
                 return serve_http(stream, peer, shared).await;
             };
-            let peer = peer.addr;
-            let peer_text = peer.to_string();
+            let peer_text = peer.addr.to_string();
+            let addr = peer.addr;
             match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
-                Ok(Ok(tls)) => serve_http(tls, Peer { addr: peer, forwarded }, shared).await,
+                Ok(Ok(tls)) => serve_http(tls, peer, shared).await,
                 Ok(Err(e)) => event!(
                     Warn, "tls_failed", { peer: peer_text, error: e.to_string() },
-                    "TLS handshake with {peer} failed: {e}"
+                    "TLS handshake with {addr} failed: {e}"
                 ),
                 Err(_) => event!(
                     Warn, "tls_timeout", { peer: peer_text },
-                    "TLS handshake with {peer} timed out"
+                    "TLS handshake with {addr} timed out"
                 ),
             }
         });
     }
 }
 
-/// Counts a connection over a rate, and logs it once for each run of them.
+/// Counts a connection over a rate or a cap, and logs it once for each run of them.
 fn log_refused(stats: &RelayStats, why: Refusal, first: bool, address: std::net::IpAddr) {
-    stats.refuse(matches!(why, Refusal::Address(_)));
+    stats.refuse(why);
     if !first {
         return;
     }
@@ -273,15 +290,25 @@ fn log_refused(stats: &RelayStats, why: Refusal, first: bool, address: std::net:
             Warn, "handshakes_limited", { limit: n },
             "dropping connections: more than {n} a second in all"
         ),
+        Refusal::OpenAddress(n) => event!(
+            Warn, "connections_limited", { peer: ip, limit: n },
+            "dropping connections from {ip}: {n} open from that address already"
+        ),
+        Refusal::OpenAll(n) => event!(
+            Warn, "connections_limited", { limit: n },
+            "dropping connections: {n} open already"
+        ),
     }
 }
 
 /// Where a connection comes from: its client, or a trusted balancer whose handshake's
 /// `X-Forwarded-For` names the client (`forwarded`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Peer {
     addr: SocketAddr,
     forwarded: bool,
+    /// Its place among the open connections, which the relay keeps until the connection closes.
+    slot: Arc<limits::ConnectionSlot>,
 }
 
 /// The settings a running relay can change without dropping a connection: which origins may
@@ -430,7 +457,7 @@ where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let timeout = shared.config.handshake_timeout;
-    let service = service_fn(move |req| handle(req, peer, shared.clone()));
+    let service = service_fn(move |req| handle(req, peer.clone(), shared.clone()));
     let _ = http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(timeout)
@@ -461,9 +488,14 @@ async fn handle(
             .client_addresses()
             .forwarded_for(values.iter().filter_map(|v| v.to_str().ok()))
     });
+    let slot = peer.slot.clone();
     let peer = match forwarded.flatten() {
         Some(client) => {
-            if let Admission::Refused { why, first } = shared.live.limiter.admit_address(client) {
+            let refused = match shared.live.limiter.admit_address(client) {
+                Admission::Refused { why, first } => Some((why, first)),
+                Admission::Admitted => slot.place(client).err(),
+            };
+            if let Some((why, first)) = refused {
                 log_refused(&shared.live.stats, why, first, client);
                 return Ok(Response::builder()
                     .status(StatusCode::TOO_MANY_REQUESTS)
@@ -535,7 +567,7 @@ async fn handle(
                 "connection {id} closed: {e}"
             ),
         }
-        drop(open);
+        drop((open, slot));
     });
     Ok(response)
 }

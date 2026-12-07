@@ -18,6 +18,17 @@ use postgrejs_gateway_core::{Origins, Upstreams, tls};
 use postgrejs_gateway_protocol::keys::Keys;
 use serde::{Deserialize, Serialize};
 
+/// Connections the proxy holds open in all when `limits.connections` is not set.
+pub const DEFAULT_CONNECTIONS: u32 = 10_000;
+/// Connections the proxy holds open from one address when `limits.connections_per_address` is
+/// not set.
+pub const DEFAULT_CONNECTIONS_PER_ADDRESS: u32 = 256;
+/* Without a cap one host can open sockets until the proxy has no file descriptor left, and
+accept then fails for everyone. A relayed connection takes two descriptors, one to the client
+and one to its server, so 10000 stays well under the `LimitNOFILE=65536` of the systemd unit
+shipped in gateway/systemd. 256 is far more than one browser or one office behind NAT opens,
+and a balancer that hides the client's address is counted per client once it names one. */
+
 /// Relays the PostgreSQL wire protocol from WebSocket clients to PostgreSQL servers.
 ///
 /// Every option can also be given as an environment variable, named in brackets after it, or in
@@ -185,6 +196,16 @@ pub struct Args {
     /// that takes token logins. Default: none, and every access token is refused.
     #[arg(long, value_name = "FILE", env = "PGGATEWAY_ACCESS_TOKENS_FILE")]
     pub access_tokens_file: Option<PathBuf>,
+
+    /// How many connections the proxy holds open from every address together, from accept to
+    /// close. One more is dropped as soon as it is accepted. Default: 10000.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..), env = "PGGATEWAY_CONNECTIONS")]
+    pub connections: Option<u32>,
+
+    /// How many connections the proxy holds open from one address. Behind a balancer the client's
+    /// address counts once the PROXY protocol header or X-Forwarded-For names it. Default: 256.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..), env = "PGGATEWAY_CONNECTIONS_PER_ADDRESS")]
+    pub connections_per_address: Option<u32>,
 
     /// How many connections one role may hold open on this proxy, logins in progress included.
     /// One more is refused with 53300. Default: no limit.
@@ -366,7 +387,9 @@ impl Settings {
                 format: self.log_format.as_str(),
                 level: self.log_level.as_str(),
             },
-            limits: (self.limits != Limits::default()).then_some(PrintedLimits {
+            limits: Some(PrintedLimits {
+                connections: self.limits.connections,
+                connections_per_address: self.limits.connections_per_address,
                 connections_per_role: self.limits.connections_per_role,
                 handshakes_per_second: self.limits.handshakes_per_second,
                 handshakes_per_second_per_address: self.limits.handshakes_per_second_per_address,
@@ -753,6 +776,18 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
         n => n,
     };
     let limits = Limits {
+        connections: limit(
+            args.connections,
+            "limits.connections",
+            file_limits.and_then(|l| l.connections),
+        )
+        .or(Some(DEFAULT_CONNECTIONS)),
+        connections_per_address: limit(
+            args.connections_per_address,
+            "limits.connections_per_address",
+            file_limits.and_then(|l| l.connections_per_address),
+        )
+        .or(Some(DEFAULT_CONNECTIONS_PER_ADDRESS)),
         connections_per_role: limit(
             args.connections_per_role,
             "limits.connections_per_role",
@@ -1052,6 +1087,8 @@ struct AgentsSection {
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 struct LimitsSection {
+    connections: Option<u32>,
+    connections_per_address: Option<u32>,
     connections_per_role: Option<u32>,
     handshakes_per_second: Option<u32>,
     handshakes_per_second_per_address: Option<u32>,
@@ -1118,6 +1155,10 @@ struct PrintedMetrics {
 
 #[derive(Serialize)]
 struct PrintedLimits {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connections: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connections_per_address: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     connections_per_role: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1560,9 +1601,10 @@ url_file = "/nowhere"
     fn reads_the_limits() {
         let path = file(
             "limits.toml",
-            "version = 1\n[[upstream]]\naddress = \"a:1\"\n[limits]\nconnections_per_role = 20\nhandshakes_per_second = 50\n",
+            "version = 1\n[[upstream]]\naddress = \"a:1\"\n[limits]\nconnections_per_role = 20\nhandshakes_per_second = 50\nconnections_per_address = 16\n",
         );
         let s = load(&Args {
+            connections: Some(500),
             handshakes_per_second: Some(40),
             handshakes_per_second_per_address: Some(5),
             ..with_file(path.clone())
@@ -1571,6 +1613,8 @@ url_file = "/nowhere"
         assert_eq!(
             s.limits,
             Limits {
+                connections: Some(500),
+                connections_per_address: Some(16),
                 connections_per_role: Some(20),
                 handshakes_per_second: Some(40),
                 handshakes_per_second_per_address: Some(5),
@@ -1582,18 +1626,37 @@ url_file = "/nowhere"
         assert!(next.needs_restart(&s).is_empty());
         assert!(
             s.to_toml()
-                .contains("[limits]\nconnections_per_role = 20\nhandshakes_per_second = 40\nhandshakes_per_second_per_address = 5\n"),
+                .contains("[limits]\nconnections = 500\nconnections_per_address = 16\nconnections_per_role = 20\nhandshakes_per_second = 40\nhandshakes_per_second_per_address = 5\n"),
             "{}",
             s.to_toml()
         );
-        assert!(!load(&with_file(path)).unwrap().to_toml().contains("per_address"));
+        assert!(
+            !load(&with_file(path))
+                .unwrap()
+                .to_toml()
+                .contains("handshakes_per_second_per_address")
+        );
         let default = load(&Args {
             upstream: Some("a:1".into()),
             ..Args::default()
         })
         .unwrap();
-        assert_eq!(default.limits, Limits::default());
-        assert!(!default.to_toml().contains("[limits]"));
+        // Open connections are capped unless told otherwise; the rest has no limit.
+        assert_eq!(
+            default.limits,
+            Limits {
+                connections: Some(DEFAULT_CONNECTIONS),
+                connections_per_address: Some(DEFAULT_CONNECTIONS_PER_ADDRESS),
+                ..Limits::default()
+            }
+        );
+        assert!(
+            default
+                .to_toml()
+                .contains("[limits]\nconnections = 10000\nconnections_per_address = 256\n"),
+            "{}",
+            default.to_toml()
+        );
 
         let zero = load(&with_file(file(
             "zero.toml",
