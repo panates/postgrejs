@@ -10,6 +10,8 @@ export default [
       'packages/*/build/**/*',
       'packages/*/benchmark/results/**/*',
       'coverage/**/*',
+      // Cargo's output, including the JavaScript `cargo doc` writes into target/doc.
+      'gateway/target/**/*',
     ],
   },
   ...panatesEslint.configs.node,
