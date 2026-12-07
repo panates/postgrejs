@@ -103,6 +103,7 @@ impl Proxy {
                 sessions: Default::default(),
                 allow_passwordless,
                 access_tokens: None,
+                oidc: None,
             },
             sessions,
         ));

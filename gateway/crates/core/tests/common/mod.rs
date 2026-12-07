@@ -4,6 +4,8 @@
 // Each test file uses its own part of this module.
 #![allow(dead_code)]
 
+pub mod idp;
+
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -53,6 +55,7 @@ pub fn config(upstream: String) -> Config {
         // The fake servers here let every login in, as a trusting PostgreSQL would.
         allow_passwordless: true,
         access_tokens: None,
+        oidc: None,
     }
 }
 

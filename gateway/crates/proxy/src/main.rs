@@ -22,7 +22,7 @@ use postgrejs_gateway_core::log::{self, Level};
 use postgrejs_gateway_core::session::Sessions;
 use postgrejs_gateway_core::state::StateDb;
 use postgrejs_gateway_core::tunnel::{TunnelSettings, serve_agents};
-use postgrejs_gateway_core::{Config, Live, Origins, access, event, monitor, peers, serve_live, session, tls};
+use postgrejs_gateway_core::{Config, Live, Origins, access, event, monitor, oidc, peers, serve_live, session, tls};
 use postgrejs_gateway_protocol::keys::{self, Keys};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -125,6 +125,10 @@ async fn run(args: &Args, settings: Settings) -> Result<(), postgrejs_gateway_co
                 config::read_access_tokens(path).map_err(|errors| errors.join("; "))?,
             )),
             None => None,
+        },
+        oidc: match settings.oidc.as_slice() {
+            [] => None,
+            issuers => Some(oidc::Oidc::start(issuers.to_vec(), oidc::Timing::default())?),
         },
     };
     if settings.allow_passwordless {

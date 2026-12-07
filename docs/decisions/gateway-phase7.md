@@ -1,8 +1,8 @@
 # Gateway phase 7: logging in with an access token
 
-Status: decided on 2026-12-07. Step 1 of the order of work is built (see "Built so far"). As in the earlier phase pages, each section first
-describes the problem and then what was chosen and why. The list at the end records the decisions
-themselves.
+Status: decided on 2026-12-07. Steps 1 and 2 of the order of work are built (see "Built so far"). As
+in the earlier phase pages, each section first describes the problem and then what was chosen and
+why. The list at the end records the decisions themselves.
 
 ## What phase 7 delivers, and what it does not
 
@@ -170,11 +170,37 @@ with several proxies a session opened on another one keeps running until it ends
 Recording the token's hash in the state database would close that gap; it is left for when the
 tokens move there as well.
 
-Until step 3 is built nothing keeps a token from naming a superuser: `access-token postgres '*'`
-makes one that works. Step 1 must not be released on its own.
+A reconnect with the gateway token of a session opened with an access token goes to an agent that
+takes token logins when one serves the database, since the session has no password to fall back
+to.
 
-A reconnect with the gateway token of such a session goes to an agent that takes token logins when
-one serves the database, since the session has no password to fall back to.
+Step 2: identity provider tokens. A token that starts with `pgat_` is looked up in the file and
+nowhere else; a JWT goes to the issuer its `iss` names, and an `iss` that is not configured is
+refused without a request to anyone. The rest is as "Identity provider tokens" above, with these
+details:
+
+- The discovery document's `issuer` must be the configured one, byte for byte, and only its
+  `jwks_uri` is fetched. A token's `jku`, `x5u` and `jwk` headers are not read, and one with `crit`
+  is refused.
+- A key's `alg`, when the key set gives one, must be the token's, and the key's type must fit the
+  algorithm. Keys for `enc` are passed over.
+- The role claim must be a string of 1 to 63 bytes with no NUL. PostgreSQL cuts a longer name
+  short, past what the patterns were asked about, and a NUL would end the startup parameter and
+  start another.
+- The keys are fetched in the background, at start and then every hour, so a login with a known
+  `kid` never waits on the network. Fetches from one issuer stay a minute apart, whatever asks
+  for them, a failed one included, so while a provider is down its tokens get `28000` at once.
+- Requests go over `https://` only, checked against the issuer's own `ca_file` or the system's
+  certificates; they follow no redirect and read at most 1 MiB. Plain `http://` is allowed to
+  this machine, for the tests. A proxy on a system with no certificates of its own, such as a
+  bare container image, does not start until each issuer has a `ca_file`.
+- A session opened with such a token is not tied to the token file, so a reload leaves it alone.
+- `[[access.oidc]]` takes effect at a restart: a reload reports that it changed and keeps the
+  issuers it has, with their keys.
+
+Until step 3 is built nothing keeps a token from naming a superuser: `access-token postgres '*'`
+makes one that works, and so does an identity provider whose claim names one the patterns admit.
+Steps 1 and 2 must not be released on their own.
 
 ## Order of work
 
@@ -204,8 +230,8 @@ same day:
 4. **Identity provider tokens:** one block per issuer, keys from its JWKS refreshed hourly and on an
    unknown `kid` at most once a minute, `RS256`, `ES256` and `EdDSA` only, and the role from a claim
    checked against an allowlist.
-5. **The proxy's tokens:** `postgrejs-gateway access-token`, hashes in `[access] tokens_file`, revoked
-   by deleting the line and `SIGHUP`.
+5. **The proxy's tokens:** `postgrejs-gateway access-token`, hashes in `[access] tokens_file`,
+   revoked by deleting the line and `SIGHUP`.
 6. **Excluded roles:** never a superuser, nor a role with `REPLICATION` or `BYPASSRLS`, as the agent
    reports them.
 7. **The session's life:** it does not end with the access token.

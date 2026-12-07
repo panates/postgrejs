@@ -427,8 +427,12 @@ pub fn take_access_token(msg: &[u8]) -> Result<Option<(String, Vec<u8>)>, Protoc
 ///
 /// # Errors
 ///
-/// When the parameters are not terminated, or the message would grow past [`MAX_FIRST_MESSAGE`].
+/// When `user` holds a NUL, which would end the parameter early and start another, when the
+/// parameters are not terminated, or when the message would grow past [`MAX_FIRST_MESSAGE`].
 pub fn with_user(msg: &[u8], user: &str) -> Result<Vec<u8>, ProtocolError> {
+    if user.contains('\0') {
+        return Err(ProtocolError("a role name holding a NUL"));
+    }
     let mut found = false;
     let mut out = rebuild(msg, |name, value| {
         if name == b"user" {
@@ -813,5 +817,6 @@ mod tests {
         assert_eq!(take_access_token(&cancel), Ok(None));
         let long = startup(&[("database", "shop")], v);
         assert!(with_user(&long, &"x".repeat(MAX_FIRST_MESSAGE)).is_err());
+        assert!(with_user(&long, "kiosk\0database\0hr").is_err());
     }
 }

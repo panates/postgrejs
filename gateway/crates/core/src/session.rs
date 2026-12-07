@@ -617,6 +617,10 @@ mod tests {
         assert!(sessions.renew(&kept).is_some() && sessions.renew(&plain).is_some());
         // Nothing left to end the second time.
         assert_eq!(sessions.end_opened_by(|hash| *hash == [1; 32]).await, 0);
+        // An identity provider's token is never in the file: its sessions are not tagged.
+        let (provider, _) = sessions.open(&new_sid(), "kiosk", "shop", None).await.unwrap();
+        assert_eq!(sessions.end_opened_by(|_| false).await, 1);
+        assert!(sessions.renew(&provider).is_some());
     }
 
     #[tokio::test]

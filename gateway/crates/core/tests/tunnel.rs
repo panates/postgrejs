@@ -15,6 +15,7 @@ use fastwebsockets::{Frame, OpCode};
 use futures_util::StreamExt;
 use postgrejs_gateway_core::access::{self, AccessTokens};
 use postgrejs_gateway_core::agents::Agents;
+use postgrejs_gateway_core::oidc::{IssuerSettings, Oidc, Timing};
 use postgrejs_gateway_core::session::Sessions;
 use postgrejs_gateway_core::tunnel::{
     TunnelSettings, byte_stream, receive, send as send_message, serve_agents, yamux_config,
@@ -53,14 +54,20 @@ async fn proxy(upstreams: Upstreams, settings: TunnelSettings) -> Proxy {
 /// [`proxy`], refusing a login the server lets in without a password unless
 /// `allow_passwordless`.
 async fn proxy_with(upstreams: Upstreams, settings: TunnelSettings, allow_passwordless: bool) -> Proxy {
-    proxy_from(upstreams, settings, allow_passwordless, None).await
+    proxy_from(upstreams, settings, allow_passwordless, None, None).await
 }
 
 /// A proxy with no upstreams that takes the access tokens of `file`, a token file's text, and
 /// refuses passwordless logins.
 async fn proxy_with_access(file: &str) -> Proxy {
     let tokens = AccessTokens::parse(file).unwrap();
-    proxy_from(Upstreams::new(), TunnelSettings::default(), false, Some(tokens)).await
+    proxy_from(Upstreams::new(), TunnelSettings::default(), false, Some(tokens), None).await
+}
+
+/// A proxy with no upstreams that takes the tokens of `oidc`'s issuers, and refuses passwordless
+/// logins.
+async fn proxy_with_oidc(oidc: Arc<Oidc>) -> Proxy {
+    proxy_from(Upstreams::new(), TunnelSettings::default(), false, None, Some(oidc)).await
 }
 
 async fn proxy_from(
@@ -68,6 +75,7 @@ async fn proxy_from(
     settings: TunnelSettings,
     allow_passwordless: bool,
     access_tokens: Option<AccessTokens>,
+    oidc: Option<Arc<Oidc>>,
 ) -> Proxy {
     let key = generate();
     let keys = Keys::parse(&file_line(&key, &["shop", "accounting"])).unwrap();
@@ -91,6 +99,7 @@ async fn proxy_from(
         agents: agents.clone(),
         allow_passwordless,
         access_tokens: access_tokens.map(Arc::new),
+        oidc,
         ..config(String::new())
     };
     let live = Live::new(&config);
@@ -891,4 +900,82 @@ async fn reconnects_an_access_token_session_through_a_token_login() {
     let ticketed = take_ticket(&first_message(&mut stream).await).unwrap().unwrap();
     assert_eq!(ticketed.session, first.session);
     assert!(timeout(Duration::from_millis(200), plain.streams.recv()).await.is_err());
+}
+
+/// An identity provider's token logs in as the role its claim names, through the token route,
+/// and the session it opens is not tied to the access token file. A JWT to a proxy with no
+/// `[[access.oidc]]`, and one for a role outside the patterns, get `28000`.
+#[tokio::test]
+async fn logs_in_with_an_identity_providers_token() {
+    let signer = common::idp::Signer::ed25519();
+    let idp = common::idp::Idp::start(serde_json::json!({ "keys": [signer.jwk("k1")] })).await;
+    let settings = IssuerSettings {
+        issuer: idp.issuer.clone(),
+        audience: "postgrejs".into(),
+        role_claim: "pg_role".into(),
+        roles: vec!["shop_*".into()],
+        databases: Some(vec!["shop".into()]),
+        ca_file: None,
+    };
+    let oidc = Oidc::start(vec![settings], Timing::default()).unwrap();
+    let now = postgrejs_gateway_core::token::unix_now();
+    let token_for = |role: &str| {
+        let claims = serde_json::json!({
+            "iss": idp.issuer, "aud": "postgrejs", "pg_role": role, "exp": now + 300,
+        });
+        signer.token_for("k1", &claims)
+    };
+    let jwt = token_for("shop_clerk");
+
+    let plain = proxy_with_access(&access_token("kiosk", &["shop"], None).1).await;
+    let (mut client, _) = connect_with_protocols(plain.relay, &[SUBPROTOCOL]).await;
+    send(
+        &mut client,
+        &startup_with(&[("database", "shop"), (ACCESS_TOKEN_PARAMETER, &jwt)]),
+    )
+    .await;
+    assert_eq!(refusal_code(&mut client).await, "28000");
+
+    let proxy = proxy_with_oidc(oidc.clone()).await;
+    let mut agent = FakeAgent::connect(&proxy).await;
+    agent.hello_with(1, &["shop"], true).await;
+    // The keys arrive in the background; wait until they have.
+    timeout(WAIT, async {
+        while oidc.check(&jwt, "shop").await.is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let (mut client, _) = connect_with_protocols(proxy.relay, &[SUBPROTOCOL]).await;
+    let other = token_for("hr_clerk");
+    send(
+        &mut client,
+        &startup_with(&[("database", "shop"), (ACCESS_TOKEN_PARAMETER, &other)]),
+    )
+    .await;
+    assert_eq!(refusal_code(&mut client).await, "28000");
+
+    let (mut client, _) = connect_with_protocols(proxy.relay, &[SUBPROTOCOL]).await;
+    send(
+        &mut client,
+        &startup_with(&[("database", "shop"), (ACCESS_TOKEN_PARAMETER, &jwt)]),
+    )
+    .await;
+    let mut stream = agent.next_stream().await;
+    let ticketed = take_ticket(&first_message(&mut stream).await).unwrap().unwrap();
+    assert_eq!(
+        ticketed.message,
+        startup_with(&[("database", "shop"), ("user", "shop_clerk")])
+    );
+    write(&mut stream, &oauth_request()).await;
+    client_message(&mut stream).await;
+    write(&mut stream, &common::login_ok()).await;
+    let messages = read_messages(&mut client, 5).await;
+    assert_eq!(messages[4].0, b'Z');
+    assert_eq!(proxy.sessions.len(), 1);
+    // A reload of the token file leaves it alone.
+    assert_eq!(proxy.sessions.end_opened_by(|_| false).await, 0);
+    assert_eq!(proxy.sessions.len(), 1);
 }

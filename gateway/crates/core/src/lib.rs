@@ -33,6 +33,7 @@ pub mod log;
 pub mod metrics;
 pub mod monitor;
 mod oauth;
+pub mod oidc;
 mod origin;
 pub mod peers;
 pub mod pg_tls;
@@ -104,6 +105,9 @@ pub struct Config {
     /// gets in as its role without a password, through an agent that takes token logins. `None`
     /// when no file is set, and every access token is then refused.
     pub access_tokens: Option<Arc<access::AccessTokens>>,
+    /// The identity providers whose tokens log in as the role a claim names, through an agent that
+    /// takes token logins. `None` refuses every such token.
+    pub oidc: Option<Arc<oidc::Oidc>>,
 }
 
 /// The subprotocol a client asks for to speak to this relay, and the one the relay chooses.
@@ -504,6 +508,7 @@ async fn handle(
                     keys: &shared.keys,
                     allow_passwordless: shared.config.allow_passwordless,
                     access_tokens: access_tokens.as_deref(),
+                    oidc: shared.config.oidc.as_deref(),
                     limiter: &shared.live.limiter,
                     stats: &shared.live.stats,
                 };
@@ -545,9 +550,10 @@ fn subprotocols<B>(req: &Request<B>) -> (bool, Option<String>) {
 struct Pending {
     startup: Startup,
     joining: Option<String>,
-    /// For a login with an access token, the sid its ticket named and the token's SHA-256: the
-    /// session it opens once it is in.
-    opening: Option<(String, [u8; 32])>,
+    /// For a login with an access token, the sid its ticket named and, for a token of the
+    /// proxy's own, its SHA-256: the session it opens once it is in. An identity provider's token
+    /// is not recorded: it is not in the file, so a reload would take it for one removed.
+    opening: Option<(String, Option<[u8; 32]>)>,
 }
 
 /// Where a connection may go: the servers by database, and the backends with a connection on this
@@ -562,6 +568,8 @@ pub struct Route<'a> {
     pub allow_passwordless: bool,
     /// The access tokens a login may present (see [`Config::access_tokens`]).
     pub access_tokens: Option<&'a access::AccessTokens>,
+    /// The identity providers a login's token may come from (see [`Config::oidc`]).
+    pub oidc: Option<&'a oidc::Oidc>,
     /// What counts each role's connections against its limit.
     pub limiter: &'a Arc<Limiter>,
     /// What counts the bytes relayed.
@@ -631,10 +639,12 @@ where
             // ever sees it. Beside a gateway token it is not needed, and is ignored.
             let presented = take_access_token(&mut received)?;
             let opening = match presented {
-                Some(access) if token.is_none() => match admit_access(&route, &access, &mut startup, &mut received) {
-                    Ok(hash) => Some(hash),
-                    Err(why) => return refuse_access(&mut ws, id, &startup, &why).await,
-                },
+                Some(access) if token.is_none() => {
+                    match admit_access(&route, &access, &mut startup, &mut received).await {
+                        Ok(hash) => Some(hash),
+                        Err(why) => return refuse_access(&mut ws, id, &startup, &why).await,
+                    }
+                }
                 _ => None,
             };
             let target = match (opening, &token) {
@@ -863,36 +873,49 @@ fn take_access_token(received: &mut Vec<u8>) -> Result<Option<String>, Error> {
     Ok(Some(token))
 }
 
-/// Checks an access token against `route`'s, and makes the login the role it was made for:
-/// `startup` and the first message in `received` name that role from here on, and the database
-/// it names, or the role's own when it names none. Returns the token's SHA-256.
+/// Checks an access token, and makes the login the role it names: `startup` and the first
+/// message in `received` name that role from here on, and the database the login names, or the
+/// role's own when it names none. A token of the proxy's own (`pgat_`) is looked up in
+/// `route.access_tokens` and nowhere else; a JWT goes to `route.oidc`. Returns the SHA-256 of a
+/// token of the proxy's own.
 ///
 /// # Errors
 ///
 /// Why the token gets no login, for the log.
-fn admit_access(
+async fn admit_access(
     route: &Route<'_>,
     token: &str,
     startup: &mut Startup,
     received: &mut Vec<u8>,
-) -> Result<[u8; 32], String> {
-    let Some(tokens) = route.access_tokens else {
-        return Err("an access token, and no access token file is set ([access] tokens_file)".into());
+) -> Result<Option<[u8; 32]>, String> {
+    let (role, database, hash) = if token.starts_with(access::TOKEN_PREFIX) {
+        let Some(tokens) = route.access_tokens else {
+            return Err("an access token, and no access token file is set ([access] tokens_file)".into());
+        };
+        let role = tokens
+            .find(token)
+            .map(|g| g.role.clone())
+            .ok_or(access::Refusal::Unknown.to_string())?;
+        let database = match startup.database.as_str() {
+            "" => role.clone(),
+            named => named.to_string(),
+        };
+        tokens
+            .check(token, &database, access::today())
+            .map_err(|refusal| match refusal {
+                access::Refusal::Database => format!("the access token does not admit database {database}"),
+                other => other.to_string(),
+            })?;
+        (role, database, Some(access::hash(token)))
+    } else if token.split('.').count() == 3 {
+        let Some(oidc) = route.oidc else {
+            return Err("an identity provider's token, and no [[access.oidc]] is configured".into());
+        };
+        let admitted = oidc.check(token, &startup.database).await?;
+        (admitted.role, admitted.database, None)
+    } else {
+        return Err("the access token is neither the proxy's own nor a JWT".into());
     };
-    let role = tokens
-        .find(token)
-        .map(|g| g.role.clone())
-        .ok_or(access::Refusal::Unknown.to_string())?;
-    let database = match startup.database.as_str() {
-        "" => role.clone(),
-        named => named.to_string(),
-    };
-    tokens
-        .check(token, &database, access::today())
-        .map_err(|refusal| match refusal {
-            access::Refusal::Database => format!("the access token does not admit database {database}"),
-            other => other.to_string(),
-        })?;
     if !startup.user.is_empty() && startup.user != role {
         return Err(format!(
             "the access token is for role {role}, and the login names {}",
@@ -905,7 +928,7 @@ fn admit_access(
     let message = wire::with_user(&received[..len], &role).map_err(|e| e.to_string())?;
     received.splice(..len, message);
     *startup = Startup { user: role, database };
-    Ok(access::hash(token))
+    Ok(hash)
 }
 
 /// Ends a login whose access token gets it nowhere: the client gets `28000`, and the log says
@@ -1283,7 +1306,7 @@ impl<W: AsyncWrite + Unpin> Outbound<W> {
             }
             let with_access_token = opening.is_some();
             let joined = match opening {
-                Some((sid, hash)) => self.sessions.open(&sid, &user, &database, Some(hash)).await,
+                Some((sid, hash)) => self.sessions.open(&sid, &user, &database, hash).await,
                 None => self.sessions.join(joining.as_deref(), &user, &database).await,
             };
             let (membership, token) = match joined {

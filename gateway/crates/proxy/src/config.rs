@@ -11,6 +11,7 @@ use postgrejs_gateway_core::client::ClientAddresses;
 use postgrejs_gateway_core::duration::{parse as duration, print as print_duration};
 use postgrejs_gateway_core::limits::Limits;
 use postgrejs_gateway_core::log::{Format, Level};
+use postgrejs_gateway_core::oidc::{self, IssuerSettings};
 use postgrejs_gateway_core::pg_tls::PgTls;
 use postgrejs_gateway_core::secret::{has_password, mask, readable_by_others, secret};
 use postgrejs_gateway_core::{Origins, Upstreams, tls};
@@ -266,6 +267,8 @@ pub struct Settings {
     pub allow_passwordless: bool,
     /// The access token file, which a reload reads again.
     pub access_tokens_file: Option<PathBuf>,
+    /// The identity providers whose tokens log in, from `[[access.oidc]]`.
+    pub oidc: Vec<IssuerSettings>,
     /// The relay's limits, which a reload applies.
     pub limits: Limits,
     /// Where the metrics and health checks are served, when they are.
@@ -372,8 +375,20 @@ impl Settings {
                 .metrics_listen
                 .as_ref()
                 .map(|listen| PrintedMetrics { listen: listen.clone() }),
-            access: self.access_tokens_file.as_ref().map(|f| PrintedAccess {
-                tokens_file: f.display().to_string(),
+            access: (self.access_tokens_file.is_some() || !self.oidc.is_empty()).then(|| PrintedAccess {
+                tokens_file: self.access_tokens_file.as_ref().map(|f| f.display().to_string()),
+                oidc: self
+                    .oidc
+                    .iter()
+                    .map(|o| PrintedOidc {
+                        issuer: o.issuer.clone(),
+                        audience: o.audience.clone(),
+                        role_claim: o.role_claim.clone(),
+                        roles: o.roles.clone(),
+                        databases: o.databases.clone().unwrap_or_else(|| vec!["*".to_string()]),
+                        ca_file: o.ca_file.as_ref().map(|p| p.display().to_string()),
+                    })
+                    .collect(),
             }),
             agents: (self.agents.is_some() || self.allow_passwordless).then(|| {
                 let a = self.agents.as_ref();
@@ -440,6 +455,9 @@ impl Settings {
         }
         if self.metrics_listen != old.metrics_listen {
             changed.push("metrics.listen");
+        }
+        if self.oidc != old.oidc {
+            changed.push("access.oidc");
         }
         changed
     }
@@ -647,6 +665,7 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
     {
         errors.extend(e);
     }
+    let oidc = read_oidc(file.access.as_ref().map_or(&[][..], |a| &a.oidc), &at, &mut errors);
     let agents = match (agents_listen, keys_file) {
         (Some(listen), Some(registration_keys_file)) => {
             if let Err(e) = read_keys(&registration_keys_file) {
@@ -775,6 +794,7 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
         agents,
         allow_passwordless: args.allow_passwordless || file_agents.and_then(|a| a.allow_passwordless).unwrap_or(false),
         access_tokens_file,
+        oidc,
         limits,
         metrics_listen: args
             .metrics_listen
@@ -795,6 +815,61 @@ pub fn load(args: &Args) -> Result<Settings, Vec<String>> {
 pub fn read_keys(path: &Path) -> Result<Keys, Vec<String>> {
     let text = std::fs::read_to_string(path).map_err(|e| vec![format!("cannot read {}: {e}", path.display())])?;
     Keys::parse(&text).map_err(|errors| errors.into_iter().map(|e| format!("{}: {e}", path.display())).collect())
+}
+
+/// Checks the `[[access.oidc]]` blocks and turns them into the relay's settings, adding to
+/// `errors` what is wrong with each.
+fn read_oidc(sections: &[OidcSection], at: &dyn Fn(&str) -> String, errors: &mut Vec<String>) -> Vec<IssuerSettings> {
+    let mut out: Vec<IssuerSettings> = Vec::new();
+    for (i, o) in sections.iter().enumerate() {
+        let key = |field: &str| at(&format!("access.oidc[{i}].{field}"));
+        let plain_here = o
+            .issuer
+            .strip_prefix("http://")
+            .and_then(|rest| rest.split(['/', '?']).next())
+            .and_then(|authority| authority.rsplit_once(':').map_or(Some(authority), |(h, _)| Some(h)))
+            .is_some_and(oidc::loopback);
+        if !o.issuer.starts_with("https://") && !plain_here {
+            errors.push(format!("{}: {} is not https://", key("issuer"), o.issuer));
+        }
+        if out.iter().any(|p| p.issuer == o.issuer) {
+            errors.push(format!("{}: {} is in an earlier block", key("issuer"), o.issuer));
+        }
+        if o.audience.is_empty() {
+            errors.push(format!("{}: is empty", key("audience")));
+        }
+        if o.roles.is_empty() || o.roles.iter().any(String::is_empty) {
+            errors.push(format!(
+                "{}: name the roles a token may log in as, such as [\"shop_*\"]",
+                key("roles")
+            ));
+        }
+        let databases = match o.databases.as_slice() {
+            [all] if all == "*" => None,
+            names if names.is_empty() || names.iter().any(|n| n.is_empty() || n == "*") => {
+                errors.push(format!(
+                    "{}: name the databases, or write [\"*\"] alone for every one",
+                    key("databases")
+                ));
+                None
+            }
+            names => Some(names.to_vec()),
+        };
+        if let Some(path) = &o.ca_file
+            && let Err(e) = postgrejs_gateway_core::pg_tls::ca_roots(path)
+        {
+            errors.push(format!("{}: {e}", key("ca_file")));
+        }
+        out.push(IssuerSettings {
+            issuer: o.issuer.clone(),
+            audience: o.audience.clone(),
+            role_claim: o.role_claim.clone().unwrap_or_else(|| "sub".to_string()),
+            roles: o.roles.clone(),
+            databases,
+            ca_file: o.ca_file.clone(),
+        });
+    }
+    out
 }
 
 /// Reads an access token file.
@@ -893,6 +968,19 @@ struct File {
 #[serde(deny_unknown_fields)]
 struct AccessSection {
     tokens_file: Option<PathBuf>,
+    #[serde(default)]
+    oidc: Vec<OidcSection>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct OidcSection {
+    issuer: String,
+    audience: String,
+    role_claim: Option<String>,
+    roles: Vec<String>,
+    databases: Vec<String>,
+    ca_file: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Default, Debug)]
@@ -1006,7 +1094,21 @@ struct Printed {
 
 #[derive(Serialize)]
 struct PrintedAccess {
-    tokens_file: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tokens_file: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    oidc: Vec<PrintedOidc>,
+}
+
+#[derive(Serialize)]
+struct PrintedOidc {
+    issuer: String,
+    audience: String,
+    role_claim: String,
+    roles: Vec<String>,
+    databases: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ca_file: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1652,6 +1754,77 @@ url_file = "/nowhere"
         })
         .unwrap();
         assert_eq!(flag.needs_restart(&advertised), ["agents.advertise"]);
+    }
+
+    #[test]
+    fn reads_the_identity_providers() {
+        let base = "version = 1\n[[upstream]]\naddress = \"db:5432\"\n";
+        let block = |issuer: &str, extra: &str| {
+            format!(
+                "[[access.oidc]]\nissuer = \"{issuer}\"\naudience = \"postgrejs\"\n\
+                 roles = [\"shop_*\"]\ndatabases = [\"shop\"]\n{extra}"
+            )
+        };
+        let text = format!(
+            "{base}{}{}",
+            block("https://login.example.com/realms/shop", "role_claim = \"pg_role\"\n"),
+            block("https://auth.example.com/", "")
+        );
+        let settings = load(&with_file(file("oidc.toml", &text))).unwrap();
+        assert_eq!(settings.oidc.len(), 2);
+        assert_eq!(settings.oidc[0].role_claim, "pg_role");
+        assert_eq!(settings.oidc[1].role_claim, "sub");
+        assert_eq!(settings.oidc[1].databases, Some(vec!["shop".to_string()]));
+        let printed = settings.to_toml();
+        assert!(printed.contains("[[access.oidc]]"), "{printed}");
+        assert!(!printed.contains("tokens_file"), "{printed}");
+        assert_eq!(load(&with_file(file("oidc-printed.toml", &printed))).unwrap(), settings);
+        let plain = load(&with_file(file("oidc-plain.toml", base))).unwrap();
+        assert_eq!(settings.needs_restart(&plain), ["access.oidc"]);
+
+        // Plain HTTP only on this machine, for tests.
+        let local = format!("{base}{}", block("http://127.0.0.1:8080/realms/shop", ""));
+        assert!(load(&with_file(file("oidc-local.toml", &local))).is_ok());
+
+        let errors = |name: &str, text: String| load(&with_file(file(name, &text))).unwrap_err().join("\n");
+        let insecure = errors(
+            "oidc-http.toml",
+            format!("{base}{}", block("http://login.example.com", "")),
+        );
+        assert!(
+            insecure.contains("access.oidc[0].issuer") && insecure.contains("is not https://"),
+            "{insecure}"
+        );
+        let twice = errors(
+            "oidc-twice.toml",
+            format!(
+                "{base}{}{}",
+                block("https://a.example.com", ""),
+                block("https://a.example.com", "")
+            ),
+        );
+        assert!(
+            twice.contains("access.oidc[1].issuer") && twice.contains("earlier block"),
+            "{twice}"
+        );
+        let bad = errors(
+            "oidc-bad.toml",
+            format!(
+                "{base}[[access.oidc]]\nissuer = \"https://a.example.com\"\naudience = \"\"\n\
+                 roles = []\ndatabases = [\"*\", \"shop\"]\nca_file = \"/nonexistent/ca.pem\"\n"
+            ),
+        );
+        for field in ["audience", "roles", "databases", "ca_file"] {
+            assert!(bad.contains(&format!("access.oidc[0].{field}")), "{field}: {bad}");
+        }
+        let all = format!(
+            "{base}[[access.oidc]]\nissuer = \"https://a.example.com\"\naudience = \"x\"\n\
+             roles = [\"*\"]\ndatabases = [\"*\"]\n"
+        );
+        assert_eq!(
+            load(&with_file(file("oidc-all.toml", &all))).unwrap().oidc[0].databases,
+            None
+        );
     }
 
     #[test]
