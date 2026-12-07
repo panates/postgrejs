@@ -106,7 +106,9 @@ break clients and installed agents.
 ## Authentication
 
 PostgreSQL is the identity source; there is no second password. Its roles, `VALID UNTIL` and
-`NOLOGIN` already say who may connect.
+`NOLOGIN` already say who may connect. Phase 7 ([gateway-phase7.md](gateway-phase7.md)), decided on
+2026-12-07, adds an exception for the first login: an access token, from the application's identity provider or
+made by the proxy, that names the role, so that no database password reaches the browser.
 
 **Login** is SCRAM between the browser and PostgreSQL, through the tunnel. SCRAM never sends the
 password, so the proxy does not see it either. TLS ends at the proxy, so channel binding
@@ -300,6 +302,9 @@ esbuild does, can come later and needs nothing new from rman.
    on `dev`.
 6. The agent as a pgrx extension. Designed in [gateway-phase6.md](gateway-phase6.md). Done, on
    `dev`.
+7. Logging in with an access token instead of a password, from the application's identity
+   provider or made by the proxy. Designed in [gateway-phase7.md](gateway-phase7.md), for after
+   the gateway's 1.0.0.
 
 Phase 2 has started. Its first slice is on `dev`: `postgrejs-gateway` relays plain `ws://`
 connections to one PostgreSQL server given on the command line, sends binary frames only, closes on
