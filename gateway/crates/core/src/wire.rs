@@ -316,15 +316,22 @@ pub const TICKET_PARAMETER: &str = "postgrejs.ticket";
 /// validator's `authn_id`. The agent takes it out with the ticket.
 pub const SESSION_PARAMETER: &str = "postgrejs.session";
 
+/// The `StartupMessage` parameter a proxy adds beside a ticket when the login presented an access
+/// token: the agent then checks that the role is not one an access token may not become. The
+/// agent takes it out with the ticket.
+pub const ACCESS_LOGIN_PARAMETER: &str = "postgrejs.access_login";
+
 /// The ticket a proxy put in a `StartupMessage`, the session it belongs to, and the message as
 /// PostgreSQL is to see it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ticketed {
     pub ticket: String,
     pub session: String,
+    /// Whether the proxy marked the login with [`ACCESS_LOGIN_PARAMETER`].
+    pub access_login: bool,
     /// The role and database the message names.
     pub startup: Startup,
-    /// The message without the two parameters, its length rewritten.
+    /// The message without the proxy's parameters, its length rewritten.
     pub message: Vec<u8>,
 }
 
@@ -335,8 +342,22 @@ pub struct Ticketed {
 ///
 /// When the message would grow past [`MAX_FIRST_MESSAGE`].
 pub fn with_ticket(msg: &[u8], ticket: &str, session: &str) -> Result<Vec<u8>, ProtocolError> {
+    with_parameters(msg, &[(TICKET_PARAMETER, ticket), (SESSION_PARAMETER, session)])
+}
+
+/// `msg`, a complete `StartupMessage`, with [`ACCESS_LOGIN_PARAMETER`] added before its
+/// terminating zero.
+///
+/// # Errors
+///
+/// When the message would grow past [`MAX_FIRST_MESSAGE`].
+pub fn as_access_login(msg: &[u8]) -> Result<Vec<u8>, ProtocolError> {
+    with_parameters(msg, &[(ACCESS_LOGIN_PARAMETER, "1")])
+}
+
+fn with_parameters(msg: &[u8], params: &[(&str, &str)]) -> Result<Vec<u8>, ProtocolError> {
     let mut out = msg[..msg.len() - 1].to_vec();
-    for (name, value) in [(TICKET_PARAMETER, ticket), (SESSION_PARAMETER, session)] {
+    for (name, value) in params {
         out.extend_from_slice(name.as_bytes());
         out.push(0);
         out.extend_from_slice(value.as_bytes());
@@ -363,7 +384,7 @@ pub fn take_ticket(msg: &[u8]) -> Result<Option<Ticketed>, ProtocolError> {
     };
     let mut params = &msg[8..];
     let mut kept = msg[..8].to_vec();
-    let (mut ticket, mut session) = (None, None);
+    let (mut ticket, mut session, mut access_login) = (None, None, false);
     loop {
         let name = c_string(&mut params)?;
         if name.is_empty() {
@@ -374,6 +395,8 @@ pub fn take_ticket(msg: &[u8]) -> Result<Option<Ticketed>, ProtocolError> {
             ticket = Some(String::from_utf8_lossy(value).into_owned());
         } else if name == SESSION_PARAMETER.as_bytes() {
             session = Some(String::from_utf8_lossy(value).into_owned());
+        } else if name == ACCESS_LOGIN_PARAMETER.as_bytes() {
+            access_login = true;
         } else {
             kept.extend_from_slice(name);
             kept.push(0);
@@ -391,6 +414,7 @@ pub fn take_ticket(msg: &[u8]) -> Result<Option<Ticketed>, ProtocolError> {
     Ok(Some(Ticketed {
         ticket,
         session,
+        access_login,
         startup,
         message: kept,
     }))
@@ -481,7 +505,7 @@ fn rebuild(msg: &[u8], mut map: impl FnMut(&[u8], &[u8]) -> Option<Vec<u8>>) -> 
 }
 
 /// Whether `msg`, a complete first message, is a `StartupMessage` that names
-/// [`TICKET_PARAMETER`] or [`SESSION_PARAMETER`]. Only a proxy may put them there: a client that
+/// [`TICKET_PARAMETER`], [`SESSION_PARAMETER`] or [`ACCESS_LOGIN_PARAMETER`]. Only a proxy may put them there: a client that
 /// sends one is trying to pick its own ticket.
 pub fn names_a_ticket(msg: &[u8]) -> bool {
     let Ok(FirstMessage::Startup(_)) = parse_first_message(msg) else {
@@ -492,7 +516,10 @@ pub fn names_a_ticket(msg: &[u8]) -> bool {
         if name.is_empty() {
             break;
         }
-        if name == TICKET_PARAMETER.as_bytes() || name == SESSION_PARAMETER.as_bytes() {
+        if [TICKET_PARAMETER, SESSION_PARAMETER, ACCESS_LOGIN_PARAMETER]
+            .iter()
+            .any(|p| name == p.as_bytes())
+        {
             return true;
         }
         if c_string(&mut params).is_err() {
@@ -744,10 +771,19 @@ mod tests {
             Ok(Some(Ticketed {
                 ticket: "t1ck3t".into(),
                 session: "8f0c".into(),
-                startup: s,
+                access_login: false,
+                startup: s.clone(),
                 message: plain.clone(),
             }))
         );
+        let marked = as_access_login(&ticketed).unwrap();
+        let taken = take_ticket(&marked).unwrap().unwrap();
+        assert!(taken.access_login);
+        assert_eq!(taken.message, plain);
+        assert!(names_a_ticket(&startup(
+            &[("user", "alice"), (ACCESS_LOGIN_PARAMETER, "1")],
+            196_608
+        )));
         assert_eq!(take_ticket(&plain), Ok(None));
         let mut cancel = 16u32.to_be_bytes().to_vec();
         cancel.extend_from_slice(&CANCEL_REQUEST.to_be_bytes());

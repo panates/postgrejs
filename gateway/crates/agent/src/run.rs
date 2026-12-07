@@ -30,7 +30,7 @@ use tokio_yamux::StreamHandle;
 
 use crate::config::{Backend, Gateway, Settings};
 use crate::dial::{DialError, Tunnel, client_config, dial};
-use crate::discover::{Found, discover, lets_in_without_a_password, locked_roles, offers_oauth};
+use crate::discover::{Found, discover, forbidden_role, lets_in_without_a_password, locked_roles, offers_oauth};
 use crate::metrics::{AgentStats, Dialling};
 use crate::token::{TicketStore, Tickets};
 use postgrejs_gateway_core::pg_tls::PgTls;
@@ -444,12 +444,15 @@ async fn once(
     }
     let names: Vec<String> = found.databases.iter().map(|d| d.name.clone()).collect();
     let registered = found.databases.clone();
+    let token_logins = agent.token_logins().await;
     let hello = Message::Hello {
         v: NEWEST,
         min_v: (OLDEST != NEWEST).then_some(OLDEST),
         agent: agent.name.clone(),
         databases: found.databases,
-        token_logins: agent.token_logins().await,
+        token_logins,
+        // This build checks every login a proxy marks as one with an access token.
+        access_logins: token_logins,
     };
     let tunnel = dial(gateway, agent.tunnel_tls().as_ref(), &agent.key(), &hello)
         .await
@@ -547,7 +550,8 @@ async fn keep(
             stream = tunnel.incoming.recv() => match stream {
                 Some(stream) => {
                     let token = agent.token_backend.clone().map(|route| (route, agent.tickets.clone()));
-                    tokio::spawn(relay(stream, agent.backend.clone(), token, agent.stats.clone()));
+                    let monitor = (agent.monitor_url.clone(), agent.monitor_tls.clone());
+                    tokio::spawn(relay(stream, agent.backend.clone(), token, monitor, agent.stats.clone()));
                 }
                 None => return ended("the tunnel closed"),
             },
@@ -645,11 +649,14 @@ async fn warn_if_passwordless(agent: Arc<Agent>) {
 ///
 /// With a `token` route, the stream's first message is read whole first. One that carries a
 /// ticket goes to the token route without it, and the ticket is kept for the validator; any other
-/// goes to `backend` as it came.
+/// goes to `backend` as it came. A ticket the proxy marks as a login with an access token is kept
+/// only when [`forbidden_role`], asked through `monitor`, finds nothing against its role: otherwise
+/// the stream gets `28000`.
 async fn relay(
     mut stream: StreamHandle,
     backend: Backend,
     token: Option<(Backend, Arc<dyn TicketStore>)>,
+    monitor: (String, PgTls),
     stats: Arc<AgentStats>,
 ) {
     let _open = stats.relaying();
@@ -659,6 +666,19 @@ async fn relay(
             Ok(first) => match take_ticket(&first) {
                 Ok(Some(ticketed)) => {
                     let startup = ticketed.startup;
+                    if ticketed.access_login
+                        && let Err(why) = check_access_login(&monitor.0, &monitor.1, &startup.user).await
+                    {
+                        let role = &startup.user;
+                        event!(
+                            Warn, "access_login_refused", { role: role, reason: why.clone() },
+                            "refused a login with an access token as {role}: {why}"
+                        );
+                        let message = format!("role \"{role}\" may not log in with an access token: {why}");
+                        let _ = stream.write_all(&error_response("28000", &message)).await;
+                        let _ = stream.shutdown().await;
+                        return;
+                    }
                     tickets.insert(ticketed.ticket, startup.user, startup.database, ticketed.session);
                     (token_backend, ticketed.message)
                 }
@@ -697,6 +717,16 @@ async fn relay(
         let message = format!("the agent cannot reach the server: {e}");
         let _ = stream.write_all(&error_response("08006", &message)).await;
         let _ = stream.shutdown().await;
+    }
+}
+
+/// Whether `role` may log in with an access token: an error that says why not, also when the
+/// server cannot tell.
+async fn check_access_login(url: &str, tls: &PgTls, role: &str) -> Result<(), String> {
+    match forbidden_role(url, tls, role).await {
+        Ok(reasons) if reasons.is_empty() => Ok(()),
+        Ok(reasons) => Err(reasons.join("; ")),
+        Err(e) => Err(format!("cannot check the role: {e}")),
     }
 }
 

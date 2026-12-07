@@ -31,6 +31,11 @@ pub enum Message {
         /// it does not, so an older proxy reads the `hello` as before.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         token_logins: bool,
+        /// Whether the agent checks the role of a login that presented an access token, and
+        /// refuses one that is or can become a superuser, or has `REPLICATION` or `BYPASSRLS`.
+        /// Absent when it does not, and a proxy then sends it no such login.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        access_logins: bool,
     },
     /// The proxy's answer to a `hello` it accepts.
     Welcome {
@@ -170,6 +175,7 @@ mod tests {
                 role: ServerRole::Primary,
             }],
             token_logins: false,
+            access_logins: false,
         }
     }
 
@@ -204,9 +210,11 @@ mod tests {
             agent,
             databases,
             token_logins: true,
+            access_logins: true,
         };
         let json: serde_json::Value = serde_json::from_slice(&token.encode()[4..]).unwrap();
         assert_eq!(json["token_logins"], serde_json::json!(true));
+        assert_eq!(json["access_logins"], serde_json::json!(true));
         let goaway: serde_json::Value = serde_json::from_slice(&Message::Goaway.encode()[4..]).unwrap();
         assert_eq!(goaway, serde_json::json!({ "type": "goaway" }));
     }

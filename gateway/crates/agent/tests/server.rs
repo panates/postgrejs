@@ -10,7 +10,7 @@ use std::time::Duration;
 use common::{Client, Proxy, WAIT, monitor_url, receive, send, server_message, startup_message, test_pg};
 use fastwebsockets::OpCode;
 use postgrejs_agent::config::Backend;
-use postgrejs_agent::discover::{lets_in_without_a_password, locked_roles};
+use postgrejs_agent::discover::{forbidden_role, lets_in_without_a_password, locked_roles};
 use postgrejs_agent::run::{Agent, Options, run};
 use postgrejs_gateway_core::CLOSE_SESSION_ENDED;
 use postgrejs_gateway_core::pg_tls::PgTls;
@@ -146,6 +146,53 @@ async fn reads_which_roles_can_no_longer_log_in() {
     let nowhere = format!("postgres://postgres@{}/postgres", gone.local_addr().unwrap());
     drop(gone);
     assert!(locked_roles(&nowhere, &tls, &asked).await.is_err());
+}
+
+/// The roles an access token may not log in as: a superuser, a role with REPLICATION or
+/// BYPASSRLS, one that can become any of them, and a member of a role that reaches the server's
+/// files or programs. A plain role may.
+#[tokio::test]
+async fn reads_which_roles_an_access_token_may_not_become() {
+    let Some(server) = test_pg() else { return };
+    let admin = admin(&server).await;
+    let [plain, root, replicator, bypass, climber, programs] =
+        ["plain", "root", "repl", "bypass", "climber", "programs"].map(|n| unique(&format!("pgagent_{n}")));
+    admin
+        .batch_execute(&format!(
+            "create role {plain}; create role {root} superuser; create role {replicator} replication;
+             create role {bypass} bypassrls; create role {climber} in role {root};
+             create role {programs} in role pg_execute_server_program"
+        ))
+        .await
+        .unwrap();
+    let url = monitor_url(&server);
+    let tls = PgTls::new(&url.parse().unwrap(), None).unwrap();
+    let mut found = Vec::new();
+    for role in [&plain, &root, &replicator, &bypass, &climber, &programs] {
+        found.push(forbidden_role(&url, &tls, role).await);
+    }
+    let missing = forbidden_role(&url, &tls, "pgagent_no_such_role").await;
+    admin
+        .batch_execute(&format!(
+            "drop role {climber}; drop role {programs}; drop role {plain}; drop role {root};
+             drop role {replicator}; drop role {bypass}"
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        found,
+        [
+            Ok(vec![]),
+            Ok(vec![format!("{root} is a superuser")]),
+            Ok(vec![format!("{replicator} is a role with REPLICATION")]),
+            Ok(vec![format!("{bypass} is a role with BYPASSRLS")]),
+            Ok(vec![format!("{climber} can become {root}, a superuser")]),
+            Ok(vec![format!(
+                "{programs} can become pg_execute_server_program, a role that reaches the server's files or programs"
+            )]),
+        ]
+    );
+    assert!(missing.unwrap_err().contains("pgagent_no_such_role"));
 }
 
 #[tokio::test]

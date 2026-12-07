@@ -103,6 +103,78 @@ pub async fn locked_roles(url: &str, tls: &PgTls, roles: &[String]) -> Result<Ve
         .map_err(|_| "the monitor URL's server did not answer in time".to_string())?
 }
 
+/// The predefined roles whose members can reach the server's files or run programs on it, which
+/// PostgreSQL's documentation counts as able to gain a superuser's access.
+pub const SUPERUSER_EQUIVALENT: [&str; 3] = [
+    "pg_execute_server_program",
+    "pg_read_server_files",
+    "pg_write_server_files",
+];
+
+/// Why `role` may not log in with an access token on the server at `url`, reached with `tls`, one
+/// reason for each role that makes it so; empty when it may. A role may not when it is, or can
+/// `SET ROLE` to, a superuser or a role with `REPLICATION` or `BYPASSRLS`, none of which is
+/// inherited, or when it is a member of one of [`SUPERUSER_EQUIVALENT`], which are. A role that
+/// is forbidden itself gets that one reason only.
+///
+/// # Errors
+///
+/// When the server cannot be reached, does not answer in time, or has no such role.
+pub async fn forbidden_role(url: &str, tls: &PgTls, role: &str) -> Result<Vec<String>, String> {
+    let read = async {
+        let (client, connection) = tokio_postgres::connect(url, tls.clone())
+            .await
+            .map_err(|e| format!("cannot connect through the monitor URL: {e}"))?;
+        let connection = tokio::spawn(connection);
+        // pg_has_role knows 'SET' from PostgreSQL 16. Token logins need 18, so no older server
+        // is asked.
+        let rows = client
+            .query(
+                "select r.rolname, r.rolsuper, r.rolreplication, r.rolbypassrls
+                   from pg_roles r
+                  where (pg_has_role($1::text::name, r.oid, 'SET')
+                         and (r.rolsuper or r.rolreplication or r.rolbypassrls))
+                     or (r.rolname = any($2) and pg_has_role($1::text::name, r.oid, 'MEMBER'))
+                  order by r.rolname",
+                &[&role, &SUPERUSER_EQUIVALENT.to_vec()],
+            )
+            .await;
+        drop(client);
+        let _ = connection.await;
+        // The server's own message, such as that the role does not exist, rather than "db error".
+        let rows = rows.map_err(|e| {
+            let why = e
+                .as_db_error()
+                .map_or_else(|| e.to_string(), |db| db.message().to_string());
+            format!("reading pg_roles: {why}")
+        })?;
+        // A role that is forbidden itself needs no other reason, and a superuser would otherwise
+        // list every role on the server: pg_has_role says yes to all of them.
+        let own = rows.iter().find(|row| row.get::<_, &str>(0) == role);
+        Ok(own
+            .map_or(&rows[..], std::slice::from_ref)
+            .iter()
+            .map(|row| {
+                let name: String = row.get(0);
+                let what = match (row.get::<_, bool>(1), row.get::<_, bool>(2), row.get::<_, bool>(3)) {
+                    (true, _, _) => "a superuser",
+                    (_, true, _) => "a role with REPLICATION",
+                    (_, _, true) => "a role with BYPASSRLS",
+                    _ => "a role that reaches the server's files or programs",
+                };
+                if name == role {
+                    format!("{role} is {what}")
+                } else {
+                    format!("{role} can become {name}, {what}")
+                }
+            })
+            .collect())
+    };
+    tokio::time::timeout(DISCOVER_TIMEOUT, read)
+        .await
+        .map_err(|_| "the monitor URL's server did not answer in time".to_string())?
+}
+
 /// Whether the server at `backend` lets the monitor URL's role into its database without asking
 /// for a password. The agent connects the way a relayed login arrives, which is not always the
 /// way the monitor URL does: over the Unix socket, `pg_hba.conf` often says `trust` or `peer`.

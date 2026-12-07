@@ -106,10 +106,28 @@ proxy does not need; it can come later without changing the token's format.
 ## Whom a token may become
 
 A token is a credential for whoever holds it, and an identity provider's tokens are handed around
-far more freely than database passwords are. Proposed: an access token never logs in as a role
-that is a superuser or has `REPLICATION` or `BYPASSRLS`, whatever the allowlist says. The agent
-already reads `pg_roles` for the monitor, so it tells the proxy which roles are excluded. A role
-that needs one of those attributes keeps logging in with its password.
+far more freely than database passwords are. So an access token never logs in as a role that is a
+superuser or has `REPLICATION` or `BYPASSRLS`, whatever the allowlist says. A role that needs one
+of those attributes keeps logging in with its password.
+
+The agent checks the role, once for each login, before it keeps the login's ticket. The proxy
+marks a login that presented an access token with `postgrejs.access_login` beside the ticket, and
+the agent takes the mark out and asks `pg_roles` through its monitor URL. It refuses the login
+with `28000` when the role:
+
+- is a superuser or has `REPLICATION` or `BYPASSRLS`, or can `SET ROLE` to a role that does. None
+  of the three is inherited, so `SET ROLE` is the only way to them;
+- is a member of `pg_execute_server_program`, `pg_read_server_files` or `pg_write_server_files`,
+  which are inherited, and each of which is a way to a superuser.
+
+A check that fails, the server unreachable or slow, refuses the login as well. An agent says in
+its `hello` that it checks, `access_logins`, and the proxy sends access token logins only to such
+an agent. With none serving the database, the client gets `28000`.
+
+The first design had the agent report the excluded roles and the proxy refuse them. It changed
+while step 3 was built: a list sent ahead of time is stale the moment a role is altered, and
+"can become" depends on the role being asked about, so the agent would have had to send every
+role's answer. Checking at the login is one query and always current.
 
 ## The exchange
 
@@ -198,9 +216,16 @@ details:
 - `[[access.oidc]]` takes effect at a restart: a reload reports that it changed and keeps the
   issuers it has, with their keys.
 
-Until step 3 is built nothing keeps a token from naming a superuser: `access-token postgres '*'`
-makes one that works, and so does an identity provider whose claim names one the patterns admit.
-Steps 1 and 2 must not be released on their own.
+Step 3: the excluded roles, as "Whom a token may become" above. Its limits:
+
+- The check runs when the access token logs in. A reconnect with the session's gateway token is
+  not checked again, so a role made a superuser after the login keeps its session until it ends.
+- Between the check and the login the role could be altered. The window is the length of one
+  login, and closing it would take a check inside the server, in the validator module.
+- Each access token login opens one connection through the monitor URL, closed when the query
+  answers.
+- An agent older than step 3 says nothing about `access_logins`, so it gets no access token
+  logins at all, rather than ones it would not check.
 
 ## Order of work
 
@@ -212,7 +237,8 @@ Each step is one commit after the user approves it, as in the earlier phases.
 2. Identity provider tokens: discovery, the JWKS cache and its rate limit, the claim checks.
    Tested against a local JWKS server in the Rust tests, with a rotated key, an unknown `kid`, an
    expired token and a refused algorithm.
-3. The excluded roles: the agent reports them, the proxy refuses them.
+3. The excluded roles: the agent checks each access token login's role and refuses an excluded
+   one.
 4. The driver: `accessToken`, refused with a TCP host. `pnpm run test:gateway:access` runs the
    suite through the proxy and an agent, logging in with an access token and never a password.
 5. The guide (`docs/GATEWAY-SESSIONS.md` and `docs/GATEWAY-AGENT.md`), gateway.md, and the site.
@@ -232,8 +258,11 @@ same day:
    checked against an allowlist.
 5. **The proxy's tokens:** `postgrejs-gateway access-token`, hashes in `[access] tokens_file`,
    revoked by deleting the line and `SIGHUP`.
-6. **Excluded roles:** never a superuser, nor a role with `REPLICATION` or `BYPASSRLS`, as the agent
-   reports them.
+6. **Excluded roles:** never a superuser, nor a role with `REPLICATION` or `BYPASSRLS`. Decided as
+   "the agent reports them"; while step 3 was built, the same day, it became a check by the agent
+   at each login, as "Whom a token may become" explains. The check also refuses a role that can
+   become one of those, and a member of the three roles that reach the server's files and
+   programs.
 7. **The session's life:** it does not end with the access token.
 8. **The driver:** `accessToken`, a string or a function, refused with a host that is not `ws://` or
    `wss://`.

@@ -19,7 +19,7 @@ use postgrejs_agent::run::{Agent, Options, run};
 use postgrejs_agent::token::{TicketStore, bind};
 use postgrejs_gateway_core::TOKEN_PARAMETER;
 use postgrejs_gateway_core::wire::{
-    FirstMessage, TICKET_PARAMETER, first_message_len, parse_first_message, with_ticket,
+    FirstMessage, TICKET_PARAMETER, as_access_login, first_message_len, parse_first_message, with_ticket,
 };
 use postgrejs_gateway_protocol::keys::Grant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -170,6 +170,75 @@ async fn sends_a_ticketed_login_through_the_token_route() {
     timeout(WAIT, stream.read_to_end(&mut rest)).await.unwrap().unwrap();
     assert!(rest.is_empty());
     assert!(normal_logins.try_recv().is_err() && token_logins.try_recv().is_err());
+}
+
+/// A login that presented an access token reaches the token route only when its role may log in
+/// that way: a superuser's gets `28000` and leaves no ticket behind, a plain role's goes through.
+#[tokio::test]
+async fn checks_the_role_of_a_login_with_an_access_token() {
+    let Some(server) = test_pg() else { return };
+    let (admin, connection) = tokio_postgres::connect(&monitor_url(&server), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .subsec_nanos();
+    let (plain, root) = (
+        format!("pgagent_kiosk_{}_{nanos}", std::process::id()),
+        format!("pgagent_admin_{}_{nanos}", std::process::id()),
+    );
+    admin
+        .batch_execute(&format!("create role {plain}; create role {root} superuser"))
+        .await
+        .unwrap();
+
+    let (normal, _) = fake_server(scram()).await;
+    let (token, mut token_logins) = fake_server(oauth()).await;
+    let dir = socket_dir("access");
+    let proxy = Proxy::start(Duration::from_secs(15), None).await;
+    let mut settings = proxy.settings(Backend::Address(normal), Grant::All, monitor_url(&server));
+    settings.token_backend = Some(Backend::Address(token));
+    settings.validator = Some(Validator {
+        socket: dir.join("validator.sock"),
+        group: None,
+        uid: None,
+    });
+    let agent = Agent::new(&settings, "test/1".into(), quick()).unwrap();
+    tokio::spawn(run(agent.clone()));
+    proxy.wait_for_agents(1).await;
+    let link = proxy.agents.links()[0].clone();
+    assert!(link.access_logins, "the hello offers access token logins");
+
+    let login = |role: &str| as_access_login(&with_ticket(&startup_message(role, "shop"), "t1ck3t", "8f0c").unwrap());
+    let mut stream = link.open().await.unwrap();
+    stream.write_all(&login(&root).unwrap()).await.unwrap();
+    let mut refused = Vec::new();
+    timeout(WAIT, stream.read_to_end(&mut refused)).await.unwrap().unwrap();
+
+    let mut stream = link.open().await.unwrap();
+    stream.write_all(&login(&plain).unwrap()).await.unwrap();
+    let arrived = timeout(WAIT, token_logins.recv()).await.unwrap().unwrap();
+    admin
+        .batch_execute(&format!("drop role {plain}; drop role {root}"))
+        .await
+        .unwrap();
+
+    let refused = String::from_utf8_lossy(&refused).to_string();
+    assert!(refused.starts_with('E') && refused.contains("C28000"), "{refused}");
+    assert!(
+        refused.contains(&format!(
+            "role \"{root}\" may not log in with an access token: {root} is a superuser"
+        )),
+        "{refused}"
+    );
+    assert_eq!(
+        arrived,
+        startup_message(&plain, "shop"),
+        "the ticket and the mark are taken out"
+    );
+    assert_eq!(agent.tickets.len(), 1, "only the plain role's ticket");
 }
 
 /// A ticket store that records what it was given, as the extension's shared table will.

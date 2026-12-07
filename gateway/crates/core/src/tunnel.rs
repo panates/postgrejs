@@ -358,12 +358,13 @@ where
             agent,
             databases,
             token_logins,
+            access_logins,
         } => match version::negotiate(min_v.unwrap_or(v), v) {
             None => Err(version::mismatch(min_v.unwrap_or(v), v)),
             Some(v) => {
                 let denied = refused(&grant, &databases);
                 if denied.is_empty() {
-                    Ok((v, agent, databases, token_logins))
+                    Ok((v, agent, databases, token_logins, access_logins))
                 } else {
                     Err(format!(
                         "the registration key does not admit database {}",
@@ -374,7 +375,7 @@ where
         },
         _ => Err("the first message was not a hello".to_string()),
     };
-    let (v, name, databases, token_logins) = match refusal {
+    let (v, name, databases, token_logins, access_logins) = match refusal {
         Ok(accepted) => accepted,
         Err(reason) => {
             event!(
@@ -391,14 +392,19 @@ where
     };
     let names: Vec<&str> = databases.iter().map(|d| d.name.as_str()).collect();
     let list = names.join(", ");
-    let tokens = if token_logins { ", and takes token logins" } else { "" };
+    let tokens = match (token_logins, access_logins) {
+        (true, true) => ", and takes token logins and access token logins",
+        (true, false) => ", and takes token logins",
+        _ => "",
+    };
     event!(
-        Info, "agent_registered", { agent: name, peer: peer.to_string(), databases: names, token_logins: token_logins },
+        Info, "agent_registered",
+        { agent: name, peer: peer.to_string(), databases: names, token_logins: token_logins, access_logins: access_logins },
         "agent {name} from {peer} registered {list}{tokens}"
     );
     let link = shared
         .agents
-        .add(name.clone(), key_hash, control, databases, token_logins);
+        .add(name.clone(), key_hash, control, databases, token_logins, access_logins);
     let welcome = Message::Welcome {
         v,
         proxies: shared.agents.proxies(),

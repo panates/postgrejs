@@ -648,8 +648,9 @@ where
                 _ => None,
             };
             let target = match (opening, &token) {
-                // Only a token login gets a role in without its password.
-                (Some(_), _) => route.agents.pick_token_login(&startup.database).map(Target::Agent),
+                // Only a token login gets a role in without its password, and only an agent that
+                // checks the role may take one with an access token.
+                (Some(_), _) => route.agents.pick_access_login(&startup.database).map(Target::Agent),
                 // A session opened with an access token has no password to fall back to, so a
                 // gateway token prefers an agent that takes token logins too.
                 (None, Some(_)) => route
@@ -660,7 +661,10 @@ where
                 (None, None) => route.target(&startup.database),
             };
             if opening.is_some() && target.is_none() {
-                let why = format!("no agent that takes token logins serves database {}", startup.database);
+                let why = format!(
+                    "no agent that takes access token logins serves database {}",
+                    startup.database
+                );
                 return refuse_access(&mut ws, id, &startup, &why).await;
             }
             let Some(upstream) = target else {
@@ -765,7 +769,7 @@ where
                 ..
             }),
             Target::Agent(link),
-        ) => match oauth::token_login(link, &received, sid).await {
+        ) => match oauth::token_login(link, &received, sid, true).await {
             Ok(login) => {
                 preread = Some(login.preread);
                 Ok((login.read, login.write))
@@ -776,7 +780,7 @@ where
             }
         },
         (Some(Pending { joining: Some(sid), .. }), Target::Agent(link)) if link.token_logins => {
-            match oauth::token_login(link, &received, sid).await {
+            match oauth::token_login(link, &received, sid, false).await {
                 Ok(login) => {
                     event!(
                         Debug, "token_login", { connection: id, agent: link.name.clone() },

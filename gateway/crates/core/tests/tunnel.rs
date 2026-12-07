@@ -175,14 +175,22 @@ impl FakeAgent {
         self.hello_with(v, databases, false).await
     }
 
-    /// [`Self::hello`], offering token logins when `token_logins`.
+    /// [`Self::hello`], offering token logins and logins with an access token when
+    /// `token_logins`, as an agent of this build does.
     async fn hello_with(&mut self, v: u16, databases: &[&str], token_logins: bool) -> Message {
+        self.hello_offering(v, databases, token_logins, token_logins).await
+    }
+
+    /// [`Self::hello`], offering token logins when `token_logins` and logins with an access token
+    /// when `access_logins`.
+    async fn hello_offering(&mut self, v: u16, databases: &[&str], token_logins: bool, access_logins: bool) -> Message {
         self.say(Message::Hello {
             v,
             min_v: None,
             agent: "test-agent".into(),
             databases: databases.iter().map(|d| database(d)).collect(),
             token_logins,
+            access_logins,
         })
         .await;
         self.hear().await.unwrap()
@@ -731,6 +739,7 @@ async fn logs_in_with_an_access_token_as_its_role() {
         startup_with(&[("database", "shop"), ("user", "kiosk")]),
         "the role filled in, the access token gone"
     );
+    assert!(ticketed.access_login, "marked for the agent to check the role");
 
     write(&mut stream, &oauth_request()).await;
     let (kind, body) = client_message(&mut stream).await;
@@ -786,9 +795,9 @@ async fn refuses_access_tokens_it_cannot_admit() {
     let proxy = proxy_with_access(&[good_line, expired_line, narrow_line].join("\n")).await;
     let mut agent = FakeAgent::connect(&proxy).await;
     agent.hello_with(1, &["shop"], true).await;
-    // accounting has an agent, but one that takes no token logins.
+    // accounting has an agent that takes token logins, but does not check an access token's role.
     let mut other = FakeAgent::connect(&proxy).await;
-    other.hello(1, &["accounting"]).await;
+    other.hello_offering(1, &["accounting"], true, false).await;
 
     let unknown = access::generate();
     let cases: [(&str, Vec<(&str, &str)>); 5] = [
@@ -899,6 +908,7 @@ async fn reconnects_an_access_token_session_through_a_token_login() {
     let mut stream = agent.next_stream().await;
     let ticketed = take_ticket(&first_message(&mut stream).await).unwrap().unwrap();
     assert_eq!(ticketed.session, first.session);
+    assert!(!ticketed.access_login, "a reconnect presents no access token");
     assert!(timeout(Duration::from_millis(200), plain.streams.recv()).await.is_err());
 }
 

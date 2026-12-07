@@ -150,7 +150,7 @@ async fn reloads_the_access_tokens_on_sighup() {
         .arg("--access-tokens-file")
         .arg(&path);
     let mut proxy = Proxy::spawn(command).await;
-    let no_agent = "no agent that takes token logins serves database shop";
+    let no_agent = "no agent that takes access token logins serves database shop";
     assert_eq!(refused_because(&mut proxy, &old).await, no_agent);
     assert_eq!(refused_because(&mut proxy, &new).await, "unknown access token");
 

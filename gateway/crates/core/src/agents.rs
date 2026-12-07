@@ -89,6 +89,12 @@ impl Agents {
         self.pick_where(database, |l| l.token_logins)
     }
 
+    /// [`Self::pick`] among the agents that take token logins and check the role of a login with
+    /// an access token.
+    pub fn pick_access_login(&self, database: &str) -> Option<Arc<AgentLink>> {
+        self.pick_where(database, |l| l.token_logins && l.access_logins)
+    }
+
     /// Sets the address this proxy advertises, which each `welcome` names.
     pub fn set_address(&self, address: Option<String>) {
         *self.address.write().expect("not poisoned") = address;
@@ -141,7 +147,8 @@ impl Agents {
     }
 
     /// Adds an agent that has registered `databases` with the key whose hash is `key_hash`, and
-    /// takes token logins when `token_logins`.
+    /// takes token logins when `token_logins`, and logins with an access token when also
+    /// `access_logins`.
     pub(crate) fn add(
         &self,
         name: String,
@@ -149,11 +156,13 @@ impl Agents {
         control: Control,
         databases: Vec<Database>,
         token_logins: bool,
+        access_logins: bool,
     ) -> Arc<AgentLink> {
         let link = Arc::new(AgentLink {
             id: self.ids.fetch_add(1, Ordering::Relaxed) + 1,
             name,
             token_logins,
+            access_logins,
             key_hash,
             control,
             databases: Mutex::new(databases),
@@ -219,6 +228,9 @@ pub struct AgentLink {
     /// Whether the agent said in its `hello` that it takes token logins: a login with a live
     /// token then reaches its server without the password.
     pub token_logins: bool,
+    /// Whether the agent said that it checks the role of a login with an access token, and
+    /// refuses one that is or can become a superuser, or has `REPLICATION` or `BYPASSRLS`.
+    pub access_logins: bool,
     key_hash: [u8; 32],
     control: Control,
     databases: Mutex<Vec<Database>>,

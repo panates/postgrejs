@@ -12,7 +12,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::agents::{AgentLink, ConnRead, ConnWrite, Target};
-use crate::wire::{OAUTHBEARER, first_message_len, offers_oauth, with_ticket};
+use crate::wire::{OAUTHBEARER, as_access_login, first_message_len, offers_oauth, with_ticket};
 
 /// How long the exchange with the server may take, the validator's question included.
 pub const TOKEN_LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -29,25 +29,33 @@ pub(crate) struct TokenLogin {
 }
 
 /// Logs in through `link`'s token route for session `sid`, `received` being the client's bytes
-/// so far, its `StartupMessage` first.
+/// so far, its `StartupMessage` first. An `access_login` is marked for the agent to check its role.
 ///
 /// # Errors
 ///
 /// Why the token login did not work, for the log. The client has seen nothing of it, and the
 /// caller logs in again through the agent's usual route.
-pub(crate) async fn token_login(link: &Arc<AgentLink>, received: &[u8], sid: &str) -> Result<TokenLogin, String> {
-    tokio::time::timeout(TOKEN_LOGIN_TIMEOUT, exchange(link, received, sid))
+pub(crate) async fn token_login(
+    link: &Arc<AgentLink>,
+    received: &[u8],
+    sid: &str,
+    access_login: bool,
+) -> Result<TokenLogin, String> {
+    tokio::time::timeout(TOKEN_LOGIN_TIMEOUT, exchange(link, received, sid, access_login))
         .await
         .map_err(|_| format!("the server did not finish within {TOKEN_LOGIN_TIMEOUT:?}"))?
 }
 
-async fn exchange(link: &Arc<AgentLink>, received: &[u8], sid: &str) -> Result<TokenLogin, String> {
+async fn exchange(link: &Arc<AgentLink>, received: &[u8], sid: &str, access_login: bool) -> Result<TokenLogin, String> {
     let len = first_message_len(received)
         .ok()
         .flatten()
         .ok_or("the first message is not complete")?;
     let ticket = new_ticket();
     let mut first = with_ticket(&received[..len], &ticket, sid).map_err(|e| e.to_string())?;
+    if access_login {
+        first = as_access_login(&first).map_err(|e| e.to_string())?;
+    }
     first.extend_from_slice(&received[len..]);
     let (mut read, mut write) = Target::Agent(link.clone())
         .connect()

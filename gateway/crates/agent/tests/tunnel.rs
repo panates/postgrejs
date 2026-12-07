@@ -32,6 +32,7 @@ fn hello(databases: &[&str]) -> Message {
             })
             .collect(),
         token_logins: false,
+        access_logins: false,
     }
 }
 
