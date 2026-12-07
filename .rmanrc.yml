@@ -27,6 +27,11 @@ changelog:
   # One changelog per version group, at the repository root: CHANGELOG.md for the npm
   # packages, CHANGELOG-gateway.md for the gateway.
   groupBy: group
+  # A `(gateway)` commit goes to the gateway's notes only. Most of them also touch shared files
+  # at the root (docs, workflows), which would otherwise put them in the driver's notes as well.
+  # A commit with another scope, or none, still goes where its files are.
+  scopes:
+    gateway: gateway
 
 # One GitHub Release per version group, each with its own notes. The driver's stays the one
 # GitHub marks latest, so /releases/latest keeps pointing at it; gateway/install.sh finds the

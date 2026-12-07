@@ -177,7 +177,7 @@ importers:
         version: 2.5.2(@eslint/js@10.0.1(eslint@10.13.0(supports-color@8.1.1)))(eslint-config-prettier@10.1.8(eslint@10.13.0(supports-color@8.1.1)))(eslint-plugin-import-x@4.17.1(@typescript-eslint/utils@8.72.0(eslint@10.13.0(supports-color@8.1.1))(supports-color@8.1.1)(typescript@6.0.3))(eslint@10.13.0(supports-color@8.1.1))(supports-color@8.1.1))(eslint-plugin-prettier@5.5.7(eslint-config-prettier@10.1.8(eslint@10.13.0(supports-color@8.1.1)))(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10))(eslint-plugin-security@4.2.0)(eslint-plugin-simple-import-sort@14.0.0(eslint@10.13.0(supports-color@8.1.1)))(eslint@10.13.0(supports-color@8.1.1))(globals@17.15.0)(typescript-eslint@8.72.0(eslint@10.13.0(supports-color@8.1.1))(supports-color@8.1.1)(typescript@6.0.3))(typescript@6.0.3)
       '@panates/rman-preset':
         specifier: ^2.3.1
-        version: 2.3.1(dpdm@4.3.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.48.0)
+        version: 2.3.1(dpdm@4.3.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.49.0)
       '@panates/tsconfig':
         specifier: ^2.1.10
         version: 2.1.10
@@ -212,8 +212,8 @@ importers:
         specifier: ^12.0.3
         version: 12.0.3
       rman:
-        specifier: ^2.48.0
-        version: 2.48.0
+        specifier: ^2.49.0
+        version: 2.49.0
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -2186,8 +2186,8 @@ packages:
     resolution: {integrity: sha512-g6QUff04oZpHs0eG5p83rFLhHeV00ug/Yf9nZM6fLeUrPguBTkTQOdpAWWspMh55TZfVQDPaN3NQJfbVRAxdIw==}
     engines: {iojs: '>=1.0.0', node: '>=0.10.0'}
 
-  rman@2.48.0:
-    resolution: {integrity: sha512-cZDprwLzRY+77Y7OOJm1VBX4idg19epgfnAh2+tAKrTHobetqYjf3Gb1EdVytYBLEjrTuxin7ADeyGE+x67M1w==}
+  rman@2.49.0:
+    resolution: {integrity: sha512-BrN+XdfYkD/0QvKbJKCj1bexaOLkd9qbhWuVV6iQyNNZH6c2hqv4CaMS4PEe8YtHnaegc6GZR5eRwu4uYLDpsQ==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -2959,13 +2959,13 @@ snapshots:
       eslint-plugin-simple-import-sort: 14.0.0(eslint@10.13.0(supports-color@8.1.1))
       globals: 17.15.0
 
-  '@panates/rman-preset@2.3.1(dpdm@4.3.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.48.0)':
+  '@panates/rman-preset@2.3.1(dpdm@4.3.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.49.0)':
     dependencies:
       '@npmcli/package-json': 8.0.0
       dpdm: 4.3.0
       eslint: 10.13.0(supports-color@8.1.1)
       prettier: 3.9.10
-      rman: 2.48.0
+      rman: 2.49.0
       tinyglobby: 0.2.17
 
   '@panates/tsconfig@2.1.10': {}
@@ -4170,7 +4170,7 @@ snapshots:
 
   reusify@1.1.0: {}
 
-  rman@2.48.0:
+  rman@2.49.0:
     dependencies:
       '@jsopen/objects': 2.3.4
       '@netlify/parse-npm-script': 0.1.2
