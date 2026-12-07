@@ -40,7 +40,7 @@
   "devDependencies": {
     "@panates/eslint-config": "^2.5.2",
     "@panates/eslint-config-ts": "^2.5.2",
-    "@panates/rman-preset": "^2.3.1",
+    "@panates/rman-preset": "^2.3.2",
     "@panates/tsconfig": "^2.1.10",
     "@swc-node/register": "^1.12.1",
     "@swc/core": "^1.16.30",
@@ -52,7 +52,7 @@
     "globals": "^17.15.0",
     "husky": "^9.1.7",
     "mocha": "^12.0.3",
-    "rman": "^2.49.0",
+    "rman": "^2.49.1",
     "typescript": "^6.0.3"
   },
   "engines": {

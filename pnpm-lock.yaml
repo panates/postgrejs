@@ -176,8 +176,8 @@ importers:
         specifier: ^2.5.2
         version: 2.5.2(@eslint/js@10.0.1(eslint@10.13.0(supports-color@8.1.1)))(eslint-config-prettier@10.1.8(eslint@10.13.0(supports-color@8.1.1)))(eslint-plugin-import-x@4.17.1(@typescript-eslint/utils@8.72.0(eslint@10.13.0(supports-color@8.1.1))(supports-color@8.1.1)(typescript@6.0.3))(eslint@10.13.0(supports-color@8.1.1))(supports-color@8.1.1))(eslint-plugin-prettier@5.5.7(eslint-config-prettier@10.1.8(eslint@10.13.0(supports-color@8.1.1)))(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10))(eslint-plugin-security@4.2.0)(eslint-plugin-simple-import-sort@14.0.0(eslint@10.13.0(supports-color@8.1.1)))(eslint@10.13.0(supports-color@8.1.1))(globals@17.15.0)(typescript-eslint@8.72.0(eslint@10.13.0(supports-color@8.1.1))(supports-color@8.1.1)(typescript@6.0.3))(typescript@6.0.3)
       '@panates/rman-preset':
-        specifier: ^2.3.1
-        version: 2.3.1(dpdm@4.3.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.49.0)
+        specifier: ^2.3.2
+        version: 2.3.2(dpdm@4.3.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.49.1)
       '@panates/tsconfig':
         specifier: ^2.1.10
         version: 2.1.10
@@ -212,8 +212,8 @@ importers:
         specifier: ^12.0.3
         version: 12.0.3
       rman:
-        specifier: ^2.49.0
-        version: 2.49.0
+        specifier: ^2.49.1
+        version: 2.49.1
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -751,8 +751,8 @@ packages:
     resolution: {integrity: sha512-5P1oo+TbxZNAiiMBtpzHA8QyEGh5D69LYLexNWJEDXLdxnAZvT/SLitGJBXxjtCE4ftAcFOS/Tu2185MeIjooQ==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
 
-  '@npmcli/package-json@8.0.0':
-    resolution: {integrity: sha512-agNZzYQ18MR0wKp3Emg1q5QbcC8CXigYp3Z3CvB0Sax9Ge9aF4cVyyuSG+5SbACSrZUKTvMjVULWiE1RJA38wg==}
+  '@npmcli/package-json@8.0.1':
+    resolution: {integrity: sha512-pm/9c8qwjdV+FnApJDa7ZF6BLtXg+fJ3MrB2eUePCKg2gOqpzLQt4XyDuBL+fZ01zgdJJ8q2il+9+h5YW8svFg==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
 
   '@npmcli/promise-spawn@10.0.1':
@@ -950,8 +950,8 @@ packages:
       eslint-plugin-simple-import-sort: ^14
       globals: '>=15'
 
-  '@panates/rman-preset@2.3.1':
-    resolution: {integrity: sha512-R2nENUjO2rMM96BiTUpGnNFhQZoNyGHXzOPZ6fZjfWvtZsta0Ws8CBCnwyzyQp2VHzoNWBRr50K9E2fv3v+Zng==}
+  '@panates/rman-preset@2.3.2':
+    resolution: {integrity: sha512-KyuUfUQ2/NXiZCvAgXL9M0RdCOHW6HHhWISKGzbbqPVXjOJP26jfHc9osCOF4rm686z0cuc10o7zHMPSuKtnmA==}
     engines: {node: '>=20.0.0'}
     peerDependencies:
       dpdm: '>=4'
@@ -2186,8 +2186,8 @@ packages:
     resolution: {integrity: sha512-g6QUff04oZpHs0eG5p83rFLhHeV00ug/Yf9nZM6fLeUrPguBTkTQOdpAWWspMh55TZfVQDPaN3NQJfbVRAxdIw==}
     engines: {iojs: '>=1.0.0', node: '>=0.10.0'}
 
-  rman@2.49.0:
-    resolution: {integrity: sha512-BrN+XdfYkD/0QvKbJKCj1bexaOLkd9qbhWuVV6iQyNNZH6c2hqv4CaMS4PEe8YtHnaegc6GZR5eRwu4uYLDpsQ==}
+  rman@2.49.1:
+    resolution: {integrity: sha512-BYCRnrLiVVc2nEg/+EjYGiZTmxEiN7yO8NdLp+dT8r3ToDiPXDPPAHFMYUfNbaoGplcAgnZc69wHlA1gLPq9wQ==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -2794,7 +2794,7 @@ snapshots:
       semver: 7.8.6
       which: 7.0.0
 
-  '@npmcli/package-json@8.0.0':
+  '@npmcli/package-json@8.0.1':
     dependencies:
       '@npmcli/git': 8.0.0
       glob: 14.0.7
@@ -2959,13 +2959,13 @@ snapshots:
       eslint-plugin-simple-import-sort: 14.0.0(eslint@10.13.0(supports-color@8.1.1))
       globals: 17.15.0
 
-  '@panates/rman-preset@2.3.1(dpdm@4.3.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.49.0)':
+  '@panates/rman-preset@2.3.2(dpdm@4.3.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.49.1)':
     dependencies:
-      '@npmcli/package-json': 8.0.0
+      '@npmcli/package-json': 8.0.1
       dpdm: 4.3.0
       eslint: 10.13.0(supports-color@8.1.1)
       prettier: 3.9.10
-      rman: 2.49.0
+      rman: 2.49.1
       tinyglobby: 0.2.17
 
   '@panates/tsconfig@2.1.10': {}
@@ -4170,7 +4170,7 @@ snapshots:
 
   reusify@1.1.0: {}
 
-  rman@2.49.0:
+  rman@2.49.1:
     dependencies:
       '@jsopen/objects': 2.3.4
       '@netlify/parse-npm-script': 0.1.2
