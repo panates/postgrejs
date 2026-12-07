@@ -11,6 +11,9 @@ members = ["crates/*"]
 # The extension builds only where pgrx finds a PostgreSQL to build against (PGRX_PG_CONFIG_PATH),
 # so a plain `cargo build` or `cargo test` leaves it out. Its CI job builds it with `-p`.
 default-members = ["crates/protocol", "crates/core", "crates/proxy", "crates/agent"]
+# A copy of a dependency with a fix of ours (vendor/tokio-yamux/PATCHED.md), not a crate of the
+# workspace: it keeps its own formatting and lints.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.0.0"
@@ -63,3 +66,8 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "i
 lto = true
 codegen-units = 1
 strip = true
+
+# tokio-yamux 0.3.21 with a fix for one unread stream stalling its whole session, which upstream
+# does not have yet: vendor/tokio-yamux/PATCHED.md says what changed and when the copy can go.
+[patch.crates-io]
+tokio-yamux = { path = "vendor/tokio-yamux" }

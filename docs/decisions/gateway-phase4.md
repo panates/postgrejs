@@ -249,6 +249,10 @@ settled:
   its `Control` opens a stream from any task without a lock around the session, and it has no
   `unsafe`. libp2p's crate is built on `futures` I/O and would need an adapter on every stream.
   yamux's own keepalive is off; the `ping` on the control stream is the one heartbeat.
+  The published crate (0.3.21) still let one unread stream stall its whole session: it stopped
+  reading the connection while a stream's queue of 8 frames was full. The workspace builds a
+  patched copy, `gateway/vendor/tokio-yamux` (added 2026-12-07), whose `PATCHED.md` explains the
+  fix and when the copy can go.
 - **"Stream 0"** above means the first stream the agent opens. yamux keeps id 0 for the session
   itself and numbers the client's streams from 1, so the proxy takes whichever stream arrives first
   as the control stream, and every stream after it is one it opened for a login.

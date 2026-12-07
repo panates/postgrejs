@@ -11,7 +11,7 @@ use common::{
     WAIT, accept, cancel_request, close_code, config, connect, connect_with_protocols, fake_upstream, handshake_with,
     read_messages, send, server_message, startup_message, status_line, stays_unconnected,
 };
-use fastwebsockets::{Frame, OpCode};
+use fastwebsockets::{Frame, OpCode, Payload};
 use futures_util::StreamExt;
 use postgrejs_gateway_core::access::{self, AccessTokens};
 use postgrejs_gateway_core::agents::Agents;
@@ -296,6 +296,49 @@ async fn refuses_a_cleartext_or_md5_password_request_through_an_agent() {
         timeout(WAIT, stream.read_to_end(&mut rest)).await.unwrap().unwrap();
         assert!(rest.is_empty());
     }
+}
+
+/// An agent that stops reading one connection's stream, as when PostgreSQL is slow to read a
+/// COPY, should hold up only that connection: another login on the tunnel should still reach it.
+/* tokio-yamux 0.3.21 as published fails this: it queues each stream's frames in a channel of 8,
+and while one frame waits for a full channel the session reads nothing else, the control stream's
+pings included. A window of 256 KiB in 16 KiB frames is 16 frames, so the second login never
+reached the agent. The workspace builds the patched copy in vendor/tokio-yamux instead. */
+#[tokio::test]
+async fn keeps_a_tunnel_flowing_past_a_stream_the_agent_stops_reading() {
+    let proxy = proxy(Upstreams::new(), TunnelSettings::default()).await;
+    let mut agent = FakeAgent::connect(&proxy).await;
+    agent.hello(1, &["shop"]).await;
+
+    let mut copying = connect(proxy.relay).await;
+    send(&mut copying, &startup_message("alice", Some("shop"))).await;
+    let mut unread = agent.next_stream().await;
+    first_message(&mut unread).await;
+    write(&mut unread, &server_message(b'R', &0u32.to_be_bytes())).await;
+    let data = server_message(b'd', &[0u8; 16 * 1024]);
+    let copy = tokio::spawn(async move {
+        // Until the writes block, which is when every buffer on the way is full.
+        while let Ok(Ok(())) = timeout(
+            Duration::from_millis(300),
+            copying.write_frame(Frame::binary(Payload::Borrowed(&data))),
+        )
+        .await
+        {}
+        copying
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let mut client = connect(proxy.relay).await;
+    let startup = startup_message("bob", Some("shop"));
+    send(&mut client, &startup).await;
+    let mut stream = agent.next_stream().await;
+    assert_eq!(first_message(&mut stream).await, startup);
+    let ok = server_message(b'R', &0u32.to_be_bytes());
+    write(&mut stream, &ok).await;
+    let frame = timeout(WAIT, client.read_frame()).await.unwrap().unwrap();
+    assert_eq!(&frame.payload[..], &ok[..]);
+    drop(copy.await);
+    drop(unread);
 }
 
 #[tokio::test]
