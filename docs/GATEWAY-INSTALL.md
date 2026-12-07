@@ -56,15 +56,15 @@ take the `.zip` from the release page; Intel Macs have no binary, so build one t
 
 ## Container images
 
-Each gateway release pushes `ghcr.io/panates/postgrejs-gateway` and
-`ghcr.io/panates/postgrejs-agent` for `linux/amd64` and `linux/arm64`, tagged with the version
-(`1.0.0`, without `gateway-v`) and `latest`. Each holds the static binary attached to the same
-release, on `gcr.io/distroless/static-debian12:nonroot`: no shell, uid 65532, and the CA bundle
-the agent checks a proxy's certificate against. The image's entry point is the binary, so
-arguments after the image name are its flags.
+Each gateway release pushes `panates/postgrejs-gateway` and `panates/postgrejs-agent` to Docker Hub
+for `linux/amd64` and `linux/arm64`, tagged with the version (`1.0.0`, without `gateway-v`) and
+`latest`. Each holds the static binary attached to the same release, on
+`gcr.io/distroless/static-debian12:nonroot`: no shell, uid 65532, and the CA bundle the agent checks
+a proxy's certificate against. The image's entry point is the binary, so arguments after the image
+name are its flags.
 
 ```bash
-docker run -p 8080:8080 -p 127.0.0.1:9090:9090 ghcr.io/panates/postgrejs-gateway:1.0.0 \
+docker run -p 8080:8080 -p 127.0.0.1:9090:9090 panates/postgrejs-gateway:1.0.0 \
   --upstream db.internal:5432 --allow-origin https://app.example.com
 ```
 

@@ -322,7 +322,11 @@ Settled before the first gateway release: the gateway has a version line of its 
 - rman stamps the version into the `org.opencontainers.image.version` label of
   `gateway/Dockerfile` too, so the label is a literal rather than a build argument.
 - Assets and image tags are named after the version: `postgrejs-gateway-1.0.0-<target>.tar.gz`,
-  `postgrejs_gateway-1.0.0-pg18-<arch>-linux-gnu.tar.gz`, `ghcr.io/panates/postgrejs-gateway:1.0.0`.
+  `postgrejs_gateway-1.0.0-pg18-<arch>-linux-gnu.tar.gz`, `panates/postgrejs-gateway:1.0.0`.
+- The images go to Docker Hub under `panates`, where the company's other images are, and no
+  longer to ghcr.io (decided by Eray on 2026-12-07). The login reads the organization secrets
+  `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`; the namespace is written in the workflow, because a
+  secret is masked wherever it appears in a log.
 
 An npm wrapper that installs the right binary through per-platform `optionalDependencies`, as
 esbuild does, can come later and needs nothing new from rman.

@@ -46,7 +46,9 @@ jobs:
     # jobs that attach and push are declared with these either way.
     permissions:
       contents: write
-      packages: write
     with:
       tag: ${{ inputs.tag }}
       dry-run: ${{ github.event_name == 'push' || inputs.dry-run }}
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

@@ -4,7 +4,7 @@ name: Gateway build
 #
 # - postgrejs-gateway and postgrejs-agent for linux musl (x86_64 and arm64), macOS on Apple silicon
 #   and Windows, with a SHA256SUMS;
-# - the container images ghcr.io/panates/postgrejs-gateway and ghcr.io/panates/postgrejs-agent;
+# - the container images panates/postgrejs-gateway and panates/postgrejs-agent on Docker Hub;
 # - the OAuth validator module and the agent extension for PostgreSQL 18, on Linux x86_64 and arm64.
 #
 # release.yml calls it after `rman version` cut a `gateway-v*` tag, and gateway-release.yml calls it
@@ -25,10 +25,16 @@ on:
         description: "Build without a release: no tag needed, no image pushed, nothing attached"
         type: boolean
         default: false
+    # Docker Hub, for the images. A dry run pushes nothing and needs neither; a release fails
+    # without them rather than leave the images out.
+    secrets:
+      DOCKERHUB_USERNAME:
+        required: false
+      DOCKERHUB_TOKEN:
+        required: false
 
 permissions:
   contents: write
-  packages: write
 
 jobs:
   # What to check out and what the assets are called, and whether the release exists to attach to.
@@ -109,7 +115,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      packages: write
     steps:
       # With the tags, to tell whether this release is the newest.
       - uses: actions/checkout@v7
@@ -143,8 +148,11 @@ jobs:
           TAG: ${{ inputs.tag }}
           VERSION: ${{ needs.plan.outputs.version }}
           DRY_RUN: ${{ inputs.dry-run }}
-          ACTOR: ${{ github.actor }}
-          TOKEN: ${{ github.token }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        # The namespace is written here rather than read from the DOCKERHUB_NAMESPACE secret: a
+        # secret is masked wherever it appears, which would hide every image name in the log, and
+        # the docs name the images anyway.
         run: |
           set -euo pipefail
           # A prerelease (gateway-v1.1.0-rc.1) never counts as the newest.
@@ -155,11 +163,15 @@ jobs:
           if [ "$DRY_RUN" = true ]; then
             output=()
           else
-            printf '%s' "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+            if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$DOCKERHUB_TOKEN" ]; then
+              echo "::error::DOCKERHUB_USERNAME and DOCKERHUB_TOKEN are needed to push the images"
+              exit 1
+            fi
+            printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
           fi
           docker buildx create --use
           for target in gateway agent; do
-            image="ghcr.io/panates/postgrejs-$target"
+            image="panates/postgrejs-$target"
             tags=(--tag "$image:$VERSION")
             if [ "$latest" = true ]; then tags+=(--tag "$image:latest"); fi
             echo "$image: ${tags[*]}"
