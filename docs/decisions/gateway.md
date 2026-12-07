@@ -833,9 +833,10 @@ asks for a cleartext or MD5 password, GSSAPI or SSPI gets the browser a `28000` 
 instead, and the log says `method_refused`. A review found that the driver answers a cleartext or
 MD5 request, so anyone holding a registration key, or a compromised agent host, could collect
 passwords from browsers, against the promise that SCRAM keeps the password from the agent. A role
-behind an agent with an `md5` line in `pg_hba.conf` can no longer log in through it;
-The agents guide tells its owner to switch the role to SCRAM. `[[upstream]]` servers, which the
-proxy reaches itself, are not limited this way.
+behind an agent with an `md5` line in `pg_hba.conf` can no longer log in through it, and
+[the agents guide](https://www.postgrejs.com/docs/guides/gateway/agents#login-methods) tells its
+owner to switch the role to SCRAM. `[[upstream]]` servers, which the proxy reaches itself, are
+not limited this way.
 
 ### Origin
 
