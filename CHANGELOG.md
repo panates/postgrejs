@@ -1,6 +1,22 @@
 # Changelog
 
-<!-- rman:documented-up-to e3606758ebbd6d09253df75b71a80800c2317f2e -->
+<!-- rman:documented-up-to 7a9f762f325121faffd8cea9c92d987bc20e53b0 -->
+
+## v3.18.1 (2026-12-07)
+
+### 🐛 Bug Fixes
+
+- **types:** export ProtocolNegotiation, the type of protocolNegotiation (2dbec85)
+
+### 📚 Documentation
+
+- **tsdoc:** mark the copy streams' driver-only members @internal (c0851d7)
+
+### 🤖 Continuous Integration
+
+- **release:** build the gateway when the tests were skipped (d09a26a)
+
+---
 
 ## v3.18.0 (2026-12-07)
 
