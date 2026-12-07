@@ -261,10 +261,10 @@ function renderIndex(markdown: string): string {
    `pipeline: true` is not turned on for it, because no scenario here
    awaits each of a burst individually: Promise.all() already gives it
    the overlap that flag exists to provide. */
-function renderMethodology(): string {
+export function renderMethodology(): string {
   return `## Methodology
 
-These numbers come from \`benchmark/\` (\`pnpm run bench\`), comparing PostgreJS against \`pg\` (node-postgres) and \`postgres\` (postgres.js) against the same server, on the same machine, with the same workload. Each scenario is written once per library, using that library's own fastest calling convention - only the mechanism differs, never the work. [benchmark/README.md](./benchmark/README.md) says how to reproduce them.
+These numbers come from \`benchmark/\` (\`pnpm run bench\`), comparing PostgreJS against \`pg\` (node-postgres) and \`postgres\` (postgres.js) against the same server, on the same machine, with the same workload. Each scenario is written once per library, using that library's own fastest calling convention - only the mechanism differs, never the work. [benchmark/README.md](../packages/postgrejs/benchmark/README.md) says how to reproduce them.
 
 Each \`(library, scenario)\` pair runs in a child process of its own, one at a time, three times over; the tables report the median of the three.
 
@@ -934,7 +934,10 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch(err => {
-  console.error(err);
-  process.exit(1);
-});
+// Run only as `pnpm run bench:report`, so a test can import the renderers.
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  main().catch(err => {
+    console.error(err);
+    process.exit(1);
+  });
+}
