@@ -282,4 +282,5 @@ same day:
 7. **The session's life:** it does not end with the access token.
 8. **The driver:** `accessToken`, a string or a function, refused with a host that is not `ws://` or
    `wss://`.
-9. **Timing:** after the gateway's 1.0.0, so in 1.1.0.
+9. **Timing:** first planned for 1.1.0, after the gateway's 1.0.0; on 2026-12-07 moved into 1.0.0,
+   the gateway's first release.

@@ -112,8 +112,8 @@ role. No password is asked for or sent. From then on the session is like any oth
 gateway token, its other connections join with that, and it ends the same ways. It does not end
 when the access token expires.
 
-It needs PostgreSQL 18 behind an agent that takes token logins, and an agent from the gateway's
-1.1.0 on, which checks the token's role ([below](#the-roles-a-token-may-not-become)). A login with an access token to a
+It needs PostgreSQL 18 behind an agent that takes token logins and checks the token's role
+([below](#the-roles-a-token-may-not-become)), which every agent from the gateway's 1.0.0 on does. A login with an access token to a
 database no such agent serves gets `28000`, as does any token the proxy refuses; the proxy's log
 says why, and never shows the token. A login that names no database goes to the one named like the
 token's role, as PostgreSQL's own default does.

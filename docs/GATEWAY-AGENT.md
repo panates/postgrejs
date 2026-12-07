@@ -162,8 +162,8 @@ takes the same token route. Before the agent keeps its ticket, it checks the tok
 its monitor URL and refuses a superuser, a role with `REPLICATION` or `BYPASSRLS`, and any role
 that can become one; the list is in
 [GATEWAY-SESSIONS.md](GATEWAY-SESSIONS.md#the-roles-a-token-may-not-become). An agent tells the
-proxies that it checks, and an agent older than 1.1.0 does not, so the proxies send it no access
-token logins.
+proxies that it checks, and the proxies send access token logins only to an agent that does; every
+released agent, from 1.0.0 on, does.
 
 ## The agent inside PostgreSQL
 
