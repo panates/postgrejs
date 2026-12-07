@@ -14,7 +14,8 @@ publish.workspace = true
 name = "postgrejs_agent"
 crate-type = ["cdylib"]
 
-# One PostgreSQL major per build. Only 18 is built for now: see docs/decisions/gateway-phase6.md.
+# One PostgreSQL major per build. Only 18 is built for now: see docs/decisions/gateway.md,
+# "The agent inside PostgreSQL".
 [features]
 default = ["pg18"]
 pg18 = ["pgrx/pg18"]

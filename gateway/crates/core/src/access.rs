@@ -1,5 +1,5 @@
 //! Access tokens the proxy makes: a login that presents one gets in as the role it was made for,
-//! with no password (docs/decisions/gateway-phase7.md).
+//! with no password (docs/decisions/gateway.md, "Access tokens").
 //!
 //! The proxy never holds a token, only its SHA-256, each line of the access token file
 //! (`[access] tokens_file`) reading

@@ -1,6 +1,6 @@
 //! The agent's settings, from flags, `PGAGENT_*` variables and the TOML file `--config` names. A
 //! flag wins over its variable, a variable over the file, and the file over the built-in default,
-//! as in the proxy. The file's shape is in docs/decisions/gateway-phase4.md, "Configuration".
+//! as in the proxy. The file's shape is in docs/decisions/gateway.md, "The agent's configuration".
 
 use std::fmt;
 use std::io;

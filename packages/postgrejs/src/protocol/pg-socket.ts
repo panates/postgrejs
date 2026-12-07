@@ -20,10 +20,11 @@ import { SASL } from './sasl.js';
 import { WebSocketClosedError, WebSocketSocket } from './websocket-socket.js';
 import { WorkerdSocket } from './workerd-socket.js';
 
-/* What postgrejs-gateway speaks, see docs/decisions/gateway-phase3.md:
-   the token arrives as a ParameterStatus of this name, goes back as a
-   subprotocol beside the version, and close code 4003 means the session
-   ended, 1008 that the token was for another role or database. */
+/* What postgrejs-gateway speaks, see "The gateway token" in
+   docs/decisions/gateway.md: the token arrives as a ParameterStatus of
+   this name, goes back as a subprotocol beside the version, and close
+   code 4003 means the session ended, 1008 that the token was for another
+   role or database. */
 const GATEWAY_TOKEN_PARAMETER = 'postgrejs.gateway_token';
 const GATEWAY_SUBPROTOCOL = 'postgrejs.v1';
 const ACCESS_TOKEN_PARAMETER = 'postgrejs.access_token';

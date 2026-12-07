@@ -1,9 +1,9 @@
 //! `postgrejs-gateway`: accepts WebSocket connections from postgrejs in a browser and relays each
 //! one to PostgreSQL, picking the server by the database each login names. A database is reached
 //! through an agent that registered it over its tunnel when there is one, and otherwise directly,
-//! through its `[[upstream]]` (docs/decisions/gateway-phase4.md). Each login opens a session, kept
-//! in this proxy's memory or in the state database every proxy shares. The settings are read by
-//! [`config`].
+//! through its `[[upstream]]` (docs/decisions/gateway.md, "The agent"). Each login opens a
+//! session, kept in this proxy's memory or in the state database every proxy shares. The settings
+//! are read by [`config`].
 
 mod config;
 mod metrics;

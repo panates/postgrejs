@@ -4,7 +4,7 @@
 //! starts it with the server, restarts it five seconds after it fails, and stops it with the
 //! server. The worker runs the agent crate's own `run` on a tokio `current_thread` runtime, with
 //! its settings read from `postgrejs_agent.*` in `postgresql.conf`. Design:
-//! docs/decisions/gateway-phase6.md.
+//! docs/decisions/gateway.md, "The agent inside PostgreSQL".
 
 use std::time::Duration;
 

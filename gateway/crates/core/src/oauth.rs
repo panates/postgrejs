@@ -1,7 +1,8 @@
 //! A token login: a connection with a live session token reaches PostgreSQL 18 without the
 //! password. The proxy issues a one-time ticket, sends it to the agent in the `StartupMessage`,
 //! and answers the server's `OAUTHBEARER` request with it itself. The PostgreSQL validator module
-//! asks the agent whether the ticket is good. Design: docs/decisions/gateway-phase5.md.
+//! asks the agent whether the ticket is good. Design: docs/decisions/gateway.md, "Token
+//! logins on PostgreSQL 18".
 
 use std::sync::Arc;
 use std::time::Duration;

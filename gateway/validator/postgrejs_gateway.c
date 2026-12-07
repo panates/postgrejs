@@ -7,7 +7,7 @@
  * ended by a zero byte. The agent answers with "ok" and the authn_id, or "no" and the reason,
  * each ended the same way, and hangs up.
  *
- * Design: docs/decisions/gateway-phase5.md.
+ * Design: docs/decisions/gateway.md, "Token logins on PostgreSQL 18".
  */
 #include "postgres.h"
 

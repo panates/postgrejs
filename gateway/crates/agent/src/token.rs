@@ -1,6 +1,6 @@
 //! Token logins on the agent's side: the tickets the proxies send in a `StartupMessage`, and the
 //! Unix socket the PostgreSQL validator module asks about them. Design:
-//! docs/decisions/gateway-phase5.md.
+//! docs/decisions/gateway.md, "Token logins on PostgreSQL 18".
 //!
 //! The validator connects once per login and sends three fields, each ended by a zero byte: the
 //! ticket, the role and the database. The agent answers with two, `ok` and the `authn_id`, or

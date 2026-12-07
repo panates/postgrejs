@@ -1,6 +1,6 @@
 //! The tunnel between `postgrejs-gateway` and `postgrejs-agent`, as far as both sides must agree on
 //! it: the control messages, how their version is chosen, and the registration keys an agent
-//! presents. The design is in docs/decisions/gateway-phase4.md.
+//! presents. The design is in docs/decisions/gateway.md, "The agent".
 //!
 //! The agent opens a WebSocket to the proxy's agent listener, asking for [`TUNNEL_SUBPROTOCOL`]
 //! and sending its key as `Authorization: Bearer <key>`. Inside the WebSocket, yamux carries one

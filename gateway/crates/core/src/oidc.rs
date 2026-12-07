@@ -1,5 +1,6 @@
 //! Access tokens from an identity provider: an OpenID Connect JWT, checked against the keys its
-//! issuer publishes, whose role claim names the role to log in as (docs/decisions/gateway-phase7.md).
+//! issuer publishes, whose role claim names the role to log in as (docs/decisions/gateway.md,
+//! "Access tokens").
 //!
 //! Only the issuers in the configuration are ever asked for anything. A token's `iss` picks one
 //! of them before any key is looked up, and the `jku`, `x5u` and `jwk` headers a token may carry
