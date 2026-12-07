@@ -12,11 +12,11 @@ const HEX = Buffer.from('0123456789abcdef', 'latin1');
  * output is fixed-format ASCII, so it decodes identically to `utf8` and
  * skips V8's multi-byte-sequence detection.
  *
- * @param scratch The buffer to write into, reused across values.
- * @param positions Where each byte's two characters go.
- * @param src The bytes to render.
- * @param offset Where they start in `src`.
- * @param count How many to render.
+ * @param scratch - The buffer to write into, reused across values.
+ * @param positions - Where each byte's two characters go.
+ * @param src - The bytes to render.
+ * @param offset - Where they start in `src`.
+ * @param count - How many to render.
  */
 /* Why not Buffer.toString('hex'): a type whose text has separators in it
    has to call that once per group and join the pieces. For uuid that was

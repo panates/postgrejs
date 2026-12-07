@@ -109,3 +109,27 @@ jobs:
     permissions:
       id-token: write
       contents: write
+    # The Rust workspace is left out of this build: the gateway job below builds it, once per
+    # target on runners of their own, from the gateway's release tag. Building it here as well would
+    # cost a release build of the gateway and add a step that can fail, and nothing here would
+    # use the result. gateway/ publishes nothing, so `rman publish` skips it either way.
+    with:
+      build_script: rman build --ignore gateway
+
+  # Everything a gateway release ships: the binaries, the container images, and the validator
+  # module and extension for PostgreSQL 18 (gateway-build.yml). The gateway is a version group of
+  # its own, so it runs only when `rman version` cut a `gateway-v*` tag in this release, and builds
+  # from that tag. `released` cannot gate it: it counts npm publishes, and the gateway publishes
+  # nothing to npm. Neither can the tag on the branch's tip: each group gets a release commit of its
+  # own, so the tip carries one group's tag only.
+  gateway:
+    needs: release
+    if: fromJSON(needs.release.outputs.groups || '{}').gateway.tag
+    uses: ./.github/workflows/gateway-build.yml
+    permissions:
+      contents: write
+    with:
+      tag: ${{ fromJSON(needs.release.outputs.groups).gateway.tag }}
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

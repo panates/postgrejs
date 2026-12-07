@@ -1,0 +1,4 @@
+# The images copy prebuilt binaries from dist/ and nothing else (see Dockerfile). Without this,
+# every build would send target/, gigabytes of it, into the build context.
+*
+!dist/

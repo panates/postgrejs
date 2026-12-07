@@ -266,11 +266,11 @@ export function expandExponential(str: string): string {
 /* https://github.com/pgjdbc/pgjdbc/blob/3eca3a76aa4a04cb28cb960ed674cb67db30b5e3/pgjdbc/src/main/java/org/postgresql/util/ByteConverter.java */
 /**
  * Convert a number from binary representation to text representation.
- * @param digits array of shorts that can be decoded as the number String
- * @param scale the scale of the number binary representation
- * @param weight the weight of the number binary representation
- * @param sign the sign of the number
- * @return String the number as String
+ * @param digits - array of shorts that can be decoded as the number String
+ * @param scale - the scale of the number binary representation
+ * @param weight - the weight of the number binary representation
+ * @param sign - the sign of the number
+ * @returns The number as a string.
  */
 export function numberBytesToString(
   digits: number[],

@@ -72,10 +72,10 @@ export namespace SASL {
   /**
    * Answers the server's first SCRAM message.
    *
-   * @param session The session started for this connection.
-   * @param password The password to prove knowledge of.
-   * @param serverData The server's message.
-   * @param channelBinding The binding data, when the mechanism uses it.
+   * @param session - The session started for this connection.
+   * @param password - The password to prove knowledge of.
+   * @param serverData - The server's message.
+   * @param channelBinding - The binding data, when the mechanism uses it.
    */
   export async function continueSession(
     session: Session,
@@ -148,8 +148,8 @@ export namespace SASL {
    * Checks the server's final message, which is what proves the server
    * knew the password too.
    *
-   * @param session The session in progress.
-   * @param data The server's final message.
+   * @param session - The session in progress.
+   * @param data - The server's final message.
    * @throws Error When the signature does not match, meaning the server
    * is not the one it claims to be.
    */

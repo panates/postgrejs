@@ -1,0 +1,28 @@
+[package]
+name = "postgrejs-agent-extension"
+description = "postgrejs-agent as a PostgreSQL background worker, built with pgrx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+# The library PostgreSQL loads, postgrejs_agent.so. It has no SQL objects, so it is a cdylib alone
+# and pgrx generates no schema for it.
+[lib]
+name = "postgrejs_agent"
+crate-type = ["cdylib"]
+
+# One PostgreSQL major per build. Only 18 is built for now: see docs/decisions/gateway.md,
+# "The agent inside PostgreSQL".
+[features]
+default = ["pg18"]
+pg18 = ["pgrx/pg18"]
+
+[dependencies]
+postgrejs-agent = { path = "../agent" }
+postgrejs-gateway-core.workspace = true
+libc = "0.2.191"
+pgrx = { version = "=0.20.1", default-features = false, features = ["cshim", "no-schema-generation"] }
+tokio.workspace = true

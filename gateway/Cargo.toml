@@ -1,0 +1,76 @@
+# The browser gateway: a WebSocket proxy that carries the PostgreSQL wire protocol between a
+# browser and PostgreSQL. Design and decisions: docs/decisions/gateway.md.
+#
+# rman versions this workspace on a line of its own (gateway/.rmanrc.yml), tagged `gateway-v*`
+# apart from the npm packages' `v*`: it writes `[workspace.package] version` below, and every
+# crate inherits it.
+
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# The extension builds only where pgrx finds a PostgreSQL to build against (PGRX_PG_CONFIG_PATH),
+# so a plain `cargo build` or `cargo test` leaves it out. Its CI job builds it with `-p`.
+default-members = ["crates/protocol", "crates/core", "crates/proxy", "crates/agent"]
+# A copy of a dependency with a fix of ours (vendor/tokio-yamux/PATCHED.md), not a crate of the
+# workspace: it keeps its own formatting and lints.
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "BSD-3-Clause"
+repository = "https://github.com/panates/postgrejs"
+homepage = "https://www.postgrejs.com/"
+publish = false
+
+[workspace.dependencies]
+postgrejs-gateway-core = { path = "crates/core" }
+postgrejs-gateway-protocol = { path = "crates/protocol" }
+base64 = "0.23.1"
+bytes = "1.12.2"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+# `unstable-split` for `WebSocket::split`: the relay reads the client and writes PostgreSQL's
+# bytes back at the same time. Deno's own WebSocket runs on the same split halves.
+fastwebsockets = { version = "0.10", features = ["upgrade", "unstable-split"] }
+# `StreamExt` over the tunnel's yamux session, which yields the streams the agent opens.
+futures-util = { version = "0.3.34", default-features = false }
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+# rustls through tokio-rustls, on ring: see crates/core/src/tls.rs.
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
+rcgen = "0.14.12"
+# The roots the agent checks a proxy's certificate against, from the operating system's store.
+rustls-native-certs = "0.8.5"
+# Ed25519 for the session tokens, and the random session ids and key ids. Already in the tree
+# under rustls, so the tokens add no second crypto library.
+ring = "0.17.14"
+# The proxy's configuration file: TOML read into the same settings the flags fill.
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+# TCP keepalive on accepted sockets, which tokio's TcpStream cannot set; `all` for the number of
+# probes. Already in the tree under tokio.
+socket2 = { version = "0.6.5", features = ["all"] }
+# The state database's client. The relay itself never speaks to PostgreSQL through it.
+tokio-postgres = "0.7.19"
+# yamux for the agent tunnel's streams: tokio-native, with a cloneable handle to open streams from
+# any task. libp2p's `yamux` speaks the same format but is futures-based and driven from one place.
+tokio-yamux = "0.3.21"
+toml = "1.2.3"
+# The version information, manifest and icon of the Windows executables, from each binary's build.rs.
+# Without `toml`, which reads `[package.metadata.winresource]`: the build scripts set everything.
+winresource = { version = "0.1.34", default-features = false }
+# The Windows service the binaries run as with --service: the Service Control Manager's dispatcher
+# and control handler, on windows-sys, which the tree already has.
+windows-service = "0.8.1"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+# tokio-yamux 0.3.21 with a fix for one unread stream stalling its whole session, which upstream
+# does not have yet: vendor/tokio-yamux/PATCHED.md says what changed and when the copy can go.
+[patch.crates-io]
+tokio-yamux = { path = "vendor/tokio-yamux" }

@@ -8,8 +8,8 @@ import { BindParam, Connection, DataTypeOIDs } from 'postgrejs';
  * once, the first time a money value is actually on its way back: the
  * rows are still raw bytes when the question is asked, so nothing has
  * been read against the wrong scale. A connection that never touches
- * money never asks - measured, asking at connect cost 4.3ms -> 6.8ms
- * per connection, paid by everyone.
+ * money never asks - measured, asking at connect took each connection
+ * from 4.3ms to 6.8ms, paid by everyone.
  */
 describe('Money format', () => {
   it('should not ask until a money value is on its way back', async () => {

@@ -1,0 +1,5 @@
+# What `make` leaves behind.
+*.o
+*.so
+*.dylib
+*.bc

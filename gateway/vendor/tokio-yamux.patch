@@ -1,0 +1,560 @@
+diff --git a/yamux/src/session.rs b/yamux/src/session.rs
+index f2e5933..529a2e3 100644
+--- a/yamux/src/session.rs
++++ b/yamux/src/session.rs
+@@ -26,7 +26,7 @@ use tokio_util::codec::Framed;
+ 
+ use crate::{
+     StreamId,
+-    config::Config,
++    config::{Config, INITIAL_STREAM_WINDOW},
+     control::{Command, Control},
+     error::Error,
+     frame::{Flag, Flags, Frame, FrameCodec, GoAwayCode, Type},
+@@ -37,6 +37,9 @@ use timer::{Interval, interval};
+ 
+ const BUF_SHRINK_THRESHOLD: usize = u8::MAX as usize;
+ const TIMEOUT: Duration = Duration::from_secs(30);
++// How many frames with flags a stream may have waiting in the session. A stream that keeps to
++// the protocol gets only a few in its life (SYN or ACK, FIN, RST), and they cannot be merged.
++const MAX_WAITING_FLAGGED_FRAMES: usize = 8;
+ 
+ /// The session
+ pub struct Session<T> {
+@@ -67,7 +70,9 @@ pub struct Session<T> {
+     ping_id: u32,
+ 
+     // streams maps a stream id to a sender of stream,
+-    streams: HashMap<StreamId, Sender<Frame>>,
++    streams: HashMap<StreamId, SubStream>,
++    // The streams with frames waiting for room in their channel
++    waiting_streams: HashSet<StreamId>,
+     // The StreamHandle not yet been polled
+     pending_streams: VecDeque<StreamHandle>,
+     // The buffer which will send to underlying network
+@@ -122,6 +127,131 @@ pub struct Session<T> {
+     time_mock: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+ }
+ 
++// What the session keeps of one stream.
++//
++// A stream takes its frames from a channel of 8. When the channel is full, because nobody reads
++// the stream, its frames wait here, and the session goes on reading the connection for the other
++// streams. Stopping the whole session instead would let one unread stream hold up every other.
++//
++// What waits is bounded without stopping the session:
++// - Data: `recv_credit` is the window the stream has given the remote. It starts at the initial
++//   window, each data frame takes its length from it, and each window update the stream sends
++//   gives its delta back. The remote can only use a window update it has received, which the
++//   session writes after counting it, so a remote that keeps to the protocol never sends more
++//   than the credit. Data over it resets the stream. Waiting data frames without flags are merged
++//   into one, so a remote that splits its data into many small frames gains nothing.
++// - Window updates without flags only add to the stream's send window, so they wait as one sum.
++// - Frames with flags wait as they are, up to `MAX_WAITING_FLAGGED_FRAMES`; one more resets the
++//   stream.
++// - Empty frames without flags change nothing in a stream and are dropped.
++struct SubStream {
++    sender: Sender<Frame>,
++    recv_credit: u32,
++    waiting: VecDeque<Frame>,
++    waiting_flagged: usize,
++    waiting_window_delta: u32,
++}
++
++impl SubStream {
++    fn new(sender: Sender<Frame>) -> Self {
++        SubStream {
++            sender,
++            recv_credit: INITIAL_STREAM_WINDOW,
++            waiting: VecDeque::new(),
++            waiting_flagged: 0,
++            waiting_window_delta: 0,
++        }
++    }
++
++    fn is_waiting(&self) -> bool {
++        self.waiting_window_delta > 0 || !self.waiting.is_empty()
++    }
++
++    // Queues a frame of the remote for the stream. Err when the remote broke the protocol and
++    // the stream has to be reset.
++    fn take(&mut self, frame: Frame) -> Result<(), ()> {
++        let flagless = frame.flags().value() == 0;
++        match frame.ty() {
++            Type::Data => {
++                if frame.length() > self.recv_credit {
++                    return Err(());
++                }
++                self.recv_credit -= frame.length();
++                if flagless {
++                    if frame.length() == 0 {
++                        return Ok(());
++                    }
++                    if let Some(last) = self.waiting.back() {
++                        if last.ty() == Type::Data && last.flags().value() == 0 {
++                            let stream_id = frame.stream_id();
++                            let last = self.waiting.pop_back().expect("checked above");
++                            let mut body = last.into_parts().1.unwrap_or_default();
++                            if let Some(more) = frame.into_parts().1 {
++                                body.unsplit(more);
++                            }
++                            self.waiting.push_back(Frame::new_data(
++                                Flags::default(),
++                                stream_id,
++                                body,
++                            ));
++                            return Ok(());
++                        }
++                    }
++                }
++            }
++            Type::WindowUpdate if flagless => {
++                self.waiting_window_delta = self
++                    .waiting_window_delta
++                    .checked_add(frame.length())
++                    .ok_or(())?;
++                return Ok(());
++            }
++            _ => {}
++        }
++        if !flagless {
++            if self.waiting_flagged >= MAX_WAITING_FLAGGED_FRAMES {
++                return Err(());
++            }
++            self.waiting_flagged += 1;
++        }
++        self.waiting.push_back(frame);
++        Ok(())
++    }
++
++    // Hands waiting frames to the stream while its channel has room, and is woken when it has
++    // room again. Err when the stream is gone.
++    fn deliver(&mut self, cx: &mut Context, stream_id: StreamId) -> Result<(), ()> {
++        while self.is_waiting() {
++            match self.sender.poll_ready(cx) {
++                Poll::Ready(Ok(())) => {}
++                Poll::Ready(Err(_)) => return Err(()),
++                Poll::Pending => return Ok(()),
++            }
++            let frame = if self.waiting_window_delta > 0 {
++                let delta = ::std::mem::take(&mut self.waiting_window_delta);
++                Frame::new_window_update(Flags::default(), stream_id, delta)
++            } else {
++                let frame = self.waiting.pop_front().expect("checked above");
++                if frame.flags().value() != 0 {
++                    self.waiting_flagged -= 1;
++                }
++                frame
++            };
++            if self.sender.start_send(frame).is_err() {
++                return Err(());
++            }
++        }
++        Ok(())
++    }
++
++    // Resets the stream. The frames still waiting are dropped; the reset gets into the channel
++    // even when it is full, because a new sender has a slot of its own.
++    fn reset(&mut self, stream_id: StreamId) {
++        let frame = Frame::new_window_update(Flags::from(Flag::Rst), stream_id, 0);
++        let _ignore = self.sender.clone().try_send(frame);
++    }
++}
++
+ /// Session type, client or server
+ #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+ pub enum SessionType {
+@@ -187,6 +317,7 @@ where
+             pings: BTreeMap::default(),
+             ping_id: 0,
+             streams: HashMap::default(),
++            waiting_streams: HashSet::default(),
+             pending_streams: VecDeque::default(),
+             write_pending_frames: VecDeque::default(),
+             write_pending_since: None,
+@@ -231,9 +362,36 @@ where
+             self.send_all(cx)?;
+             self.distribute_to_substream(cx)?;
+         }
++        self.deliver_waiting_frames(cx);
+         Ok(())
+     }
+ 
++    // Hands the frames waiting in the session to the streams that have room for them now
++    fn deliver_waiting_frames(&mut self, cx: &mut Context) {
++        if self.waiting_streams.is_empty() {
++            return;
++        }
++        let stream_ids: Vec<StreamId> = self.waiting_streams.drain().collect();
++        for stream_id in stream_ids {
++            let disconnected = match self.streams.get_mut(&stream_id) {
++                Some(substream) => match substream.deliver(cx, stream_id) {
++                    Ok(()) => {
++                        if substream.is_waiting() {
++                            self.waiting_streams.insert(stream_id);
++                        }
++                        false
++                    }
++                    Err(()) => true,
++                },
++                None => false,
++            };
++            if disconnected {
++                debug!("substream({}) removed, session.ty={:?}", stream_id, self.ty);
++                self.streams.remove(&stream_id);
++            }
++        }
++    }
++
+     fn is_dead(&self) -> bool {
+         self.remote_go_away && self.local_go_away || self.eof
+     }
+@@ -400,7 +558,7 @@ where
+ 
+         match self.streams.entry(stream_id) {
+             Entry::Occupied(_) => return Err(Error::DuplicateStream),
+-            Entry::Vacant(entry) => entry.insert(frame_sender),
++            Entry::Vacant(entry) => entry.insert(SubStream::new(frame_sender)),
+         };
+         let mut stream = StreamHandle::new(
+             stream_id,
+@@ -503,7 +661,6 @@ where
+ 
+     /// Try send buffer to all sub streams
+     fn distribute_to_substream(&mut self, cx: &mut Context) -> Result<(), io::Error> {
+-        let mut block_substream = HashSet::new();
+         let new = if self.read_pending_frames.len() > BUF_SHRINK_THRESHOLD {
+             VecDeque::with_capacity(BUF_SHRINK_THRESHOLD)
+         } else {
+@@ -513,12 +670,6 @@ where
+         let buf = ::std::mem::replace(&mut self.read_pending_frames, new);
+         for frame in buf {
+             let stream_id = frame.stream_id();
+-            // Guarantee the order in which messages are sent
+-            if block_substream.contains(&stream_id) {
+-                trace!("substream({}) blocked", stream_id);
+-                self.read_pending_frames.push_back(frame);
+-                continue;
+-            }
+             if frame.flags().contains(Flag::Syn) {
+                 if self.local_go_away {
+                     let flags = Flags::from(Flag::Rst);
+@@ -555,47 +706,41 @@ where
+                     self.write_pending_frames.push_back(frame);
+                 }
+             }
+-            let disconnected = {
+-                match self.streams.get_mut(&stream_id) {
+-                    Some(frame_sender) => match frame_sender.poll_ready(cx) {
+-                        Poll::Ready(Ok(())) => match frame_sender.try_send(frame) {
+-                            Ok(_) => false,
+-                            Err(err) => {
+-                                if err.is_full() {
+-                                    trace!("substream({}) try_send but full", stream_id);
+-                                    self.read_pending_frames.push_back(err.into_inner());
+-                                    block_substream.insert(stream_id);
+-                                    false
+-                                } else {
+-                                    debug!("substream({}) try_send but failed: {}", stream_id, err);
+-                                    true
+-                                }
+-                            }
+-                        },
+-                        Poll::Pending => {
+-                            trace!("substream({}) poll_ready but pending", stream_id);
+-                            self.read_pending_frames.push_back(frame);
+-                            block_substream.insert(stream_id);
+-                            false
+-                        }
+-                        Poll::Ready(Err(err)) => {
+-                            debug!("substream({}) poll_ready but failed: {}", stream_id, err);
+-                            true
+-                        }
+-                    },
+-                    _ => {
+-                        // TODO: stream already closed ?
++            let disconnected = match self.streams.get_mut(&stream_id) {
++                Some(substream) => {
++                    if substream.take(frame).is_err() {
+                         debug!(
+-                            "substream({}) should exist but not, may drop by self",
+-                            stream_id
++                            "substream({}) broke flow control, reset, session.ty={:?}",
++                            stream_id, self.ty
+                         );
++                        substream.reset(stream_id);
++                        let flags = Flags::from(Flag::Rst);
++                        let frame = Frame::new_window_update(flags, stream_id, 0);
++                        self.write_pending_frames.push_back(frame);
++                        true
++                    } else if substream.deliver(cx, stream_id).is_err() {
++                        debug!("substream({}) send but failed", stream_id);
++                        true
++                    } else {
++                        if substream.is_waiting() {
++                            self.waiting_streams.insert(stream_id);
++                        }
+                         false
+                     }
+                 }
++                None => {
++                    // TODO: stream already closed ?
++                    debug!(
++                        "substream({}) should exist but not, may drop by self",
++                        stream_id
++                    );
++                    false
++                }
+             };
+             if disconnected {
+                 debug!("substream({}) removed, session.ty={:?}", stream_id, self.ty);
+                 self.streams.remove(&stream_id);
++                self.waiting_streams.remove(&stream_id);
+             }
+         }
+ 
+@@ -682,10 +827,18 @@ where
+     fn handle_event(&mut self, cx: &mut Context, event: StreamEvent) -> Result<(), io::Error> {
+         match event {
+             StreamEvent::Frame(frame) => {
++                // The window this stream gives the remote grows by what it tells the remote
++                if frame.ty() == Type::WindowUpdate {
++                    if let Some(substream) = self.streams.get_mut(&frame.stream_id()) {
++                        substream.recv_credit =
++                            substream.recv_credit.saturating_add(frame.length());
++                    }
++                }
+                 self.send_frame(cx, frame)?;
+             }
+             StreamEvent::Closed(stream_id) => {
+                 self.streams.remove(&stream_id);
++                self.waiting_streams.remove(&stream_id);
+                 if self.streams.capacity() - self.streams.len() > BUF_SHRINK_THRESHOLD {
+                     self.streams.shrink_to_fit();
+                 }
+@@ -1038,7 +1191,7 @@ pub(crate) fn rt() -> &'static tokio::runtime::Runtime {
+ mod test {
+     use super::{Session, rt};
+     use crate::{
+-        config::Config,
++        config::{Config, INITIAL_STREAM_WINDOW},
+         frame::{Flag, Flags, Frame, FrameCodec, GoAwayCode, Type},
+     };
+     use futures::{
+@@ -1439,8 +1592,10 @@ mod test {
+         });
+     }
+ 
++    // A stream nobody reads must not stop the session from reading the connection: the frames
++    // of the other streams still arrive.
+     #[test]
+-    fn test_backpressure_read_pending_frames() {
++    fn test_unread_stream_does_not_stall_the_others() {
+         let rt = rt();
+ 
+         rt.block_on(async {
+@@ -1450,39 +1605,183 @@ mod test {
+                 ..Default::default()
+             };
+             let mut session = Session::new_server(local, config);
+-            let mut cx = Context::from_waker(noop_waker_ref());
++            let (streams_tx, mut streams) = futures::channel::mpsc::unbounded();
++            tokio::spawn(async move {
++                while let Some(Ok(stream)) = session.next().await {
++                    let _ignore = streams_tx.unbounded_send(stream);
++                }
++            });
+ 
+-            let stream_id = 3;
+-            let (mut frame_sender, _frame_receiver) = channel(1);
+-            frame_sender
+-                .try_send(Frame::new_data(
+-                    Flags::from(Flag::Ack),
+-                    stream_id,
+-                    bytes::BytesMut::from(&[0][..]),
+-                ))
+-                .unwrap();
+-            session.streams.insert(stream_id, frame_sender);
+-            session.read_pending_frames.push_back(Frame::new_data(
+-                Flags::from(Flag::Ack),
+-                stream_id,
+-                bytes::BytesMut::from(&[1][..]),
+-            ));
++            let mut client = Framed::new(
++                remote,
++                FrameCodec::default().max_frame_size(config.max_stream_window_size),
++            );
++            // Without the fix the session stops reading, so the sends or the second stream
++            // never complete; the timeout turns that into a failure instead of a hang.
++            tokio::time::timeout(Duration::from_secs(5), async {
++                // Far more frames than the bounded channel of old held, well inside the window.
++                for i in 0..64u32 {
++                    let flags = if i == 0 { Flag::Syn } else { Flag::Ack };
++                    let frame = Frame::new_data(
++                        Flags::from(flags),
++                        1,
++                        bytes::BytesMut::from(&[0u8; 16][..]),
++                    );
++                    client.send(frame).await.unwrap();
++                }
++                let frame = Frame::new_data(
++                    Flags::from(Flag::Syn),
++                    3,
++                    bytes::BytesMut::from(&b"hello"[..]),
++                );
++                client.send(frame).await.unwrap();
++
++                let _unread = streams.next().await.unwrap();
++                let mut other = streams.next().await.unwrap();
++                assert_eq!(other.id(), 3);
++                let mut buf = [0u8; 5];
++                other.read_exact(&mut buf).await.unwrap();
++                assert_eq!(&buf, b"hello");
++            })
++            .await
++            .expect("the second stream's data must arrive");
++        });
++    }
++
++    // Data over the window the stream gave resets that stream, and leaves the session running.
++    #[test]
++    fn test_data_over_the_window_resets_the_stream() {
++        let rt = rt();
+ 
+-            assert_eq!(session.read_pending_frames.len(), 1);
++        rt.block_on(async {
++            let (remote, local) = MockSocket::new();
++            let config = Config {
++                enable_keepalive: false,
++                ..Default::default()
++            };
++            let mut session = Session::new_server(local, config);
++            let (streams_tx, mut streams) = futures::channel::mpsc::unbounded();
++            tokio::spawn(async move {
++                while let Some(Ok(stream)) = session.next().await {
++                    let _ignore = streams_tx.unbounded_send(stream);
++                }
++            });
+ 
+             let mut client = Framed::new(
+                 remote,
+                 FrameCodec::default().max_frame_size(config.max_stream_window_size),
+             );
++            let window = config.max_stream_window_size as usize;
++            let frame = Frame::new_data(
++                Flags::from(Flag::Syn),
++                1,
++                bytes::BytesMut::from(&vec![0u8; window][..]),
++            );
++            client.send(frame).await.unwrap();
+             let frame = Frame::new_data(
+                 Flags::from(Flag::Ack),
+-                stream_id,
+-                bytes::BytesMut::from(&[2][..]),
++                1,
++                bytes::BytesMut::from(&[0u8; 1][..]),
++            );
++            client.send(frame).await.unwrap();
++            let _unread = streams.next().await.unwrap();
++
++            let reset = tokio::time::timeout(Duration::from_secs(5), async {
++                loop {
++                    let frame = client.next().await.unwrap().unwrap();
++                    if frame.ty() == Type::WindowUpdate
++                        && frame.stream_id() == 1
++                        && frame.flags().contains(Flag::Rst)
++                    {
++                        return frame;
++                    }
++                }
++            })
++            .await
++            .expect("the stream must be reset");
++            assert_eq!(reset.length(), 0);
++
++            let frame = Frame::new_data(
++                Flags::from(Flag::Syn),
++                3,
++                bytes::BytesMut::from(&b"hello"[..]),
+             );
+             client.send(frame).await.unwrap();
++            let mut other = streams.next().await.unwrap();
++            let mut buf = [0u8; 5];
++            tokio::time::timeout(Duration::from_secs(5), other.read_exact(&mut buf))
++                .await
++                .expect("the session must still run")
++                .unwrap();
++            assert_eq!(&buf, b"hello");
++        });
++    }
++
++    // Many small frames for a stream nobody reads wait as one data frame and one window update,
++    // and reach the stream intact once it reads.
++    #[test]
++    fn test_small_frames_for_an_unread_stream_wait_merged() {
++        let rt = rt();
++
++        rt.block_on(async {
++            let (remote, local) = MockSocket::new();
++            let config = Config {
++                enable_keepalive: false,
++                ..Default::default()
++            };
++            let mut session = Session::new_server(local, config);
++            let mut client = Framed::new(
++                remote,
++                FrameCodec::default().max_frame_size(config.max_stream_window_size),
++            );
++            let sending = tokio::spawn(async move {
++                for i in 0..1000u32 {
++                    let flags = if i == 0 {
++                        Flags::from(Flag::Syn)
++                    } else {
++                        Flags::default()
++                    };
++                    let byte = [(i % 251) as u8];
++                    let frame = Frame::new_data(flags, 1, bytes::BytesMut::from(&byte[..]));
++                    client.send(frame).await.unwrap();
++                    let frame = Frame::new_window_update(Flags::default(), 1, 1);
++                    client.send(frame).await.unwrap();
++                }
++                client
++            });
+ 
+-            assert!(Pin::new(&mut session).poll_next(&mut cx).is_pending());
+-            assert_eq!(session.read_pending_frames.len(), 1);
++            let mut cx = Context::from_waker(noop_waker_ref());
++            let mut streams = Vec::new();
++            let mut idle = 0;
++            while idle < 100 {
++                match Pin::new(&mut session).poll_next(&mut cx) {
++                    Poll::Ready(Some(Ok(stream))) => streams.push(stream),
++                    Poll::Ready(_) => panic!("the session must go on"),
++                    Poll::Pending => {}
++                }
++                if sending.is_finished() {
++                    idle += 1;
++                }
++                tokio::task::yield_now().await;
++            }
++            let _client = sending.await.unwrap();
++
++            let substream = session.streams.get(&1).unwrap();
++            assert_eq!(substream.recv_credit, INITIAL_STREAM_WINDOW - 1000);
++            assert_eq!(substream.waiting.len(), 1);
++            assert_eq!(substream.waiting_flagged, 0);
++            assert!(substream.waiting_window_delta > 0);
++
++            tokio::spawn(async move { while session.next().await.is_some() {} });
++            let mut stream = streams.pop().unwrap();
++            let mut buf = vec![0u8; 1000];
++            tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut buf))
++                .await
++                .expect("the data must arrive")
++                .unwrap();
++            for (i, byte) in buf.iter().enumerate() {
++                assert_eq!(*byte, (i % 251) as u8);
++            }
+         });
+     }
+ 

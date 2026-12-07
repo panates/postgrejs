@@ -37,7 +37,7 @@ function parseByteaEscape(input: string): Buffer {
 /**
  * Reads a `bytea`'s text form into its bytes.
  *
- * @param v The value as the server wrote it - `\\x` hex, or the older
+ * @param v - The value as the server wrote it - `\\x` hex, or the older
  * escape form.
  * @returns The bytes.
  */
@@ -72,9 +72,9 @@ const HEX_NIBBLE = (() => {
 /**
  * The same, straight from the wire bytes - no string is made.
  *
- * @param buf The buffer holding the value.
- * @param offset Where it starts.
- * @param len How many bytes it runs for.
+ * @param buf - The buffer holding the value.
+ * @param offset - Where it starts.
+ * @param len - How many bytes it runs for.
  * @returns The decoded bytes.
  */
 export function parseByteaBuffer(

@@ -3,6 +3,7 @@ import type { ConnectionOptions as TlsConnectionOptions } from 'tls';
 import type { SmartBufferConfig } from '../protocol/smart-buffer.js';
 import type { DebugLogger } from '../types.js';
 import type { DataMappingOptions } from './data-mapping-options.js';
+import type { GatewayTokenStore, ReconnectHook } from './gateway.js';
 import type { QueryOptions } from './query-options.js';
 
 /**
@@ -15,30 +16,16 @@ import type { QueryOptions } from './query-options.js';
  */
 export interface DatabaseConnectionParams {
   /**
-   * A whole connection string, as an alternative to the fields below -
-   * `pg`'s spelling of what this client also accepts as a bare string
-   * (`new Connection('postgres://...')`).
-   *
-   * Like `pg`, what the string names wins over a field of the same name
-   * beside it, so a value the string carries is not quietly overridden
-   * by one that was left in the object.
+   * A whole connection string (`postgres://...`), as an alternative to the
+   * fields below. What the string names wins over the same field set
+   * beside it; other fields are kept.
    */
   connectionString?: string;
   /**
-   * Host name, IP, the directory of a unix socket, or the `ws://` or
-   * `wss://` address of a WebSocket relay.
-   *
-   * A relay address opens a WebSocket instead of a TCP socket and sends
-   * the PostgreSQL protocol over it unchanged, one binary frame per
-   * write; the relay decides which server the bytes go to, so `port` is
-   * not used. This is how a browser connects, since a browser cannot open
-   * a TCP socket, and it works the same on any runtime with a global
-   * `WebSocket`.
-   *
-   * Over a relay, encryption is the WebSocket's: use `wss://`. TLS between
-   * this client and PostgreSQL is not negotiated through it, so `ssl`,
-   * `requireSSL` and `sslNegotiation: 'direct'` are refused with a relay
-   * address, and SCRAM runs without channel binding.
+   * Host name, IP address, unix socket directory (starting with `/`), or
+   * the `ws://`/`wss://` address of a WebSocket relay. A relay is how a
+   * browser connects; use `wss://`, because `ssl` and `requireSSL` are
+   * refused with a relay. Relay addresses were added in 3.17.0.
    *
    * @example
    * ```ts
@@ -49,6 +36,12 @@ export interface DatabaseConnectionParams {
    * });
    * ```
    */
+  /* Over a relay the PostgreSQL protocol goes over the WebSocket unchanged,
+     one binary frame per write, and the relay decides which server the
+     bytes go to, so `port` is not used. TLS to PostgreSQL is not negotiated
+     through it, so `sslNegotiation: 'direct'` is refused as well and SCRAM
+     runs without channel binding. It works on any runtime with a global
+     WebSocket. */
   host?: string;
   /** Port the server listens on. Not used for a WebSocket relay address. */
   port?: number;
@@ -59,6 +52,31 @@ export interface DatabaseConnectionParams {
    * which is where a rotating credential or a secret store goes.
    */
   password?: string | (() => string | Promise<string>);
+  /**
+   * An access token to log in with through postgrejs-gateway, in place of
+   * a password: a token the gateway made with its `access-token` command,
+   * or one from an identity provider the gateway trusts. Or
+   * a function that returns one, asked at every login that does not join a
+   * gateway session already, which is where an application refreshes a
+   * provider's token.
+   *
+   * The gateway finds the role in the token, so `user` may be left out; a
+   * `user` that names another role is refused. Only a `ws://` or `wss://`
+   * host takes it, and `connect()` throws with any other: PostgreSQL would
+   * keep the token as a setting that `SHOW` reads.
+   *
+   * Added in 3.18.0.
+   *
+   * @example
+   * ```ts
+   * const connection = new Connection({
+   *   host: 'wss://gateway.example.com',
+   *   database: 'shop',
+   *   accessToken: () => auth.getAccessToken(),
+   * });
+   * ```
+   */
+  accessToken?: string | (() => string | Promise<string>);
   /** Database to connect to. */
   database?: string;
   /** What this connection calls itself, shown in `pg_stat_activity`. */
@@ -70,128 +88,164 @@ export interface DatabaseConnectionParams {
    */
   replication?: 'database' | 'true';
   /**
-   * Additional servers to try, in order, when the first one cannot be used.
-   *
-   * Also accepted as a comma-separated `host`, or in a connection string:
-   * `postgres://a:5432,b:5433/db`. Each entry falls back to the top-level
-   * `port` when it does not carry one of its own.
-   *
-   * Selection happens when a connection is opened, so a cluster that has
-   * failed over to another node is found on the next connect - a query
-   * already in flight when a server goes down still fails.
+   * More servers to try, in order, when the first cannot be used. Also
+   * accepted as a comma-separated `host` or in a connection string
+   * (`postgres://a:5432,b:5433/db`). An entry without a port uses `port`.
    */
+  /* Selection happens when a connection is opened, so a failover is found
+     on the next connect; a query in flight when a server goes down still
+     fails. */
   hosts?: { host: string; port?: number }[];
   /**
-   * Which server in `hosts` is acceptable, mirroring libpq's option of the
-   * same name: `read-write`, `read-only`, `primary`, `standby` or
-   * `prefer-standby`. A server that does not match is dropped and the next
-   * one tried, which is how `read-write` finds the current primary.
+   * Which server in `hosts` is acceptable, as in libpq. A server that does
+   * not match is skipped; `read-write` finds the current primary.
    */
   targetSessionAttrs?: TargetSessionAttrs;
   /**
-   * How TLS is started: `postgres` (the default) asks first with an
-   * SSLRequest and waits for the server's yes or no; `direct` begins the
-   * TLS handshake straight away, announcing the `postgresql` protocol over
-   * ALPN so the server can tell what it is talking to.
+   * How TLS starts. `postgres` asks the server first; `direct` starts the
+   * TLS handshake at once, saving a round trip. `direct` needs PostgreSQL
+   * 17+ and `ssl`.
    *
-   * Direct saves a round trip and leaves no plaintext preamble for a
-   * middlebox to read or strip, but it needs PostgreSQL 17 or later and
-   * `ssl` set - an older server just closes the connection.
+   * @defaultValue `'postgres'`
    */
+  /* direct announces the postgresql protocol over ALPN and leaves no
+     plaintext preamble for a middlebox to read or strip; an older server
+     just closes the connection. */
   sslNegotiation?: 'postgres' | 'direct';
   /**
-   * Whether SCRAM authentication binds itself to the TLS channel, mirroring
-   * libpq's option of the same name: `prefer` (the default there and here)
+   * Whether SCRAM login is bound to the TLS channel, as in libpq: `prefer`
    * uses it when the server offers it, `require` refuses to connect
-   * otherwise, `disable` never asks for it.
+   * without it, `disable` never uses it. It protects the login against a
+   * man in the middle when the certificate is not verified.
    *
-   * Binding mixes a hash of the server's certificate into the SCRAM proof,
-   * so an attacker who terminates TLS in the middle - necessarily with a
-   * different certificate - cannot relay the exchange. It is what protects
-   * the login when the certificate itself is not verified, which is the
-   * usual case with `sslmode=require` or a self-signed certificate.
+   * @defaultValue `'prefer'`
    */
+  /* Binding mixes a hash of the server's certificate into the SCRAM proof,
+     so whoever terminates TLS in the middle - necessarily with a different
+     certificate - cannot relay the exchange. That is the usual case with
+     sslmode=require or a self-signed certificate. */
   channelBinding?: 'prefer' | 'require' | 'disable';
   /**
-   * Requests protocol 3.2 (PostgreSQL 18+) instead of 3.0, so a
-   * `cancel()` in progress on this connection can't be forged by an
-   * attacker guessing a 4-byte secret key - 3.2 lets the server hand out
-   * one up to 256 bytes instead. Off by default: an older server simply
-   * reports back that it doesn't support 3.2 (see
-   * `Connection.protocolNegotiation`) and the session proceeds at 3.0
-   * exactly as if this had never been set, so turning it on is never a
-   * connection-breaking choice - just not something every server rewards
-   * yet.
+   * Ask for protocol 3.2 (PostgreSQL 18+), whose longer cancel key is
+   * harder to forge. An older server falls back to 3.0, so it is safe to
+   * turn on.
+   *
+   * @defaultValue false
    */
+  /* 3.0's secret key is 4 bytes; 3.2 allows up to 256. The fallback is
+     reported in Connection.protocolNegotiation and the session proceeds
+     at 3.0 as if this had never been set. */
   longCancelKey?: boolean;
+  /**
+   * Refuse to connect unless the connection can be encrypted. Without
+   * it, a server that answers the SSL request with "no" is talked to in
+   * plaintext.
+   *
+   * A connection string's `sslmode` of `require`, `verify-ca` or
+   * `verify-full` sets it. Refused with a WebSocket relay address (see
+   * `host`).
+   *
+   * @defaultValue false
+   */
   requireSSL?: boolean;
+  /**
+   * Node.js TLS options (`tls.ConnectionOptions`) used when the connection
+   * is encrypted - certificates, `rejectUnauthorized` and so on. Setting
+   * it asks the server for TLS. Refused with a WebSocket relay address
+   * (see `host`).
+   */
   ssl?: TlsConnectionOptions;
+  /**
+   * Session time zone, sent as `SET timezone TO ...` right after
+   * connecting. Read from `PGTZ` when not given; left unset, the server's
+   * own setting applies.
+   */
   timezone?: string;
+  /**
+   * Default schema, sent as `SET search_path = ...` right after
+   * connecting. Read from `PGSCHEMA` when not given; left unset, the
+   * server's own `search_path` applies.
+   */
   schema?: string;
+  /**
+   * How long to wait for the socket to connect, in milliseconds. Read
+   * from `PGCONNECT_TIMEOUT` when not given.
+   *
+   * @defaultValue 30000
+   */
   connectTimeoutMs?: number;
   /**
-   * Specifies weather execute query in auto-commit mode
-   * @default false
+   * Whether each statement outside a transaction commits on its own.
+   * `false` opens a transaction before the first statement, and it stays
+   * open until `commit()` or `rollback()`. `QueryOptions.autoCommit`
+   * overrides it per call.
+   *
+   * @defaultValue true
    */
   autoCommit?: boolean;
   /**
-   * Reuse a server-side prepared statement for SQL this connection has run
-   * before, instead of parsing it again every time.
+   * Cache SQL that runs more than once as a prepared statement, so it is
+   * not parsed again. Turn it off behind PgBouncer in transaction mode
+   * before 1.21. `QueryOptions.prepare` overrides it per call.
    *
-   * On by default. A repeated query then costs Bind/Execute rather than
-   * Parse/Bind/Describe/Execute, which on fifty concurrent calls of one
-   * statement measured 0.97ms against 3.13ms.
-   *
-   * Turn it off when named prepared statements cannot survive between
-   * calls - the usual case being PgBouncer in transaction pooling mode
-   * before 1.21, which hands each transaction a different backend, so a
-   * statement prepared on one is missing on the next.
-   *
-   * @default true
+   * @defaultValue true
    */
+  /* A repeated query then costs Bind/Execute instead of
+     Parse/Bind/Describe/Execute: fifty concurrent calls of one statement
+     measured 0.97ms against 3.13ms. Older PgBouncer in transaction mode
+     hands each transaction a different backend, so a statement prepared on
+     one is missing on the next. Nothing is prepared on first sight: only
+     the second use gets a name and a cache entry, so a query that runs once
+     costs what it would with this off. */
   prepare?: boolean;
   /**
    * How many prepared statements one connection keeps. The least recently
-   * used is closed when the limit is reached, so an application that
-   * builds SQL text dynamically cannot accumulate statements on the server
-   * without bound.
+   * used one is closed when the limit is reached.
    *
-   * @default 64
+   * @defaultValue 64
    */
   preparedStatementCacheSize?: number;
   /**
-   * When on, if a statement in a transaction block generates an error,
-   * the error is ignored and the transaction continues.
-   * When off (the default), a statement in a transaction block that generates an error aborts the entire transaction
-   * @default true
+   * Whether a failed statement inside a transaction leaves the transaction
+   * usable. When on, the statement is rolled back alone and the error is
+   * still thrown; when off, the whole transaction is aborted, as in
+   * PostgreSQL. `QueryOptions.rollbackOnError` overrides it per call.
+   *
+   * @defaultValue true
    */
+  /* Implemented with a savepoint around each statement run inside a
+     transaction. Outside a transaction it has no effect. */
   rollbackOnError?: boolean;
   /**
-   * Whether a thrown error's stack trace points at the application code
-   * that called query()/execute() (etc.) across the `await`, instead of an
-   * internal async frame inside this library.
+   * Make error stack traces point at the code that called `query()` or
+   * `execute()`, not at the driver's internals. Turn it off to save CPU
+   * when many calls run at once.
    *
-   * Getting this right costs a real, measurable amount of CPU when many
-   * calls are in flight at once (e.g. a burst of pipelined queries on one
-   * connection) - set to `false` to skip it, which is also what makes an
-   * apples-to-apples benchmark against a client that does not offer this
-   * fair.
-   * @default true
+   * @defaultValue true
    */
+  /* The cost is measurable under a burst of pipelined queries on one
+     connection, and turning it off is what makes a benchmark against a
+     client without this feature fair. */
   asyncErrorHandling?: boolean;
   /**
-   * Whether `query()`/`execute()` (etc.) measure how long the call took -
-   * `CommandResult.executeTime` and `ScriptResult.totalTime`.
+   * Measure how long each call takes, in `CommandResult.executeTime` and
+   * `ScriptResult.totalTime`. Can also be turned on for one call.
    *
-   * Off by default: each measurement is a `performance.now()` call, and
-   * unlike `asyncErrorHandling` there is no way to compute it lazily only
-   * once something actually reads it - a real, if small, cost paid on
-   * every call whether or not the result is ever inspected, and one a
-   * client that does not offer this at all does not pay. Set to `true` to
-   * turn it on, connection-wide or for one call.
-   * @default false
+   * @defaultValue false
    */
+  /* Off by default because each measurement is a performance.now() call
+     paid on every call, and unlike asyncErrorHandling it cannot be computed
+     lazily when something reads it. */
   timing?: boolean;
+  /**
+   * A callback for internal debug logging, called with a namespace and
+   * `util.format`-style arguments.
+   *
+   * Nothing in the driver calls it.
+   *
+   * @deprecated Ignored, and removed in the next major version. Listen to
+   * the `debug` event on `Connection` or `Pool` instead.
+   */
   debugLogger?: DebugLogger;
 }
 
@@ -204,7 +258,12 @@ export type TargetSessionAttrs =
 
 /** Options passed down to the socket itself. */
 export interface SocketOptions {
-  /** Whether TCP keep-alive is turned on. */
+  /**
+   * Whether TCP keep-alive is turned on. Only an explicit `false` turns
+   * it off.
+   *
+   * @defaultValue true
+   */
   keepAlive?: boolean;
 }
 
@@ -226,20 +285,62 @@ export type ConnectionMappingDefaults = DataMappingOptions &
  */
 export interface ConnectionConfiguration
   extends DatabaseConnectionParams, SocketOptions, ConnectionMappingDefaults {
+  /**
+   * How the buffer outgoing messages are built in grows and shrinks.
+   * `PGMAX_BUFFER_SIZE` sets `maxLength` when not given.
+   */
   buffer?: SmartBufferConfig;
   /**
-   * Whether statements may share a connection with statements already in
-   * flight - the default for every call here, which
-   * `QueryOptions.pipeline` overrides per statement and describes in
-   * full.
+   * Where a connection through postgrejs-gateway keeps its session token.
+   * See `GatewayTokenStore`.
    *
-   * Defaults to **on for a `Connection`** (what one has always done) and
-   * **off for a `Pool`**, where sharing also means running on a
-   * connection other callers are using. `true` on a pool turns it on for
-   * every query that can take it; `false` on a connection gives the
-   * behaviour of a client that waits for each reply before sending the
-   * next statement.
+   * Added in 3.18.0.
+   *
+   * @defaultValue a store in memory: one per `Connection`, one per `Pool`
    */
+  gatewayTokenStore?: GatewayTokenStore;
+  /**
+   * Called when a `Connection` that was open closes on its own, to decide
+   * whether it opens again. Without it the connection stays closed, as it
+   * always has.
+   *
+   * Things to know:
+   *
+   * - It is not called after `close()`, for a `connect()` that failed, or
+   *   when a postgrejs-gateway ended the session (`sessionEnded` on the
+   *   `ConnectionLostError`).
+   * - A failed try calls it again, with `attempt` one higher.
+   * - The new connection is a new PostgreSQL session: temporary tables,
+   *   prepared statements, `SET` values and an open transaction are gone,
+   *   and the queries that were running have failed. `listen()`
+   *   subscriptions are sent again. The connection emits `reconnect` once
+   *   it is ready.
+   * - Connections a `Pool` hands out do not use it: the pool replaces a
+   *   lost one. The pool's `listen()` connection does, and tries again
+   *   every 500 ms without it.
+   *
+   * @example
+   * ```ts
+   * const connection = new Connection({
+   *   host: 'wss://gateway.example.com',
+   *   reconnect: ({ attempt, inTransaction }) =>
+   *     inTransaction || attempt > 5 ? false : attempt * 1000,
+   * });
+   * ```
+   *
+   * Added in 3.18.0.
+   */
+  reconnect?: ReconnectHook;
+  /**
+   * The default `QueryOptions.pipeline` for every call: whether statements
+   * may be sent while others are still running on the same connection.
+   *
+   * @defaultValue `true` for a `Connection`, `false` for a `Pool`
+   */
+  /* On a pool, sharing also means running on a connection other callers
+     are using, which is why it is opt-in there. `false` on a connection
+     behaves like a client that waits for each reply before sending the
+     next statement. */
   pipeline?: boolean;
 }
 
@@ -250,42 +351,85 @@ export interface ConnectionConfiguration
 export interface PoolConfiguration
   extends ConnectionConfiguration, LPoolConfiguration {
   /**
-   * How many of Pool.query()'s one-shot queries may share a single pooled
-   * connection at the same time (default 100).
+   * Whether an idle connection is checked before `acquire()` hands it
+   * out: it must be in the ready state and answer `select 1`, or it is
+   * closed and the request tries another. Each check is one round trip.
+   * Off by default here, unlike lightning-pool's own `validation`.
    *
-   * PostgreSQL correlates responses to requests by order, so several
-   * queries can be in flight on one connection at once, each with its own
-   * Sync and therefore its own error boundary. Dispatching that way means
-   * `max` stops being a ceiling on concurrent queries and becomes only a
-   * ceiling on connections - with the default pool of 10, a burst of 1000
-   * queries no longer has to run as 100 sequential rounds of 10.
-   *
-   * Only queries that asked to be pipelined are counted, since sharing a
-   * pooled connection is opt-in - see `pipeline`. Setting this to 1 is
-   * the other way to turn it off. Connections handed out by acquire()
-   * are never shared whatever either is set to, so transactions, cursors
-   * and prepared statements are unaffected.
+   * @defaultValue false
    */
+  validation?: boolean;
+
+  /**
+   * Number of times a connection may be handed out by `acquire()` before
+   * the pool retires it: on release it is closed instead of going back
+   * to idle. Matches `pg-pool`'s option of the same name.
+   *
+   * Added in 3.16.0.
+   *
+   * @defaultValue 0 (unlimited)
+   */
+  maxUses?: number;
+
+  /**
+   * If `true`, idle connections are handed out first-in-first-out (the
+   * longest-idle first); if `false`, last-in-first-out (the most recently
+   * released first).
+   *
+   * Passed on to lightning-pool since 3.16.1; earlier versions accepted
+   * it and ignored it.
+   *
+   * @defaultValue true
+   */
+  fifo?: boolean;
+
+  /**
+   * Milliseconds between housekeeping passes, which close connections
+   * idle longer than `idleTimeoutMillis` and keep `min`/`minIdle` met.
+   *
+   * Passed on to lightning-pool since 3.16.1; earlier versions accepted
+   * it and ignored it.
+   *
+   * @defaultValue 1000
+   */
+  houseKeepInterval?: number;
+
+  /**
+   * How many pipelined `Pool.query()` calls may share one pooled
+   * connection at once; 1 turns sharing off. Values below 1 count as 1.
+   * Connections from `acquire()` are never shared.
+   *
+   * @defaultValue 100
+   */
+  /* PostgreSQL correlates responses to requests by order, so several
+     queries can be in flight on one connection, each with its own Sync and
+     error boundary. `max` then caps connections rather than concurrent
+     queries: with the default pool of 10, a burst of 1000 queries no longer
+     runs as 100 rounds of 10. Only queries that asked to be pipelined are
+     counted, so transactions, cursors and prepared statements are not
+     affected. */
   pipelineMaxQueries?: number;
 
   /**
-   * How many pooled connections the pipelined path may borrow at once
-   * (default: the pool's own `max`).
+   * How many pooled connections pipelined queries may use at once.
+   * Lower it to keep connections free for `acquire()` during a burst.
+   * Negative values count as 0.
    *
-   * The server runs one connection's statements serially, so a burst
-   * spread over ten connections finishes in a fraction of the time it
-   * takes on one. Borrowed connections are handed straight back the
-   * moment they go idle, so this is a ceiling on how wide a single burst
-   * may fan out, not a reservation - lower it to keep connections free
-   * for acquire() while a burst is running.
+   * @defaultValue the pool's own `max`
    */
+  /* The server runs one connection's statements serially, so a burst over
+     ten connections finishes far sooner than on one. Borrowed connections
+     go back the moment they are idle, so this caps how wide a burst fans
+     out; it reserves nothing. */
   pipelineMaxConnections?: number;
 
   /**
    * A name for the pool, which instrumentation reports metrics under
-   * (`db.client.connection.pool.name` in OpenTelemetry). Without one, the
-   * database name is used, and the pools of one database are counted
-   * together.
+   * (`db.client.connection.pool.name` in OpenTelemetry, as
+   * `postgrejs-otel` reports it). Without one, the database name is used,
+   * and the pools of one database are counted together.
+   *
+   * Added in 3.15.0.
    */
   name?: string;
 }

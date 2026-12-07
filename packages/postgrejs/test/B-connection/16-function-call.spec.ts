@@ -1,5 +1,5 @@
 import { expect } from 'expect';
-import { Connection, DataFormat } from 'postgrejs';
+import { Connection, DataFormat, type FunctionCallOptions } from 'postgrejs';
 
 describe('callFunction() (legacy Function Call sub-protocol)', () => {
   let connection: Connection;
@@ -53,6 +53,27 @@ describe('callFunction() (legacy Function Call sub-protocol)', () => {
     const oid = await findOid('md5', 1);
     const result = await connection.callFunction(oid, [null]);
     expect(result.result).toBeNull();
+  });
+
+  it('should cancel the call when its signal fires', async () => {
+    const oid = await findOid('pg_sleep', 1);
+    const seconds = Buffer.alloc(8);
+    seconds.writeDoubleBE(5);
+    const controller = new AbortController();
+    const options: FunctionCallOptions = {
+      argFormats: [DataFormat.binary],
+      signal: controller.signal,
+    };
+    const reason = new Error('stop');
+    setTimeout(() => controller.abort(reason), 50);
+    const started = Date.now();
+    await expect(connection.callFunction(oid, [seconds], options)).rejects.toBe(
+      reason,
+    );
+    expect(Date.now() - started).toBeLessThan(4000);
+    // The connection is still usable afterwards.
+    const r = await connection.query('select 1');
+    expect(r.rows?.[0][0]).toStrictEqual(1);
   });
 
   it('should reject with the server error for an unknown function OID', async () => {

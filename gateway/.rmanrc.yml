@@ -1,0 +1,5 @@
+# The gateway is versioned on a line of its own, not with the npm packages: its own version, its
+# own `gateway-v*` tags, CHANGELOG-gateway.md and a GitHub Release of its own. It began at 1.0.0.
+group: gateway
+changelog:
+  tagPattern: 'gateway-v*'

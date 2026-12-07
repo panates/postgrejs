@@ -26,7 +26,7 @@ export type CliParseResult =
  * A leading `--` is dropped first, so `pnpm run bench -- --lib=pg` means the
  * same as `pnpm run bench --lib=pg`.
  *
- * @param args The arguments after the script name, as `hideBin(process.argv)`
+ * @param args - The arguments after the script name, as `hideBin(process.argv)`
  * returns them.
  * @returns The resolved options, or the help/version text when one of those
  * flags was given and nothing should run.
@@ -114,11 +114,11 @@ export async function parseCliArgs(args: string[]): Promise<CliParseResult> {
 /**
  * Expands a comma-separated `--lib`/`--scenario` value into ids.
  *
- * @param value The raw option value: `all`, `none`, or a comma-separated
+ * @param value - The raw option value: `all`, `none`, or a comma-separated
  * list whose items may start and/or end with `*` as a wildcard.
- * @param matchAgainst What an individual (non-"all"/"none") item is
+ * @param matchAgainst - What an individual (non-"all"/"none") item is
  * validated/matched against.
- * @param allExpansion What "all" expands to - defaults to `matchAgainst`,
+ * @param allExpansion - What "all" expands to - defaults to `matchAgainst`,
  * but `--lib`'s "all" deliberately expands to a narrower default set (see
  * DEFAULT_LIB_IDS) while still accepting an opt-in-only id explicitly.
  * @returns The matching ids, each once, in the order they first matched.

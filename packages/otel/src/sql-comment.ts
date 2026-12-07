@@ -6,9 +6,9 @@ import { isSpanContextValid } from '@opentelemetry/api';
  * format: `key='value'` pairs sorted by key, keys and values URL-encoded,
  * a quote inside a value escaped with a backslash.
  *
- * @param tags Static key/value pairs, such as Datadog's `dddbs` and `dde`.
+ * @param tags - Static key/value pairs, such as Datadog's `dddbs` and `dde`.
  * Keys with an empty or undefined value are left out.
- * @param spanContext When given and valid, its W3C `traceparent` is added.
+ * @param spanContext - When given and valid, its W3C `traceparent` is added.
  * @returns The comment followed by a space, or an empty string when there
  * is nothing to put in it.
  */
@@ -34,7 +34,7 @@ export function buildSqlComment(
 /**
  * The W3C `traceparent` header value for a span context.
  *
- * @param sc The span context.
+ * @param sc - The span context.
  * @returns `00-<trace id>-<span id>-<flags>`.
  */
 export function traceparent(sc: SpanContext): string {

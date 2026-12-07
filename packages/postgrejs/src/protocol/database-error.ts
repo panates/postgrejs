@@ -2,12 +2,35 @@ import type { BatchCommandResult } from '../interfaces/batch-result.js';
 import { Protocol } from './protocol.js';
 
 /**
- * An error the server reported, with every field it sent.
+ * An error reported by the server, with every field it sent.
  *
- * `code` is the five-character SQLSTATE and is the thing to branch on -
- * `23505` for a unique violation, `40P01` for a deadlock - since the
- * message is localized and may be reworded between releases. `detail`,
- * `hint`, `position` and the rest are there when the server sent them.
+ * `query()`, `execute()` and the other methods that run a statement
+ * reject with a `DatabaseError` when the server refuses the statement.
+ * The client builds it; you do not construct one yourself. A connection
+ * that drops unexpectedly rejects with `ConnectionLostError` instead.
+ *
+ * Things to know:
+ *
+ * - Branch on `code`, the five-character SQLSTATE: `23505` for a unique
+ *   violation, `40P01` for a deadlock. The message is localized and may
+ *   change between releases.
+ * - The server sends only the fields that apply, so any other field may
+ *   be undefined.
+ * - Match patterns against `serverMessage`, not `message`, which may have
+ *   the position and the offending line added.
+ *
+ * @example
+ * ```ts
+ * try {
+ *   await connection.query('insert into users(email) values ($1)', {
+ *     params: [email],
+ *   });
+ * } catch (e) {
+ *   if (e instanceof DatabaseError && e.code === '23505') {
+ *     console.log(`duplicate key: ${e.constraint}`);
+ *   } else throw e;
+ * }
+ * ```
  */
 export class DatabaseError extends Error {
   /**
@@ -19,44 +42,76 @@ export class DatabaseError extends Error {
    */
   failedIndex?: number;
   /**
-   * The sets that had already completed when the batch failed, in
-   * submission order - only set by PreparedStatement.executeBatch(). They
-   * did run, but the batch shares one implicit transaction, so unless an
-   * explicit transaction was already open they are rolled back with it.
+   * The parameter sets that completed before the failure, in order. Set
+   * only by `PreparedStatement.executeBatch()`, not by `pipeline()`. Unless
+   * a transaction was already open, they were rolled back with the batch.
    */
+  /* The batch shares one implicit transaction. pipeline() keeps no results
+     of the statements before the failed one. */
   batchResults?: BatchCommandResult[];
   /**
-   * The message exactly as PostgreSQL sent it.
-   *
-   * `message` is decorated where the server reported a position - the
-   * line and column, the offending source line and a caret under it -
-   * which is what makes an error readable in a terminal with no extra
-   * work, and would otherwise leave nothing holding the original. A
-   * consumer that parses the text needs the original: PostgreSQL does
-   * not always put the interesting part in a field, so an anchored
-   * pattern like `/^column (.+) does not exist$/` is how the column name
-   * is read, and a suffix defeats it.
-   *
-   * Always set, and equal to `message` when nothing was decorated.
+   * The message exactly as PostgreSQL sent it. `message` may have the
+   * position, the source line and a caret added; match patterns against
+   * this one. Equal to `message` when nothing was added.
    */
+  /* PostgreSQL does not always put the interesting part in a field, so an
+     anchored pattern like /^column (.+) does not exist$/ is how a column
+     name is read, and the decoration would defeat it. */
   readonly serverMessage: string;
+  /**
+   * How serious the error is: `ERROR`, `FATAL` or `PANIC`, or for a
+   * notice `WARNING`, `NOTICE`, `DEBUG`, `INFO` or `LOG`.
+   */
   severity?: string;
+  /** The SQLSTATE error code, five characters, such as `23505`. */
   code?: string;
+  /** A secondary message with more detail about the problem. */
   detail?: string;
+  /** A suggestion of what to do about the problem. */
   hint?: string;
+  /**
+   * Where in the query text the error occurred, as a 1-based character
+   * index into the original query string.
+   */
   position?: number;
+  /**
+   * Like `position`, but an index into `internalQuery`, a query the
+   * server generated internally. Kept as the string the server sent.
+   */
   internalPosition?: string;
+  /** The text of the internally generated query that failed, such as a statement inside a PL/pgSQL function. */
   internalQuery?: string;
+  /** The context in which the error occurred, such as a call stack of PL/pgSQL functions. */
   where?: string;
+  /** The name of the schema the error is associated with. */
   schema?: string;
+  /** The name of the table the error is associated with. */
   table?: string;
+  /** The name of the column the error is associated with. */
   column?: string;
+  /** The name of the data type the error is associated with. */
   dataType?: string;
+  /** The name of the constraint the error is associated with. */
   constraint?: string;
+  /**
+   * The 1-based line number of `position` within the SQL text.
+   *
+   * Not sent by the server: `Connection` computes it from `position`, and
+   * only when `position` is present. With it, `message` gets an
+   * `at line N column M` suffix and the offending line.
+   */
   lineNr?: number;
+  /** The column of `position` within its line. Computed like `lineNr`. */
   colNr?: number;
+  /** The text of the line `position` falls on. Computed like `lineNr`. */
   line?: string;
 
+  /**
+   * Creates the error from the server's `ErrorResponse` message. The
+   * client calls this; you do not.
+   *
+   * @param msg - The decoded `ErrorResponse` fields.
+   */
   constructor(msg: Protocol.ErrorResponseMessage) {
     super(msg.message);
     Object.assign(this, {

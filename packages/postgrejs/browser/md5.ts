@@ -1,7 +1,7 @@
 /**
  * MD5 of some bytes, as RFC 1321 defines it.
  *
- * @param input The bytes to hash.
+ * @param input - The bytes to hash.
  * @returns The 16-byte digest.
  */
 /* Only for the browser build, where WebCrypto has no MD5 at all, and only

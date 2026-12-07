@@ -35,8 +35,8 @@ export class Portal {
   private readonly _name?: string;
 
   /**
-   * @param statement The statement this portal binds.
-   * @param name What the server will know the portal by.
+   * @param statement - The statement this portal binds.
+   * @param name - What the server will know the portal by.
    */
   constructor(statement: PreparedStatement, name: string) {
     this._statement = statement;
@@ -122,7 +122,7 @@ export class Portal {
    * - PortalSuspended when the limit stopped it and there is more,
    * CommandComplete when the rows ran out.
    *
-   * @param fetchCount How many rows to ask for; every remaining row when
+   * @param fetchCount - How many rows to ask for; every remaining row when
    * it is absent or zero.
    * @returns The raw rows and how the execution ended.
    * @throws DatabaseError When the server refuses it - `34000` when the

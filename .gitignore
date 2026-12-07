@@ -3,6 +3,9 @@ node_modules
 
 # Build output
 build/
+# The Rust workspace's build, and the archives the release job packs from it
+target/
+/gateway/dist/
 packages/*/build
 *.tsbuildinfo
 /examples/*/package-lock.json

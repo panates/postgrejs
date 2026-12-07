@@ -9,7 +9,7 @@ export interface StatementPrepareOptions {
   paramTypes?: OID[];
   /**
    * Data type map instance
-   * @default GlobalTypeMap
+   * @defaultValue GlobalTypeMap
    */
   typeMap?: DataTypeMap;
 }

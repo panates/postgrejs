@@ -1,49 +1,75 @@
 /**
- * Whether `sql` holds more than one statement.
+ * Returns whether `sql` holds more than one statement.
  *
- * This client has two ways to send SQL and they are not interchangeable:
- * `query()` speaks the extended protocol, which PostgreSQL will not let
- * carry more than one command, and `execute()` sends a simple `Query`,
- * which may hold a whole script but gives up the prepared plan. A caller
- * that knows which it has picks the right one and needs nothing from
- * here. A caller with a single SQL-taking API above it - an ORM adapter,
- * a migration runner, a REPL, anything taking SQL from a user - has to
- * choose before it can send, and both shapes arrive at the same method.
+ * Use it when SQL arrives from somewhere you do not control, such as an
+ * ORM adapter, a migration runner or a REPL, and you must pick the method
+ * to send it with. `query()` takes one statement and can reuse a prepared
+ * plan. `execute()` takes a whole script but prepares nothing. When you
+ * know which kind of SQL you have, call the right method directly.
  *
- * Nobody can answer that from the wire: the server does the parsing, and
- * its count arrives with the results, long after the choice was made.
- * `pg` picks from whether the call happened to carry parameters, which
- * is a guess about intent rather than an answer. So the question belongs
- * here, beside the two functions whose difference raises it.
+ * Things to know:
  *
- * It is a scanner and not a parser - one pass, one boolean - and what it
- * skips is everything a `;` can hide inside:
+ * - A `;` inside a string, a quoted identifier, a dollar-quoted body or a
+ *   comment does not count.
+ * - A trailing `;`, or a run of them, is not a second statement.
+ * - It scans the text. It does not parse or check the SQL.
+ * - `query()` and `execute()` do not call it for you.
  *
- * | construct | skipped to |
- * | --- | --- |
- * | `'...'` | the closing quote, `''` being an escaped one |
- * | `E'...'` | the same, and `\'` too |
- * | `"..."` | the closing quote of an identifier, `""` escaped |
- * | `$tag$...$tag$` | the matching tag - a function body |
- * | `-- ...` | end of line |
- * | `/* ... *\/` | the matching close, which PostgreSQL nests |
+ * @example
+ * ```ts
+ * const result = isMultiStatement(text)
+ *   ? await connection.execute(text)
+ *   : await connection.query(text);
+ * ```
  *
- * A trailing `;`, or a run of them with only whitespace and comments
- * after, is not a second statement: the server takes `select 1;;` on the
- * extended protocol without complaint.
+ * @example
+ * ```ts
+ * isMultiStatement('select 1; select 2'); // true
+ * isMultiStatement('select $1;'); // false
+ * isMultiStatement("select ';'"); // false
+ * ```
  *
- * Which way a wrong answer goes is not symmetric, and the tests are built
- * on that: saying *several* about one statement costs it its prepared
- * plan and nothing else, while saying *one* about several reaches the
- * caller as `42601 cannot insert multiple commands into a prepared
- * statement`.
- *
- * One boundary, left as it is: under `standard_conforming_strings = off`
- * a backslash escapes inside a plain `'...'` too, so `select 'a\'; select
- * 2` is one malformed statement to the server and two to this. Both roads
- * end in an error, nothing is decoded wrongly, and that setting has
- * defaulted to `on` since PostgreSQL 9.1.
+ * @param sql - The SQL text to scan.
+ * @returns True when `sql` holds more than one statement.
  */
+/* Why it exists: the extended protocol behind query() refuses more than
+   one command, and the simple Query behind execute() gives up the
+   prepared plan. Nobody can answer the question from the wire: the
+   server does the parsing, and its count arrives with the results, long
+   after the choice was made. `pg` picks from whether the call happened to
+   carry parameters, which is a guess about intent rather than an answer.
+   So the question belongs here, beside the two functions whose difference
+   raises it.
+
+   It is a scanner and not a parser - one pass, one boolean - and what it
+   skips is everything a `;` can hide inside:
+
+     '...'           the closing quote, '' being an escaped one
+     E'...'          the same, and \' too
+     "..."           the closing quote of an identifier, "" escaped
+     $tag$...$tag$   the matching tag - a function body. A $1 placeholder
+                     opens no quote
+     -- ...          end of line
+     / * ... * /     the matching close, which PostgreSQL nests
+
+   The server takes `select 1;;` on the extended protocol without
+   complaint, which is why a trailing run of semicolons is not a second
+   statement.
+
+   Which way a wrong answer goes is not symmetric, and the tests are built
+   on that: saying *several* about one statement costs it its prepared
+   plan and nothing else, while saying *one* about several reaches the
+   caller as `42601 cannot insert multiple commands into a prepared
+   statement`.
+
+   One boundary, left as it is: under `standard_conforming_strings = off`
+   a backslash escapes inside a plain '...' too, so
+   `select 'a\'; select 2` is one malformed statement to the server and
+   two to this. Both roads end in an error, nothing is decoded wrongly,
+   and that setting has defaulted to `on` since PostgreSQL 9.1.
+
+   query() and execute() do not call this themselves: a scan on every
+   statement would be a cost every caller pays for a mistake few make. */
 export function isMultiStatement(sql: string): boolean {
   const len = sql.length;
   let i = 0;

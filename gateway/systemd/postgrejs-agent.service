@@ -1,0 +1,49 @@
+# postgrejs-agent as a systemd service, on the PostgreSQL server's host. gateway/install.sh
+# --systemd installs it to /etc/systemd/system with the postgrejs user and /etc/postgrejs; the
+# configuration file and the key file are yours to write (see
+# https://www.postgrejs.com/docs/guides/gateway/installing).
+#
+#   systemctl enable --now postgrejs-agent
+#   systemctl reload postgrejs-agent     # SIGHUP: reads the file, the key file included, again
+
+[Unit]
+Description=postgrejs-agent, which dials postgrejs-gateway proxies for this PostgreSQL server
+Documentation=https://www.postgrejs.com/docs/guides/gateway/agents
+Wants=network-online.target
+After=network-online.target postgresql.service
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/postgrejs-agent --config /etc/postgrejs/agent.toml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2s
+User=postgrejs
+Group=postgrejs
+# The agent names itself after HOSTNAME to the proxies, and systemd does not set it.
+Environment=HOSTNAME=%H
+# /run/postgrejs-agent, for the validator socket of token logins: [validator] socket =
+# "/run/postgrejs-agent/validator.sock". 0755 so that PostgreSQL's user can reach the socket in it;
+# the socket's own mode decides who may connect.
+RuntimeDirectory=postgrejs-agent
+RuntimeDirectoryMode=0755
+
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+# The filesystem is read-only to the agent, which still connects to PostgreSQL's socket in
+# /var/run/postgresql: connecting needs write permission on the socket, not on its filesystem.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

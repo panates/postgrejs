@@ -9,39 +9,97 @@ import { stringifyArrayLiteral } from './stringify-arrayliteral.js';
 import { isUnspecifiedParam } from './unspecified-param.js';
 
 /**
- * A statement built by the `sql` tag: its text with the values pulled out.
+ * A statement built by the `sql` tag: its text, with the values pulled out
+ * as parameters.
  *
- * The same object serves both protocols, which is the point of building it
- * rather than a string. query() takes `sql` and `params` and lets the server
- * receive the values out of band, where they can never be read as SQL.
- * execute() has no such option - the Simple Query protocol carries no
- * parameters at all - so it takes stringify(), which writes the values into
- * the statement as properly encoded literals.
+ * You rarely create one directly. `sql`, `sql.ident()`, `sql.values()` and
+ * `sql.set()` return one, and you pass it to `query()`, `execute()` or
+ * `pipeline()`. You can also put one inside another `sql` template as a
+ * fragment.
  *
- * Those two are not equally strong. Parameters are safe by construction;
- * literals are only as safe as the encoder, which is why stringify() refuses
- * to guess (see below) instead of producing something that looks plausible.
+ * Things to know:
+ *
+ * - `query()` sends `sql` and `params` separately. A value can never be
+ *   read as SQL.
+ * - `execute()` has no parameters. It sends `stringify()`, the text with
+ *   each value written in as a literal.
+ * - Parameters are the safer of the two. Prefer `query()` when you can.
+ *
+ * @example
+ * ```ts
+ * const req = sql`select * from users where id = ${7}`;
+ * req.sql; // 'select * from users where id = $1'
+ * req.params; // [7]
+ * await connection.query(req);
+ * ```
  */
+/* The same object serves both protocols, which is the point of building it
+   rather than a string. query() lets the server receive the values out of
+   band; the Simple Query protocol behind execute() carries no parameters
+   at all. Parameters are safe by construction; literals are only as safe
+   as the encoder, which is why stringify() refuses to guess instead of
+   producing something that looks plausible. */
 export class QueryRequest {
+  /** The statement text, with `$1`, `$2`, ... where the values go. */
   readonly sql: string;
+  /** The values pulled out of the template, in placeholder order. */
   readonly params: any[];
 
+  /**
+   * Wraps statement text and its values.
+   *
+   * The `sql` tag and its helpers are the usual way to get one. Use the
+   * constructor when you already have text with `$n` placeholders.
+   *
+   * @example
+   * ```ts
+   * const req = new QueryRequest('select * from users where id = $1', [7]);
+   * ```
+   *
+   * @param text - The statement text, with `$n` placeholders.
+   * @param params - The value for each placeholder, `$1` first.
+   */
   constructor(text: string, params: any[]) {
     this.sql = text;
     this.params = params;
   }
 
   /**
-   * The statement with its values written in as literals, for the Simple
-   * Query protocol.
+   * Returns the statement with its values written in as literals.
    *
-   * Every value is encoded by its own data type and given an explicit cast:
-   * a parameter carries its OID in the Bind message, but a literal carries
-   * nothing, so without the cast the server would infer a type from context
-   * and the same statement could mean different things through query() and
-   * execute(). A value whose type has no text encoding throws rather than
-   * falling back to a generic conversion.
+   * `execute()` calls this for you, since the Simple Query protocol has no
+   * parameters. Call it yourself to log or inspect the final SQL. To run
+   * the statement, `query()` is safer: it sends the values as parameters.
+   *
+   * Things to know:
+   *
+   * - Most values get an explicit cast, such as `'5'::int4` or
+   *   `'(1,2)'::point`.
+   * - A `string`, a `Date`, an array of strings or `Date`s, and an array of
+   *   numbers or `bigint`s are written with no cast. The server types them
+   *   from where they land, as it does for a parameter.
+   * - A `BindParam` with an OID is always cast to that type.
+   * - `null` and `undefined` become `null`.
+   * - A placeholder with no value is left as it is.
+   *
+   * @example
+   * ```ts
+   * sql`select ${'x'}, ${5}`.stringify(); // select 'x', '5'::int4
+   * ```
+   *
+   * @param options - How values are encoded as text (the same
+   *   `DataMappingOptions` a query takes), plus `typeMap`, the types to
+   *   encode with. `typeMap` defaults to the global type map.
+   * @returns The statement text with every `$n` replaced by its literal.
+   * @throws TypeError When a value's data type has no text encoding. Use
+   *   `query()` instead, which sends it as a parameter.
    */
+  /* The cast is there because a parameter carries its OID in the Bind
+     message, but a literal carries nothing. Without it the server would
+     infer a type from context, and the same statement could mean
+     different things through query() and execute(). The uncast values
+     are exactly the ones that go out as parameters with no declared type
+     (see unspecified-param.ts). */
   stringify(options?: DataMappingOptions & { typeMap?: DataTypeMap }): string {
     const typeMap = options?.typeMap || GlobalTypeMap;
     const params = this.params;
@@ -56,23 +114,32 @@ export class QueryRequest {
 }
 
 /**
- * Builds a QueryRequest from a template literal, turning every interpolated
- * value into a bind parameter.
+ * Builds a `QueryRequest` from a template literal. Every interpolated value
+ * becomes a bind parameter.
  *
+ * Use it whenever a statement contains values. The values are never
+ * written into the text, so they cannot be read as SQL. For a table or
+ * column name, which cannot be a parameter, use `sql.ident()`.
+ *
+ * A nested `QueryRequest` is spliced in as a fragment, with its parameters
+ * renumbered. This lets you build a statement from pieces, as the second
+ * example shows.
+ *
+ * @example
  * ```ts
  * await connection.query(sql`select * from t where id = any(${[1, 3]})`);
  * ```
  *
- * A nested QueryRequest is spliced in as a fragment with its parameters
- * renumbered, so a statement can be assembled from pieces:
- *
+ * @example
  * ```ts
  * const filter = city ? sql`where city = ${city}` : sql``;
  * await connection.query(sql`select * from t ${filter} order by id`);
  * ```
  *
- * Interpolated values are never written into the text, so this is not string
- * building with extra steps - there is no way for a value to be read as SQL.
+ * @param strings - The template's literal parts.
+ * @param values - The interpolated values. Each becomes a parameter,
+ *   except a `QueryRequest`, which is spliced in as a fragment.
+ * @returns The statement and its parameters.
  */
 export function sql(
   strings: TemplateStringsArray,
@@ -102,14 +169,25 @@ export function sql(
 /**
  * Quotes a table, column or schema name for use inside a `sql` template.
  *
- * Values become parameters, but names cannot: `$1` is always a value, so
- * `sql`select ${col} from t`` selects the string, not the column. This
- * writes the name into the statement instead, quoted the way PostgreSQL's
- * own `quote_ident()` does.
+ * Use it for a name that is only known at run time. A plain interpolation
+ * does not work for names: `$1` is always a value, so `${col}` in a `sql`
+ * template selects the string, not the column. `sql.ident()` writes the
+ * name into the statement instead, quoted the way PostgreSQL's own
+ * `quote_ident()` does.
  *
+ * The quoted name is case-sensitive: `Users` and `users` are different
+ * tables.
+ *
+ * @example
  * ```ts
- * await connection.query(sql`select ${sql.ident(col)} from ${sql.ident(table)}`);
+ * await connection.query(
+ *   sql`select ${sql.ident(col)} from ${sql.ident(table)}`,
+ * );
  * ```
+ *
+ * @param name - The table, column or schema name.
+ * @returns A fragment holding the quoted name and no parameters.
+ * @throws Error When `name` contains a NUL byte.
  */
 sql.ident = function ident(name: string): QueryRequest {
   return new QueryRequest(escapeIdentifier(name), []);
@@ -119,18 +197,39 @@ sql.ident = function ident(name: string): QueryRequest {
  * Builds the column list and VALUES clause of an INSERT from an object, or
  * from an array of objects for a multi-row insert.
  *
+ * Use it to insert rows you already have as objects. For an UPDATE, use
+ * `sql.set()`. For many thousands of rows, `copyFromRows()` is faster.
+ *
+ * Things to know:
+ *
+ * - Every value is a parameter.
+ * - Without `columns`, the columns are the keys of the first row.
+ * - Pass `columns` whenever the object comes from outside, such as a
+ *   request body. Otherwise the input decides which columns are written.
+ *
+ * @example
  * ```ts
  * await connection.query(sql`insert into users ${sql.values(user)}`);
  * // insert into users ("id","name") values ($1,$2)
  * ```
  *
- * `columns` restricts and orders what is written. Pass it whenever the
- * object comes from outside - a request body, say. Without it the columns
- * are whatever keys the object happens to carry, so a caller could add one
- * you did not intend to accept. The values are always parameters, so this
- * is not an SQL injection either way; it is the column list that needs
- * deciding by you rather than by the input.
+ * @example
+ * ```ts
+ * await connection.query(
+ *   sql`insert into users ${sql.values(body, ['name', 'email'])}`,
+ * );
+ * ```
+ *
+ * @param data - One row, or an array of rows.
+ * @param columns - The columns to write, in order. Defaults to the keys of
+ *   the first row.
+ * @returns A fragment, `(cols) values (...),(...)`, with one parameter per
+ *   cell.
+ * @throws TypeError When there are no rows, or no columns.
  */
+/* The values are always parameters, so leaving out `columns` is not an
+   SQL injection either way. It is the column list that should be decided
+   by the caller rather than by the input. */
 sql.values = function values(
   data: Record<string, any> | Record<string, any>[],
   columns?: string[],
@@ -155,6 +254,14 @@ sql.values = function values(
 /**
  * Builds the assignment list of an UPDATE from an object.
  *
+ * Use it to update the columns you have as an object. For an INSERT, use
+ * `sql.values()`.
+ *
+ * Every value is a parameter. Without `columns`, the columns are the keys
+ * of `data`. Pass `columns` whenever the object comes from outside, as for
+ * `sql.values()`.
+ *
+ * @example
  * ```ts
  * await connection.query(
  *   sql`update users set ${sql.set({ city })} where id = ${id}`,
@@ -162,8 +269,11 @@ sql.values = function values(
  * // update users set "city" = $1 where id = $2
  * ```
  *
- * `columns` restricts what is written, for the same reason as in
- * sql.values().
+ * @param data - The new values, by column name.
+ * @param columns - The columns to write, in order. Defaults to the keys of
+ *   `data`.
+ * @returns A fragment, `"col" = $1, ...`, with one parameter per column.
+ * @throws TypeError When there are no columns.
  */
 sql.set = function set(
   data: Record<string, any>,

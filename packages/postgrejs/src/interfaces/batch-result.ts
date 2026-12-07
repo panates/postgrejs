@@ -11,7 +11,12 @@ export interface BatchCommandResult {
   command?: string;
   /** Rows affected, for INSERT/UPDATE/DELETE/MERGE - as in QueryResult. */
   rowsAffected?: number;
-  /** The command tag's row count, for any command - as in QueryResult. */
+  /**
+   * The row count in this set's command tag, for any command whose tag
+   * carries one - as in `CommandResult.rowCount`.
+   *
+   * Added in 3.17.0.
+   */
   rowCount?: number;
   /**
    * Rows this set returned, decoded the same way `execute()` decodes them
@@ -41,6 +46,9 @@ export interface BatchResult {
    * statement, so the shape cannot differ between them.
    */
   fields?: FieldInfo[];
-  /** Wall time for the whole batch, when `timing` is enabled. */
+  /**
+   * Wall time for the whole batch in milliseconds, when `timing` is
+   * enabled.
+   */
   executeTime?: number;
 }

@@ -1,6 +1,16 @@
 import { expect } from 'expect';
 import { Connection, Pool } from 'postgrejs';
 
+/* NOTIFY reaches every listener in the database, so another client of the
+   same database - a second run of this suite, or another project's tests -
+   would add notifications to these. A suffix of this run's own keeps the
+   channels apart; the channel-name tests below keep their exact names,
+   which are what they test. */
+const run = Math.random().toString(36).slice(2, 10);
+const event1 = `event1_${run}`;
+const event2 = `event2_${run}`;
+const eventOnce = `event_once_${run}`;
+
 describe('notification', () => {
   let connection: Connection;
   let pool: Pool;
@@ -22,9 +32,9 @@ describe('notification', () => {
         setTimeout(done, 100);
       });
       connection
-        .query('LISTEN event1')
+        .query(`LISTEN ${event1}`)
         .then(() => {
-          connection.query(`NOTIFY event1`).catch(done);
+          connection.query(`NOTIFY ${event1}`).catch(done);
         })
         .catch(done);
     });
@@ -36,11 +46,11 @@ describe('notification', () => {
       let events = 0;
       let callbacks = 0;
       connection.on('notification', () => events++);
-      await connection.listen('event_once', () => callbacks++);
+      await connection.listen(eventOnce, () => callbacks++);
       const other = new Connection();
       await other.connect();
       try {
-        await other.query(`NOTIFY event_once, 'x'`);
+        await other.query(`NOTIFY ${eventOnce}, 'x'`);
         await new Promise(resolve => setTimeout(resolve, 300));
       } finally {
         await other.close(0);
@@ -121,10 +131,10 @@ describe('notification', () => {
     it("should listen events using 'listen' feature", done => {
       Promise.resolve()
         .then(async () => {
-          await connection.listen('event1', () => {
+          await connection.listen(event1, () => {
             setTimeout(done, 100);
           });
-          await connection.query(`NOTIFY event1`).catch(done);
+          await connection.query(`NOTIFY ${event1}`).catch(done);
         })
         .catch(done);
     });
@@ -132,17 +142,17 @@ describe('notification', () => {
     it('should unlisten', done => {
       let i = 0;
       connection
-        .listen('event1', () => {
+        .listen(event1, () => {
           i++;
-          return connection.unListen('event1').then(() => {
-            connection.query(`NOTIFY event1`).catch(done);
+          return connection.unListen(event1).then(() => {
+            connection.query(`NOTIFY ${event1}`).catch(done);
             setTimeout(() => {
               if (i === 1) done();
               else done(new Error('Failed'));
             }, 1000);
           });
         })
-        .then(() => connection.query(`NOTIFY event1`))
+        .then(() => connection.query(`NOTIFY ${event1}`))
         .catch(done);
     });
   });
@@ -150,24 +160,24 @@ describe('notification', () => {
   describe('notification with Pool', () => {
     it('should create new connection and listen for events', done => {
       pool
-        .listen('event1', () =>
+        .listen(event1, () =>
           pool.unListenAll().then(() => {
             setTimeout(done, 100);
           }),
         )
-        .then(() => connection.query(`NOTIFY event1`))
+        .then(() => connection.query(`NOTIFY ${event1}`))
         .catch(done);
     });
 
     it('should unlisten', done => {
       let i = 0;
       pool
-        .listen('event1', () => {
+        .listen(event1, () => {
           i++;
           pool
-            .unListen('event1')
+            .unListen(event1)
             .then(() => {
-              connection.query(`NOTIFY event1`).catch(done);
+              connection.query(`NOTIFY ${event1}`).catch(done);
               setTimeout(() => {
                 if (i === 1) done();
                 else done(new Error('Failed'));
@@ -176,7 +186,7 @@ describe('notification', () => {
             .catch(() => undefined);
         })
         .then(() => {
-          connection.query(`NOTIFY event1`).catch(done);
+          connection.query(`NOTIFY ${event1}`).catch(done);
         })
         .catch(done);
     });
@@ -186,12 +196,12 @@ describe('notification', () => {
       // fall back to unListenAll() - it forwards to the still-open
       // notification connection instead, which stays alive for event2.
       let event2Count = 0;
-      await pool.listen('event1', () => undefined);
-      await pool.listen('event2', () => {
+      await pool.listen(event1, () => undefined);
+      await pool.listen(event2, () => {
         event2Count++;
       });
-      await pool.unListen('event1');
-      await connection.query(`NOTIFY event2`);
+      await pool.unListen(event1);
+      await connection.query(`NOTIFY ${event2}`);
       await new Promise(resolve => setTimeout(resolve, 200));
       expect(event2Count).toStrictEqual(1);
       await pool.unListenAll();
@@ -202,18 +212,18 @@ describe('notification', () => {
         .acquire()
         .then(async conn => {
           let i = 0;
-          await conn.listen('event1', () => {
+          await conn.listen(event1, () => {
             i++;
             conn.close().catch(() => undefined);
             setTimeout(() => {
-              connection.query(`NOTIFY event1`).catch(() => undefined);
+              connection.query(`NOTIFY ${event1}`).catch(() => undefined);
               setTimeout(() => {
                 if (i === 1) done();
                 else done(new Error('Failed'));
               }, 500);
             }, 500);
           });
-          await connection.query(`NOTIFY event1`);
+          await connection.query(`NOTIFY ${event1}`);
         })
         .catch(() => undefined);
     });
@@ -228,14 +238,20 @@ describe('notification', () => {
       // after any connection drop - the underlying pgbouncer/network
       // hiccup this exists to survive).
       let count = 0;
-      await pool.listen('event1', () => {
+      await pool.listen(event1, () => {
         count++;
       });
       const notifConn = (pool as any)._notificationConnection as Connection;
-      await notifConn.close(0);
-      // > the 500ms reconnect delay, plus room for connect() + registerEvents().
-      await new Promise(resolve => setTimeout(resolve, 1200));
-      await connection.query(`NOTIFY event1`);
+      const reconnected = new Promise(resolve =>
+        pool.once('reconnect', resolve),
+      );
+      // A real loss: a close() asked for does not reconnect.
+      await connection.query(
+        `select pg_terminate_backend(${notifConn.processID})`,
+      );
+      // After the 500 ms default delay, connect() and LISTEN again.
+      expect(await reconnected).toStrictEqual({ attempt: 1 });
+      await connection.query(`NOTIFY ${event1}`);
       await new Promise(resolve => setTimeout(resolve, 300));
       expect(count).toStrictEqual(1);
     });

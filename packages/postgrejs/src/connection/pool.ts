@@ -6,6 +6,8 @@ import {
 import { coerceToBoolean, coerceToInt } from 'putil-varhelpers';
 import { ConnectionState } from '../constants.js';
 import type { PoolConfiguration } from '../interfaces/database-connection-params.js';
+import type { CloseOptions } from '../interfaces/gateway.js';
+import type { PoolEvents } from '../interfaces/pool-events.js';
 import type { QueryOptions } from '../interfaces/query-options.js';
 import type { QueryResult } from '../interfaces/query-result.js';
 import type { ScriptExecuteOptions } from '../interfaces/script-execute-options.js';
@@ -21,6 +23,7 @@ import {
 } from '../tracing.js';
 import { normalizeChannelName } from '../util/channel-name.js';
 import { getConnectionConfig } from '../util/connection-config.js';
+import { MemoryTokenStore } from '../util/memory-token-store.js';
 import { QueryRequest } from '../util/sql-tag.js';
 import { startsCopy, startsTransaction } from '../util/starts-transaction.js';
 import { Connection, type NotificationCallback } from './connection.js';
@@ -62,35 +65,46 @@ interface PipelineSlot {
 }
 
 /**
- * A set of connections, handed out and taken back.
+ * A set of database connections that are opened when needed, lent out and
+ * taken back.
  *
- * Takes the same configuration a `Connection` does, plus how many to
- * keep (`min`, `max`) and how long an idle one lives. Nothing connects
- * until something is asked for.
+ * Use a pool in a server, or anywhere queries run from several places at
+ * once. `query()`, `execute()` and `transaction()` each take a connection,
+ * use it and give it back, so most code never holds a connection itself.
+ * Use `acquire()` only when several statements must run on the same
+ * connection, such as around an advisory lock. A script or CLI tool that
+ * runs one thing at a time can use a plain `Connection` instead.
  *
- * Most callers never hold a connection at all: `query()`, `execute()`
- * and `transaction()` take one, use it and give it back, so the pool is
- * a drop-in for a connection.
+ * Things to know:
  *
+ * - It takes the same configuration as a `Connection`, plus pool limits
+ *   such as `min`, `max` and `idleTimeoutMillis`.
+ * - Nothing connects until a connection is first needed. `start()` opens
+ *   the `min` connections early.
+ * - A connection taken with `acquire()` must be given back, with
+ *   `connection.close()` or `pool.release()`.
+ * - Its events and their arguments are listed in `PoolEvents`.
+ *
+ * @example
  * ```ts
+ * import { Pool } from 'postgrejs';
+ *
  * const pool = new Pool({ host: 'localhost', database: 'mydb', max: 10 });
- * const result = await pool.query('select * from customers');
+ * const result = await pool.query('select id, name from customers where id = $1', {
+ *   params: [1],
+ * });
+ * result.rows?.[0]; // [1, 'Acme']
  * await pool.close();
  * ```
- *
- * `acquire()` is for the cases that need one connection for several
- * statements - a session setting, an advisory lock - and its connection
- * must be released.
- *
- * Emits `connect`, `acquire`, `release`, `remove`, `close`, `error` and
- * `terminate`.
  */
-export class Pool extends SafeEventEmitter {
+export class Pool extends SafeEventEmitter<PoolEvents> {
   protected readonly _pool: LightningPool<IntlConnection>;
   protected readonly _notificationListeners = new SafeEventEmitter();
   protected _notificationConnection?: Connection;
   protected readonly _pipelineSlots: PipelineSlot[] = [];
   protected _closePublished = false;
+  /** Set by `close({ logout: true })`, read as each connection closes. */
+  protected _loggingOut = false;
   /**
    * Why a connection is about to be destroyed, for the ones that were not
    * destroyed on purpose. lightning-pool's own 'destroy' carries the
@@ -105,13 +119,17 @@ export class Pool extends SafeEventEmitter {
   readonly config: PoolConfiguration;
 
   /**
-   * @param config How to reach the server and how many connections to
-   * keep - an object, a connection string, or nothing to take it all
-   * from the environment.
+   * Creates the pool. No connection is opened yet.
+   *
+   * @param config - How to reach the server and how many connections to
+   * keep: an object, a connection string, or nothing to read it all from
+   * the environment.
    */
   constructor(config?: PoolConfiguration | string) {
     super();
     const cfg = getConnectionConfig(config) as PoolConfiguration;
+    // One store for every connection, so they all join one gateway session.
+    cfg.gatewayTokenStore ||= new MemoryTokenStore();
     this.config = Object.freeze(cfg);
     /* Every lightning-pool option has to be copied here by name.
        PoolConfiguration extends lightning-pool's own type, so one left out
@@ -176,7 +194,7 @@ export class Pool extends SafeEventEmitter {
           });
         }
         /* c8 ignore stop */
-        return intlCon.close();
+        return intlCon.close(this._loggingOut);
       },
       reset: (intlCon: IntlConnection) => {
         /* c8 ignore start */
@@ -234,28 +252,27 @@ export class Pool extends SafeEventEmitter {
       poolChannels.create.publish({ pool: this });
   }
 
-  /**
-   * Returns the number of connections that are currently acquired
-   */
+  /** How many connections are lent out right now. */
   get acquiredConnections() {
     return this._pool.acquired;
   }
 
-  /**
-   * Returns the number of unused connections in the pool
-   */
+  /** How many open connections are idle in the pool. */
   get idleConnections() {
     return this._pool.available;
   }
 
-  /**
-   * Returns total number of connections in the pool regardless of whether they are idle or in use
-   */
+  /** How many connections the pool has open, idle and lent out together. */
   get totalConnections() {
     return this._pool.size;
   }
 
-  /** How many callers are waiting for a connection to be free. */
+  /**
+   * How many callers are waiting for a connection to be free.
+   *
+   * A caller that gave up after `acquireTimeoutMillis` is no longer
+   * counted. Added in 3.15.0.
+   */
   /* Needs lightning-pool 4.14.2: before it, a request that timed out stayed
      in the queue and `pending` kept counting a caller who had left. */
   get pendingAcquires(): number {
@@ -263,18 +280,47 @@ export class Pool extends SafeEventEmitter {
   }
 
   /**
-   * Opens the `min` connections now instead of waiting for the first
-   * caller to need one.
+   * Opens the `min` connections now, instead of when they are first
+   * needed.
    *
-   * Never required: a pool that is only used starts itself. Worth it
-   * where the first query should not pay for the handshake.
+   * You never have to call it: a pool starts itself on first use. Call it
+   * when the first query should not wait for a connection to open.
    */
   start() {
     return this._pool.start();
   }
 
   /**
-   * Obtains a connection from the connection pool
+   * Takes a connection out of the pool for the caller's own use.
+   *
+   * Use it when several statements must run on the same connection, such
+   * as around an advisory lock. For one statement use `query()` or
+   * `execute()`, and for a transaction use `transaction()`: they give the
+   * connection back on their own.
+   *
+   * Things to know:
+   *
+   * - It reuses an idle connection, opens a new one if `max` allows, or
+   *   waits for one to be given back.
+   * - The connection must be given back with `connection.close()` or
+   *   `pool.release(connection)`. One that is never given back is lost to
+   *   the pool until the pool closes.
+   *
+   * @example
+   * ```ts
+   * const connection = await pool.acquire();
+   * try {
+   *   await connection.query('select pg_advisory_lock($1)', { params: [42] });
+   *   await connection.query('update jobs set state = $1 where id = $2', {
+   *     params: ['running', 7],
+   *   });
+   *   await connection.query('select pg_advisory_unlock($1)', { params: [42] });
+   * } finally {
+   *   await connection.close();
+   * }
+   * ```
+   *
+   * @returns A connection reserved for the caller.
    */
   /* Not async itself, for the reason given on Connection.query(). */
   acquire(): Promise<Connection> {
@@ -289,13 +335,31 @@ export class Pool extends SafeEventEmitter {
   }
 
   /**
-   * Shuts down the pool and destroys all resources.
+   * Closes every connection of the pool, and the notification connection
+   * if `listen()` opened one.
+   *
+   * With `logout`, a pool that reaches PostgreSQL through postgrejs-gateway
+   * ends its gateway session as well and forgets the token.
+   *
+   * @example
+   * ```ts
+   * await pool.close({ logout: true });
+   * ```
+   *
+   * @param options - `terminateWait` and `logout`; a number is
+   *   `terminateWait`. `terminateWait` is how long, in ms, to wait for
+   *   running queries to finish before a connection is closed anyway, 10000
+   *   by default.
    */
-  async close(terminateWait?: number): Promise<void> {
+  async close(options?: number | CloseOptions): Promise<void> {
+    const { terminateWait, logout } =
+      typeof options === 'number' ? { terminateWait: options } : options || {};
+    if (logout) this._loggingOut = true;
     this._notificationListeners.removeAllListeners();
-    await this._notificationConnection?.close(terminateWait);
+    await this._notificationConnection?.close({ terminateWait, logout });
     const ms = terminateWait == null ? 10000 : terminateWait;
     await this._pool.closeAsync(ms);
+    if (logout) this.config.gatewayTokenStore!.set(undefined);
     if (!this._closePublished && poolChannels.close.hasSubscribers) {
       this._closePublished = true;
       poolChannels.close.publish({ pool: this });
@@ -303,8 +367,36 @@ export class Pool extends SafeEventEmitter {
   }
 
   /**
-   * Executes a script
+   * Runs a script of one or more statements on a pooled connection, then
+   * gives the connection back.
+   *
+   * Use it for scripts and for statements without parameters, such as
+   * migrations or `set`/`create` commands. For one statement with
+   * parameters, use `query()`.
+   *
+   * Things to know:
+   *
+   * - A script takes no `params`. A statement built with the `sql` tag has
+   *   its values written into the SQL text as literals.
+   * - With `pipeline` on (per call or in the pool config), the script may
+   *   run on a connection that other callers are using at the same time.
+   *   See `QueryOptions.pipeline`.
+   *
+   * @example
+   * ```ts
+   * const { results } = await pool.execute(`
+   *   create table if not exists tags (id serial primary key, name text);
+   *   insert into tags (name) values ('red'), ('blue');
+   * `);
+   * results[1].rowsAffected; // 2
+   * ```
+   *
+   * @param sql - One or more SQL statements, or a statement built with
+   * the `sql` tag.
+   * @param options - The same options `Connection.execute()` takes.
+   * @returns The result of each statement in the script.
    */
+  /* Runs with the Simple Query protocol, which carries no parameters. */
   async execute(
     sql: string | QueryRequest,
     options?: PoolScriptExecuteOptions,
@@ -338,8 +430,54 @@ export class Pool extends SafeEventEmitter {
   }
 
   /**
-   * Executes a query
+   * Runs one statement on a pooled connection, then gives the connection
+   * back.
+   *
+   * This is the usual way to run a statement through a pool. Use
+   * `execute()` for a script of several statements, and `transaction()`
+   * when statements must share one transaction.
+   *
+   * Things to know:
+   *
+   * - With `cursor: true`, the connection stays with the returned `Cursor`
+   *   and goes back to the pool when the cursor closes. A cursor that is
+   *   never closed holds its connection until the pool closes.
+   * - With `pipeline` on (per call or in the pool config), the statement
+   *   may run on a connection that other callers are using at the same
+   *   time. See `QueryOptions.pipeline`.
+   * - A statement built with the `sql` tag carries its own parameters, so
+   *   `params` must not be given as well.
+   *
+   * @example
+   * ```ts
+   * const result = await pool.query('select id, name from users where id = $1', {
+   *   params: [7],
+   *   rowDecoder: 'object',
+   * });
+   * result.rows?.[0]; // { id: 7, name: 'Ada' }
+   * ```
+   *
+   * @example
+   * ```ts
+   * const { cursor } = await pool.query('select * from events', {
+   *   cursor: true,
+   *   fetchCount: 500,
+   * });
+   * for await (const row of cursor!) {
+   *   handle(row);
+   * }
+   * // the loop closed the cursor, and the connection is back in the pool
+   * ```
+   *
+   * @param sql - The statement, or one built with the `sql` tag.
+   * @param options - The same options `Connection.query()` takes.
+   * @returns The query result, with `cursor` set when `cursor: true` was
+   * given.
+   * @throws `TypeError` When `sql` was built with the `sql` tag and
+   * `options.params` is given as well.
    */
+  /* Runs with the Extended Query protocol. The cursor case holds the
+     connection because the cursor reads from a portal that lives on it. */
   async query(
     sql: string | QueryRequest,
     options?: PoolQueryOptions,
@@ -403,19 +541,35 @@ export class Pool extends SafeEventEmitter {
   }
 
   /**
-   * Takes a connection out of the pool, runs `fn` inside a transaction on
-   * it, and gives the connection back however that ends.
+   * Runs `fn` inside a transaction on one pooled connection, then gives
+   * the connection back.
    *
+   * Use it whenever several statements must commit or roll back together.
+   * Separate `pool.query()` calls cannot share a transaction, because each
+   * one may get a different connection.
+   *
+   * Things to know:
+   *
+   * - The transaction commits when `fn` resolves and rolls back when it
+   *   throws.
+   * - Run every statement through the connection passed to `fn`, not
+   *   through the pool.
+   * - The connection goes back to the pool however `fn` ends.
+   *
+   * @example
    * ```ts
-   * await pool.transaction(async tx => {
-   *   await tx.query('insert into orders (total) values ($1)', { params: [total] });
+   * const orderId = await pool.transaction(async tx => {
+   *   const r = await tx.query('insert into orders (total) values ($1) returning id', {
+   *     params: [total],
+   *   });
    *   await tx.query('update stock set n = n - 1 where sku = $1', { params: [sku] });
+   *   return r.rows?.[0][0];
    * });
    * ```
    *
-   * A transaction cannot be spread over pool.query() calls - each of those
-   * is free to pick a different connection, and a transaction lives on
-   * one. This is the way to get several statements onto the same one.
+   * @param fn - Runs inside the transaction, on the acquired connection.
+   * @param options - Isolation level, read-only and deferrable.
+   * @returns What `fn` returns.
    */
   async transaction<T>(
     fn: (connection: Connection) => Promise<T>,
@@ -430,14 +584,31 @@ export class Pool extends SafeEventEmitter {
   }
 
   /**
-   * Prepares a statement on a connection of the pool's, which that
-   * statement keeps until it is closed.
+   * Prepares a statement on a pooled connection, which the statement
+   * keeps until it is closed.
    *
-   * The connection is released by `close()` on the statement, so one
-   * that is never closed holds a connection out of the pool for good.
+   * Use it to run the same statement many times in a row. For a single
+   * run, `query()` is simpler.
    *
-   * @param sql The statement to prepare.
-   * @param options Declared parameter types.
+   * Things to know:
+   *
+   * - The statement holds its connection out of the pool until its
+   *   `close()` is called. One that is never closed keeps the connection
+   *   for good.
+   * - `await using` closes the statement at the end of the scope.
+   *
+   * @example
+   * ```ts
+   * await using statement = await pool.prepare(
+   *   'insert into events (kind) values ($1)',
+   * );
+   * for (const kind of ['open', 'click', 'close']) {
+   *   await statement.execute({ params: [kind] });
+   * }
+   * ```
+   *
+   * @param sql - The statement to prepare.
+   * @param options - Declared parameter types.
    * @returns The prepared statement, ready to execute.
    */
   async prepare(
@@ -455,25 +626,48 @@ export class Pool extends SafeEventEmitter {
   /**
    * Gives a connection taken with `acquire()` back to the pool.
    *
-   * @param connection The connection to release.
+   * Prefer `connection.close()`. Unlike it, `release()` does not roll back
+   * a transaction left open on the connection or drop its `LISTEN`
+   * subscriptions first. Use `release()` only when the connection is known
+   * to be clean.
+   *
+   * @param connection - The connection to give back.
    */
   release(connection: Connection): Promise<void> {
     return this._pool.releaseAsync(getIntlConnection(connection));
   }
 
   /**
-   * Subscribes to a `NOTIFY` channel on a connection the pool keeps for
-   * notifications.
+   * Subscribes to a `NOTIFY` channel.
    *
-   * A pooled connection cannot carry a subscription - it goes back to
-   * the pool and the next caller would receive them - so the first
-   * `listen()` opens one connection outside the pool and every channel
-   * shares it. `unListenAll()` closes it again.
+   * Use it to receive notifications through a pool. Notifications are
+   * not received on pooled connections: the first `listen()` opens one
+   * extra connection outside the pool, and every channel shares it.
    *
-   * @param channel The channel to subscribe to.
-   * @param callback Called with each notification on it.
+   * Things to know:
+   *
+   * - `unListen()` of the last channel, or `unListenAll()`, closes the
+   *   extra connection. So does `close()`.
+   * - If that connection drops, the pool reconnects and subscribes to
+   *   every channel again, then emits `reconnect`. The `reconnect` hook of
+   *   the configuration decides when, every 500 ms without one.
+   * - Notifications sent while it was down are lost.
+   *
+   * @example
+   * ```ts
+   * await pool.listen('orders', msg => {
+   *   console.log(msg.channel, msg.payload);
+   * });
+   * await pool.query(`notify orders, 'order 42 shipped'`);
+   * ```
+   *
+   * @param channel - The channel to subscribe to.
+   * @param callback - Called with each notification on it.
    */
-  /* The channel name is normalized here as well as in
+  /* A pooled connection cannot carry a subscription: it goes back to the
+     pool, and the next caller would receive the notifications.
+
+     The channel name is normalized here as well as in
      Connection.listen(), because this emitter's keys have to be the same
      strings the inner connection registers or unListen() would miss
      them. And the test below is per channel: it used to be enough that
@@ -496,7 +690,7 @@ export class Pool extends SafeEventEmitter {
    * Drops every callback on one channel, and closes the notification
    * connection when it was the last one.
    *
-   * @param channel The channel to unsubscribe from.
+   * @param channel - The channel to unsubscribe from.
    */
   async unListen(channel: string) {
     channel = normalizeChannelName(channel);
@@ -520,10 +714,6 @@ export class Pool extends SafeEventEmitter {
     }
   }
 
-  /**
-   * A pooled connection reported that its socket closed. `reason` is set
-   * only when that was not asked for - see PgSocket._handleClose().
-   */
   protected async _acquire(): Promise<Connection> {
     const intlCon = await this._pool.acquire();
     /* c8 ignore start */
@@ -552,6 +742,10 @@ export class Pool extends SafeEventEmitter {
     return connection;
   }
 
+  /**
+   * A pooled connection reported that its socket closed. `reason` is set
+   * only when that was not asked for - see PgSocket._handleClose().
+   */
   protected _onConnectionClosed(intlCon: IntlConnection, reason?: Error) {
     if (reason) this._destroyReasons.set(intlCon, reason);
     this._pool.destroy(intlCon);
@@ -595,8 +789,8 @@ export class Pool extends SafeEventEmitter {
    * The exclusions below are not policy, they are statements that need a
    * connection to themselves for longer than the call takes to resolve:
    * a cursor reads from a portal afterwards, a transaction spans later
-   * statements, a COPY holds the connection mid-stream, `autoCommit:
-   * false` says a transaction is being managed by hand, and an
+   * statements, a COPY holds the connection mid-stream,
+   * `autoCommit: false` says a transaction is being managed by hand, and an
    * `AbortSignal` cancels by tearing down whatever the connection is
    * doing - which, shared, is not only this query.
    */
@@ -695,37 +889,21 @@ export class Pool extends SafeEventEmitter {
 
   protected async _initNotificationConnection() {
     if (this._notificationConnection) return;
-
-    const conn = (this._notificationConnection = new Connection(this.config));
-    // Reconnect on connection lost
-    conn.on('close', () => reConnect());
-
-    const registerEvents = async () => {
-      const channels = this._notificationListeners.eventNames();
-      for (const channel of channels) {
-        const fns = this._notificationListeners.listeners(channel);
-        for (const fn of fns) {
-          await conn.listen(channel as string, fn as any);
-        }
-      }
-    };
-
-    const reConnect = async () => {
-      setTimeout(() => {
-        if (!this._notificationListeners.eventNames().length) return;
-        // Bug: a successful reconnect never re-issued LISTEN for anything -
-        // Connection.close() clears `conn`'s own _notificationListeners,
-        // and registerEvents() (which reads the Pool's, a separate
-        // instance) was only ever called once, right after the first
-        // connect(). A connection drop silently ended every subscription.
-        conn
-          .connect()
-          .then(registerEvents)
-          .catch(() => reConnect());
-      }, 500).unref();
-    };
-
+    /* The connection reconnects and subscribes again by itself, with the
+       pool's reconnect hook when it has one and every 500 ms when not,
+       which is what the pool did before the hook existed. */
+    const conn = (this._notificationConnection = new Connection({
+      ...this.config,
+      reconnect: this.config.reconnect || (() => 500),
+    }));
+    conn.on('reconnect', event => this.emit('reconnect', event));
     await conn.connect();
-    await registerEvents();
+    const channels = this._notificationListeners.eventNames();
+    for (const channel of channels) {
+      const fns = this._notificationListeners.listeners(channel);
+      for (const fn of fns) {
+        await conn.listen(channel as string, fn as any);
+      }
+    }
   }
 }

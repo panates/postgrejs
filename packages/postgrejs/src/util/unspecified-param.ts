@@ -28,8 +28,8 @@ import { arrayLeaf } from './array-leaf.js';
  *   their scalars those types have no operators or implicit casts
  *   between them. A declared `int4[]` is therefore not merely a guess
  *   but a wrong answer wherever the column is one of the other five:
- *   `array[1,2]::int8[] = $1` is `42883 operator does not exist:
- *   bigint[] = integer[]`, and `numeric[] = double precision[]` the
+ *   `array[1,2]::int8[] = $1` is
+ *   `42883 operator does not exist: bigint[] = integer[]`, and `numeric[] = double precision[]` the
  *   same. The scalars are left declared because they do have those
  *   operators - `1::int8 = $1` and `1.5::numeric = $1` both resolve.
  *   That is true of the operators *inside* the numeric family and not
@@ -81,7 +81,7 @@ export function isUnspecifiedParam(v: any): boolean {
  * True for a finite non-integer, false for everything else - an integer,
  * a bigint, a non-finite number, and anything that is not a number.
  *
- * @param v The value a parameter is about to be declared for.
+ * @param v - The value a parameter is about to be declared for.
  * @returns Whether to declare `numeric` instead of asking `determine()`.
  */
 /* `determine()` answers by value, so 12 is int4 and 12.34 is float8 -

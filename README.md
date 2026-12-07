@@ -168,12 +168,17 @@ context to the server, where it shows up in `pg_stat_activity` and the server lo
 Node and Bun run **the same test suite** in CI on every push - Node across 22, 24 and 26 against PostgreSQL 12, 16
 and 18, Bun against 18 - so neither is a target that merely ought to work. Workers is not in that matrix yet: it
 was measured by hand against PostgreSQL 18, a plain connection and a TLS one, and what the runtime does and does not
-allow is written down in [docs/CLOUDFLARE-WORKERS.md](docs/CLOUDFLARE-WORKERS.md).
+allow is written down in [the Cloudflare Workers guide](https://www.postgrejs.com/docs/guides/cloudflare-workers).
 
 Browsers connect too, through a WebSocket relay that copies bytes to PostgreSQL: give its `wss://` address as the
 host and the bundler picks the package's browser build on its own. CI builds that bundle and logs in with it on
 every push, and it was run by hand in Chrome against PostgreSQL 18. What the relay must do and what it exposes are
-in [docs/BROWSER.md](docs/BROWSER.md).
+in [the browser guide](https://www.postgrejs.com/docs/guides/browsers).
+
+The relay can be `postgrejs-gateway`, the proxy this repository builds in Rust. It checks the page's origin, keeps
+a session for each login, limits connections, and through `postgrejs-agent` reaches a database that takes no
+connections from outside. It is released on its own, from 1.0.0, with binaries and container images
+under `gateway-v*` tags; see [the gateway guide](https://www.postgrejs.com/docs/guides/gateway).
 
 ## Installation
 
@@ -312,9 +317,9 @@ you open an issue please provide version of NodeJS and PostgreSQL server.
   coverage APIs, which JavaScriptCore doesn't have.)
 - Cloudflare Workers - with `nodejs_compat`, and without TLS: the runtime has no way to trust a server
   certificate, so a database behind TLS is reached through Hyperdrive instead. See
-  [docs/CLOUDFLARE-WORKERS.md](docs/CLOUDFLARE-WORKERS.md).
+  [the Cloudflare Workers guide](https://www.postgrejs.com/docs/guides/cloudflare-workers).
 - Browsers - through a WebSocket relay, given as a `ws://` or `wss://` host; encryption is the relay's `wss://`. See
-  [docs/BROWSER.md](docs/BROWSER.md).
+  [the browser guide](https://www.postgrejs.com/docs/guides/browsers).
 
 ## License
 

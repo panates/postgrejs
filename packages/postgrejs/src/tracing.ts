@@ -11,17 +11,19 @@ import type { QueryResult } from './interfaces/query-result.js';
 import type { ScriptResult } from './interfaces/script-result.js';
 
 /**
- * What `postgrejs:query` publishes for one `Connection.query()` call, and
- * `pool.query()` through the connection it lands on.
+ * The context `postgrejs:query` publishes for one `Connection.query()`
+ * call, and for `pool.query()` through the connection it lands on.
  *
- * A subscriber may replace `sql` in its `start` handler, and the driver
- * then sends the replaced text: this is how a trace comment is put in
- * front of the statement for database monitoring. Error positions the
- * server reports refer to the replaced text. A statement whose text
- * changes on every call is never prepared and reused, so a comment that
- * carries a per-call trace id costs a parse on every query.
+ * Things to know:
  *
- * `result` is set once the query resolves, `error` once it rejects.
+ * - A subscriber may replace `sql` in its `start` handler, and the driver
+ *   sends the new text. Use this to put a trace comment in front of the
+ *   statement.
+ * - Error positions the server reports refer to the replaced text.
+ * - A statement whose text changes on every call is never prepared and
+ *   reused. A comment with a per-call trace id costs a parse on every
+ *   query.
+ * - `result` is set once the query resolves, `error` once it rejects.
  */
 export interface QueryTraceContext {
   /** The statement as it will be sent. */
@@ -30,7 +32,9 @@ export interface QueryTraceContext {
   paramCount: number;
   /** The connection that runs the statement. */
   connection: Connection;
+  /** The query's result, set once it resolves. */
   result?: QueryResult;
+  /** The error the operation failed with, set once it fails. */
   error?: unknown;
 }
 
@@ -50,16 +54,22 @@ export type TransactionCommand =
   | 'ROLLBACK PREPARED';
 
 /**
- * What `postgrejs:execute` publishes for one `Connection.execute()` call
- * (the Simple Query protocol, one or more statements in a script), and
- * for each transaction command a transaction method sends. `sql` can be
- * replaced in `start` as described for {@link QueryTraceContext}.
+ * The context `postgrejs:execute` publishes for one `Connection.execute()`
+ * call, and for each transaction command a transaction method sends.
  *
- * A transaction method publishes only when it sends something: a nested
- * `startTransaction()` or `commit()` that only moves the depth count
- * publishes nothing. The `BEGIN` an `autoCommit: false` statement opens
- * for itself, and the savepoint `rollbackOnError` puts around a
- * statement, are part of that statement and are not published.
+ * `execute()` runs one or more statements as a script, over the Simple
+ * Query protocol.
+ *
+ * Things to know:
+ *
+ * - `sql` can be replaced in `start`, as described for
+ *   {@link QueryTraceContext}.
+ * - A transaction method publishes only when it sends something. A nested
+ *   `startTransaction()` or `commit()` that only moves the depth count
+ *   publishes nothing.
+ * - The `BEGIN` an `autoCommit: false` statement opens for itself, and the
+ *   savepoint `rollbackOnError` puts around a statement, belong to that
+ *   statement. They are not published here.
  */
 export interface ExecuteTraceContext {
   /** The script as it will be sent. */
@@ -68,28 +78,37 @@ export interface ExecuteTraceContext {
   connection: Connection;
   /** Set when a transaction method sent the script, to the command it is. */
   command?: TransactionCommand;
+  /** The script's result, set once it resolves. */
   result?: ScriptResult;
+  /** The error the operation failed with, set once it fails. */
   error?: unknown;
 }
 
 /**
- * What `postgrejs:pool:acquire` publishes while a caller waits for a
- * connection from a pool, including the time it takes to open a new one.
- * This is the wait that a query span alone would hide.
+ * The context `postgrejs:pool:acquire` publishes while a caller waits for
+ * a connection from a pool.
+ *
+ * The wait includes the time it takes to open a new connection. A query
+ * span alone would hide it.
  */
 export interface PoolAcquireTraceContext {
+  /** The pool being waited on. */
   pool: Pool;
   /** The connection handed out. */
   result?: Connection;
+  /** The error the operation failed with, set once it fails. */
   error?: unknown;
 }
 
 /**
- * What `postgrejs:connect` publishes while a new connection is opened:
- * the socket, TLS, authentication and the startup commands.
+ * The context `postgrejs:connect` publishes while a new connection is
+ * opened: the socket, TLS, authentication and the startup commands.
  */
 export interface ConnectTraceContext {
-  /** The configuration being connected with. It includes the password. */
+  /**
+   * The configuration being connected with. It includes the password, so
+   * do not log it as it is.
+   */
   config: ConnectionConfiguration;
   /** The pool opening the connection, when a pool is. */
   pool?: Pool;
@@ -102,25 +121,29 @@ export interface ConnectTraceContext {
   host?: string;
   /** The port of `host`. */
   port?: number;
+  /** The error the operation failed with, set once it fails. */
   error?: unknown;
 }
 
 /**
- * What `postgrejs:copy` publishes for one COPY, from `copyTo()`,
+ * The context `postgrejs:copy` publishes for one COPY, from `copyTo()`,
  * `copyFrom()` or `copyFromRows()`.
  *
- * The operation lasts from the moment the statement is sent until the
- * server reports it finished (ReadyForQuery), not until `copyTo()` or
- * `copyFrom()` resolves: those resolve as soon as the server accepts the
- * copy. A small export can be over by then, sent whole in one packet; a
- * larger one is held by backpressure, and a consumer that reads slowly
- * keeps the copy, and the operation, open for as long as it holds the
- * server.
+ * Things to know:
  *
- * `sql` can be replaced in `start` as described for
- * {@link QueryTraceContext}. `rowCount` and `bytes` are set by the time
- * the operation ends, whether it succeeded or not.
+ * - The operation lasts until the server reports the copy finished, not
+ *   until `copyTo()` or `copyFrom()` resolves. Those resolve as soon as
+ *   the server accepts the copy.
+ * - A consumer that reads a `copyTo()` stream slowly keeps the copy, and
+ *   the operation, open.
+ * - `sql` can be replaced in `start`, as described for
+ *   {@link QueryTraceContext}.
+ * - `rowCount` and `bytes` are set by the time the operation ends, whether
+ *   it succeeded or not.
  */
+/* "Reports the copy finished" is ReadyForQuery. A small export can be over
+   by the time copyTo() resolves, sent whole in one packet; a larger one is
+   held by backpressure for as long as the consumer holds the server. */
 export interface CopyTraceContext {
   /** The COPY statement as it will be sent. */
   sql: string;
@@ -140,24 +163,28 @@ export interface CopyTraceContext {
    * so this is not an error.
    */
   aborted?: boolean;
+  /** The error the operation failed with, set once it fails. */
   error?: unknown;
 }
 
 /**
- * What `postgrejs:prepare` publishes for one `Connection.prepare()` or
- * `pool.prepare()` call: the Parse and Describe round trip that creates a
- * prepared statement on the server.
+ * The context `postgrejs:prepare` publishes for one `Connection.prepare()`
+ * or `pool.prepare()` call: the round trip that creates a prepared
+ * statement on the server.
  *
- * `copyFromRows()` publishes here too when it has to look up the columns
- * of its table before the COPY: it describes a query on the table the same
- * way, as an unnamed statement that is never run. `table` is set then,
- * and `result` is not, since no prepared statement is left behind.
+ * Things to know:
  *
- * `sql` can be replaced in `start` as described for
- * {@link QueryTraceContext}. The replaced text is what the statement is
- * prepared with, and every later execution of it runs that text, so a
- * comment put in front of it here is fixed for the statement's lifetime.
+ * - `copyFromRows()` publishes here too when it looks up the columns of
+ *   its table before the COPY. `table` is set then, and `result` is not,
+ *   since no prepared statement is left behind.
+ * - `sql` can be replaced in `start`, as described for
+ *   {@link QueryTraceContext}.
+ * - The replaced text is what the statement is prepared with. Every later
+ *   execution runs it, so a comment added here stays for the statement's
+ *   lifetime.
  */
+/* The round trip is Parse and Describe. copyFromRows() describes a query
+   on the table the same way, as an unnamed statement that is never run. */
 export interface PrepareTraceContext {
   /** The statement as it will be prepared. */
   sql: string;
@@ -169,21 +196,23 @@ export interface PrepareTraceContext {
   table?: string;
   /** The prepared statement, once the server has accepted it. */
   result?: PreparedStatement;
+  /** The error the operation failed with, set once it fails. */
   error?: unknown;
 }
 
 /**
- * What `postgrejs:statement:execute` publishes for one `execute()` or
- * `executeBatch()` call on a prepared statement.
+ * The context `postgrejs:statement:execute` publishes for one `execute()`
+ * or `executeBatch()` call on a prepared statement.
  *
- * Unlike the other statement channels, `sql` here is only for reading:
- * the statement was prepared with its text, and an execution sends a
- * Bind and an Execute that refer to it by name, so there is no text to
- * replace.
+ * Things to know:
  *
- * A statement that `Connection.query()` prepares and runs for itself, as
- * it does for a cursor, is published on `postgrejs:query` only.
+ * - `sql` is read-only here. The statement already has its text, so
+ *   there is no text to replace.
+ * - A statement that `Connection.query()` prepares and runs for itself,
+ *   as it does for a cursor, is published on `postgrejs:query` only.
  */
+/* An execution sends a Bind and an Execute that refer to the statement by
+   name, which is why no text goes out. */
 export interface StatementExecuteTraceContext {
   /** The text the statement was prepared with. */
   readonly sql: string;
@@ -200,17 +229,20 @@ export interface StatementExecuteTraceContext {
   batchSize?: number;
   /** A `QueryResult` from `execute()`, a `BatchResult` from `executeBatch()`. */
   result?: QueryResult | BatchResult;
+  /** The error the operation failed with, set once it fails. */
   error?: unknown;
 }
 
 /**
- * What `postgrejs:pipeline` publishes for one `Connection.pipeline()` call:
- * every statement sent before any reply is read, closed by a single Sync.
+ * The context `postgrejs:pipeline` publishes for one
+ * `Connection.pipeline()` call.
  *
- * Each statement's `sql` can be replaced in `start` as described for
- * {@link QueryTraceContext}. When the server rejects one, `error.failedIndex`
- * says which.
+ * Each statement's `sql` can be replaced in `start`, as described for
+ * {@link QueryTraceContext}. When the server rejects a statement,
+ * `error.failedIndex` says which one.
  */
+/* Every statement is sent before any reply is read, closed by a single
+   Sync. */
 export interface PipelineTraceContext {
   /** The statements, in the order they are sent. */
   statements: {
@@ -223,19 +255,23 @@ export interface PipelineTraceContext {
   connection: Connection;
   /** One result per statement, by position. */
   result?: QueryResult[];
+  /** The error the operation failed with, set once it fails. */
   error?: unknown;
 }
 
 /**
- * What `postgrejs:cursor:fetch` publishes for each batch a cursor reads:
- * one Execute of the portal behind it, for up to `fetchCount` rows, and
- * the decoding of the rows that come back.
+ * The context `postgrejs:cursor:fetch` publishes for each batch a cursor
+ * reads: up to `fetchCount` rows, and the decoding of the rows that come
+ * back.
  *
- * The statement that opened the cursor is published on `postgrejs:query`
- * or `postgrejs:statement:execute`, and is over by the time the first
- * batch is read: opening a cursor reads no rows. `sql` is only for
- * reading here, as no statement text is sent.
+ * Things to know:
+ *
+ * - The statement that opened the cursor is published on
+ *   `postgrejs:query` or `postgrejs:statement:execute`. It is over by the
+ *   time the first batch is read, since opening a cursor reads no rows.
+ * - `sql` is read-only here, as no statement text is sent.
  */
+/* Each batch is one Execute of the portal behind the cursor. */
 export interface CursorFetchTraceContext {
   /** The statement the cursor reads the result of. */
   readonly sql: string;
@@ -249,25 +285,71 @@ export interface CursorFetchTraceContext {
   rowCount?: number;
   /** True when no rows came back, so the cursor closed itself. */
   done?: boolean;
+  /** The error the operation failed with, set once it fails. */
   error?: unknown;
 }
 
 /**
  * The `node:diagnostics_channel` tracing channels postgrejs publishes on.
  *
- * Each one is a `TracingChannel`, so a subscriber gets `start`, `end`,
- * `asyncStart`, `asyncEnd` and `error` events with the same context
- * object, and an `AsyncLocalStorage` bound to `start` is active for the
- * whole operation. Nothing is published, and nothing is allocated for it,
- * while a channel has no subscribers.
+ * Subscribe to them to trace queries, connections and pool waits, for
+ * example to feed an APM tool. For OpenTelemetry, the `postgrejs-otel`
+ * package does this for you.
  *
+ * Things to know:
+ *
+ * - Each one is a `TracingChannel`. A subscriber gets `start`, `end`,
+ *   `asyncStart`, `asyncEnd` and `error` events with the same context
+ *   object.
+ * - An `AsyncLocalStorage` bound to `start` is active for the whole
+ *   operation.
+ * - Nothing is published, and nothing is allocated, while a channel has no
+ *   subscribers.
+ * - Each channel can also be reached by name with
+ *   `diagnosticsChannel.tracingChannel(name)`.
+ * - Every context has `error?: unknown`, set once the operation fails.
+ * - Added in 3.15.0.
+ *
+ * | key | channel name | context |
+ * | --- | --- | --- |
+ * | `query` | `postgrejs:query` | {@link QueryTraceContext} |
+ * | `execute` | `postgrejs:execute` | {@link ExecuteTraceContext} |
+ * | `poolAcquire` | `postgrejs:pool:acquire` | {@link PoolAcquireTraceContext} |
+ * | `connect` | `postgrejs:connect` | {@link ConnectTraceContext} |
+ * | `copy` | `postgrejs:copy` | {@link CopyTraceContext} |
+ * | `prepare` | `postgrejs:prepare` | {@link PrepareTraceContext} |
+ * | `statementExecute` | `postgrejs:statement:execute` | {@link StatementExecuteTraceContext} |
+ * | `pipeline` | `postgrejs:pipeline` | {@link PipelineTraceContext} |
+ * | `cursorFetch` | `postgrejs:cursor:fetch` | {@link CursorFetchTraceContext} |
+ *
+ * @example
+ * ```ts
+ * import { tracingChannels } from 'postgrejs';
+ *
+ * const started = new WeakMap<object, number>();
+ * tracingChannels.query.subscribe({
+ *   start(ctx) {
+ *     started.set(ctx, performance.now());
+ *   },
+ *   asyncEnd(ctx) {
+ *     const ms = performance.now() - started.get(ctx)!;
+ *     console.log(`${ms.toFixed(1)}ms ${ctx.sql}`);
+ *   },
+ *   error(ctx) {
+ *     console.error(ctx.sql, ctx.error);
+ *   },
+ * });
+ * ```
+ *
+ * @example
  * ```ts
  * import diagnosticsChannel from 'node:diagnostics_channel';
  *
+ * // By name, without importing postgrejs.
  * diagnosticsChannel.tracingChannel('postgrejs:query').subscribe({
- *   start(ctx) { ... },
- *   asyncEnd(ctx) { ... },
- *   error(ctx) { ... },
+ *   start(ctx: any) {
+ *     ctx.sql = '-- service=api\n' + ctx.sql;
+ *   },
  * });
  * ```
  */
@@ -304,13 +386,18 @@ export const tracingChannels = {
   >('postgrejs:cursor:fetch'),
 };
 
-/** What a pool channel publishes. */
+/**
+ * What `postgrejs:pool:create`, `postgrejs:pool:close` and
+ * `postgrejs:pool:timeout` publish.
+ */
 export interface PoolEventMessage {
+  /** The pool the event happened on. */
   pool: Pool;
 }
 
 /** What `postgrejs:pool:checkout` and `postgrejs:pool:checkin` publish. */
 export interface PoolCheckoutMessage {
+  /** The pool the connection belongs to. */
   pool: Pool;
   /**
    * An opaque object standing for the pooled connection, the same one in
@@ -321,18 +408,36 @@ export interface PoolCheckoutMessage {
 
 /**
  * Plain `node:diagnostics_channel` channels on which pools report what
- * they do, for metrics on how full a pool is and how long its
- * connections are held:
+ * they do.
  *
- * - `postgrejs:pool:create` when a pool is constructed, and
- *   `postgrejs:pool:close` once it has closed;
- * - `postgrejs:pool:checkout` when a pooled connection is handed out, by
- *   `acquire()` or to a pipelined `pool.query()`, and
- *   `postgrejs:pool:checkin` when it comes back;
- * - `postgrejs:pool:timeout` when a caller gave up waiting, after
- *   `acquireTimeoutMillis`.
+ * Use them for metrics on how full a pool is and how long its connections
+ * are held. To trace the wait for a connection, use
+ * `tracingChannels.poolAcquire` instead.
  *
- * Nothing is published while a channel has no subscribers.
+ * | key | channel name | published when | message |
+ * | --- | --- | --- | --- |
+ * | `create` | `postgrejs:pool:create` | a pool is constructed | {@link PoolEventMessage} |
+ * | `close` | `postgrejs:pool:close` | a pool has closed | {@link PoolEventMessage} |
+ * | `checkout` | `postgrejs:pool:checkout` | a pooled connection is handed out, by `acquire()` or to a pipelined `pool.query()` | {@link PoolCheckoutMessage} |
+ * | `checkin` | `postgrejs:pool:checkin` | that connection comes back | {@link PoolCheckoutMessage} |
+ * | `timeout` | `postgrejs:pool:timeout` | a caller gave up waiting, after `acquireTimeoutMillis` | {@link PoolEventMessage} |
+ *
+ * Things to know:
+ *
+ * - Each channel can also be reached by name with
+ *   `diagnosticsChannel.channel(name)`.
+ * - Nothing is published while a channel has no subscribers.
+ * - Added in 3.15.0.
+ *
+ * @example
+ * ```ts
+ * import { poolChannels } from 'postgrejs';
+ *
+ * let inUse = 0;
+ * poolChannels.checkout.subscribe(() => inUse++);
+ * poolChannels.checkin.subscribe(() => inUse--);
+ * poolChannels.timeout.subscribe(() => console.warn('pool wait timed out'));
+ * ```
  */
 export const poolChannels = {
   create: diagnosticsChannel.channel('postgrejs:pool:create'),

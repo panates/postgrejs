@@ -1,6 +1,10 @@
 import { expect } from 'expect';
-import { Connection, DataTypeOIDs, Pool } from 'postgrejs';
-import { startWsRelay, type WsRelay } from '../_support/ws-relay.js';
+import { Connection, ConnectionLostError, DataTypeOIDs, Pool } from 'postgrejs';
+import {
+  ACCESS_ROLE,
+  startWsRelay,
+  type WsRelay,
+} from '../_support/ws-relay.js';
 
 /**
  * A `ws://` host against a real server, through the simplest
@@ -14,8 +18,13 @@ describe('Connecting through a WebSocket relay', function () {
   /* A port where nothing listens beside the relay's address: a
      connection that dialled host and port over TCP instead would be
      refused at once, so every test here fails unless it really went
-     through the WebSocket. */
-  const viaRelay = () => ({ host: relay.url, port: 1 });
+     through the WebSocket. Under `test:gateway:access` it logs in with
+     the access token and no user. */
+  const viaRelay = () => ({
+    host: relay.url,
+    port: 1,
+    ...(relay.accessToken ? { accessToken: relay.accessToken } : undefined),
+  });
 
   before(async function () {
     // Node 22 has a global WebSocket; Bun has one too.
@@ -144,5 +153,112 @@ describe('Connecting through a WebSocket relay', function () {
       connectTimeoutMs: 2000,
     });
     await expect(connection.connect()).rejects.toThrow(/WebSocket/);
+  });
+
+  describe('postgrejs-gateway sessions', () => {
+    /** The session each login landed in, in order, from the gateway's log. */
+    const sessions = () =>
+      relay.log
+        .map(line =>
+          / logged in as \S+ to \S+(?: with an access token)?, session (\S+)$/.exec(
+            line,
+          ),
+        )
+        .filter(m => m)
+        .map(m => m![1]);
+
+    /**
+     * Checks how the logins that joined a session reached the server: through
+     * the token route under `test:gateway:token`, with the password otherwise,
+     * and never through the token route first and the password after it.
+     */
+    const expectJoinedWithToken = (joined: number) => {
+      const withToken = relay.log.filter(line => / with its token$/.test(line));
+      expect(withToken.length).toStrictEqual(
+        process.env.PGGATEWAY_TOKEN_LOGINS ? joined : 0,
+      );
+      expect(
+        relay.log.filter(line => / logs in with its password: /.test(line)),
+      ).toStrictEqual([]);
+    };
+
+    beforeEach(function () {
+      // The Node relay has no sessions and hands out no token.
+      if (!relay.gateway) this.skip();
+      relay.log.length = 0;
+    });
+
+    it('should log in with the access token as its role', async function () {
+      if (!relay.accessToken) this.skip();
+      connection = new Connection(viaRelay());
+      await connection.connect();
+      const r = await connection.query('select current_user');
+      expect(r.rows?.[0][0]).toStrictEqual(ACCESS_ROLE);
+      expect(
+        relay.log.filter(
+          line =>
+            line.includes(` logged in as ${ACCESS_ROLE} to `) &&
+            line.includes(' with an access token, session '),
+        ).length,
+      ).toStrictEqual(1);
+    });
+
+    it('should put the connections of a pool in one session', async () => {
+      const pool = new Pool({ ...viaRelay(), max: 2 });
+      try {
+        const first = await pool.acquire();
+        const second = await pool.acquire();
+        expect(pool.config.gatewayTokenStore!.get()).toMatch(/^[\w-]+\./);
+        await first.close();
+        await second.close();
+        const [a, b] = sessions();
+        expect(b).toStrictEqual(a);
+        expectJoinedWithToken(1);
+      } finally {
+        await pool.close(0);
+      }
+    });
+
+    it('should end the session for every connection on logout', async () => {
+      connection = new Connection(viaRelay());
+      await connection.connect();
+      const other = new Connection({
+        ...viaRelay(),
+        gatewayTokenStore: connection.config.gatewayTokenStore,
+      });
+      await other.connect();
+      const [a, b] = sessions();
+      expect(b).toStrictEqual(a);
+      expectJoinedWithToken(1);
+      const closed = new Promise<any>(resolve => other.once('close', resolve));
+      await connection.close({ logout: true });
+      const reason = await closed;
+      expect(reason).toBeInstanceOf(ConnectionLostError);
+      expect(reason.sessionEnded).toStrictEqual(true);
+      expect(other.config.gatewayTokenStore!.get()).toBeUndefined();
+    });
+
+    it('should reconnect into the same session', async () => {
+      connection = new Connection({ ...viaRelay(), reconnect: () => 0 });
+      await connection.connect();
+      const killer = new Connection();
+      await killer.connect();
+      try {
+        const reconnected = new Promise(resolve =>
+          connection.once('reconnect', resolve),
+        );
+        await killer.query(
+          `select pg_terminate_backend(${connection.processID})`,
+        );
+        expect(await reconnected).toStrictEqual({ attempt: 1 });
+      } finally {
+        await killer.close(0);
+      }
+      const r = await connection.query('select 1');
+      expect(r.rows?.[0][0]).toStrictEqual(1);
+      const [a, b] = sessions();
+      expect(b).toStrictEqual(a);
+      expectJoinedWithToken(1);
+    });
   });
 });

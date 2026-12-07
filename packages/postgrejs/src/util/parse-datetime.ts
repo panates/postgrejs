@@ -26,13 +26,30 @@ function fillTimeArgs(m: RegExpMatchArray, args: DateArgs): void {
 }
 
 /**
- * Reads a `date` as the server wrote it.
+ * Reads a `date` as the server wrote it in text, such as `2024-01-31`.
  *
- * @param str The value's text.
- * @param utc Whether to build the Date in UTC rather than locally.
- * @param dateStyle The session's DateStyle, when it is not ISO - which
- * is what says whether `01/02/2024` is January or February.
- * @returns The date, or ±Infinity for the two that are not dates.
+ * The driver decodes `date` columns for you. Use this when you have the
+ * text yourself, for example from a text-format COPY or a value cast to
+ * text.
+ *
+ * Things to know:
+ *
+ * - `infinity` and `-infinity` become `Infinity` and `-Infinity`.
+ * - Text it cannot read gives an invalid Date (`getTime()` is `NaN`). It
+ *   does not throw.
+ * - Pass `dateStyle` when the session's DateStyle is not ISO. It decides
+ *   whether `01/02/2024` is January or February.
+ *
+ * @example
+ * ```ts
+ * parseDate('2024-01-31', true); // 2024-01-31T00:00:00.000Z
+ * ```
+ *
+ * @param str - The value's text.
+ * @param utc - Whether to build the Date at midnight UTC rather than local
+ *   midnight. Defaults to false.
+ * @param dateStyle - The session's DateStyle, when it is not ISO.
+ * @returns The date, `Infinity`, `-Infinity`, or an invalid Date.
  */
 export function parseDate(
   str: string,
@@ -62,12 +79,31 @@ export function parseDate(
 }
 
 /**
- * Reads a `timestamp` (without time zone) as the server wrote it.
+ * Reads a `timestamp` (without time zone) as the server wrote it in text,
+ * such as `2024-01-31 10:20:30.123`.
  *
- * @param str The value's text.
- * @param utc Whether to build the Date in UTC rather than locally.
- * @param dateStyle The session's DateStyle, when it is not ISO.
- * @returns The timestamp, or ±Infinity.
+ * Use it for text you have yourself, as for `parseDate()`. For a value
+ * that carries an offset, use `parseDateTimeTz()`.
+ *
+ * Things to know:
+ *
+ * - `infinity` and `-infinity` become `Infinity` and `-Infinity`.
+ * - Text it cannot read gives an invalid Date (`getTime()` is `NaN`). It
+ *   does not throw.
+ * - With `utc` false and no `dateStyle`, text in a form PostgreSQL does
+ *   not write is also tried with `new Date(str)`.
+ *
+ * @example
+ * ```ts
+ * parseDateTime('2024-01-31 10:20:30.123', true);
+ * // 2024-01-31T10:20:30.123Z
+ * ```
+ *
+ * @param str - The value's text.
+ * @param utc - Whether to take the wall-clock time as UTC rather than
+ *   local time. Defaults to false.
+ * @param dateStyle - The session's DateStyle, when it is not ISO.
+ * @returns The timestamp, `Infinity`, `-Infinity`, or an invalid Date.
  */
 export function parseDateTime(
   str: string,
@@ -112,13 +148,29 @@ export function parseDateTime(
 }
 
 /**
- * Reads a `timestamptz` as the server wrote it, offset included.
+ * Reads a `timestamptz` as the server wrote it in text, offset included,
+ * such as `2024-01-31 10:20:30.123+03`.
  *
- * @param str The value's text.
- * @param utc Whether to build the Date in UTC rather than locally, for
- * a value that carries no offset.
- * @param dateStyle The session's DateStyle, when it is not ISO.
- * @returns The instant, or ±Infinity.
+ * Use it for text you have yourself, as for `parseDate()`. For a value
+ * with no offset, use `parseDateTime()`.
+ *
+ * Things to know:
+ *
+ * - An offset in the text is always applied, whatever `utc` says.
+ * - `infinity` and `-infinity` become `Infinity` and `-Infinity`.
+ * - Text it cannot read gives an invalid Date (`getTime()` is `NaN`). It
+ *   does not throw.
+ *
+ * @example
+ * ```ts
+ * parseDateTimeTz('2024-01-31 10:20:30+03'); // 2024-01-31T07:20:30.000Z
+ * ```
+ *
+ * @param str - The value's text.
+ * @param utc - Whether to build the Date in UTC rather than locally, for
+ *   a value that carries no offset. Defaults to false.
+ * @param dateStyle - The session's DateStyle, when it is not ISO.
+ * @returns The instant, `Infinity`, `-Infinity`, or an invalid Date.
  */
 export function parseDateTimeTz(
   str: string,

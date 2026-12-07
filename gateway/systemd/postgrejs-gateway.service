@@ -1,0 +1,48 @@
+# postgrejs-gateway as a systemd service. gateway/install.sh --systemd installs it to
+# /etc/systemd/system with the postgrejs user and /etc/postgrejs; the configuration file is yours
+# to write (see https://www.postgrejs.com/docs/guides/gateway/installing).
+#
+#   systemctl enable --now postgrejs-gateway
+#   systemctl reload postgrejs-gateway     # SIGHUP: reads the file and the certificates again
+
+[Unit]
+Description=postgrejs-gateway, a WebSocket proxy that lets browsers reach PostgreSQL
+Documentation=https://www.postgrejs.com/docs/guides/gateway
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# The binary does not speak sd_notify; started means the process runs.
+Type=exec
+ExecStart=/usr/local/bin/postgrejs-gateway --config /etc/postgrejs/gateway.toml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2s
+User=postgrejs
+Group=postgrejs
+# The proxy names itself after HOSTNAME in the state database's key table, and systemd does not
+# set it.
+Environment=HOSTNAME=%H
+# Every connection holds two sockets, the browser's and the server's; the default soft limit of
+# 1024 would stop the proxy near 500 connections.
+LimitNOFILE=65536
+
+# Port 443 without root, and no other capability.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

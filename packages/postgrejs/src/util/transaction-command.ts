@@ -22,8 +22,8 @@ const TRANSACTION_COMMAND_PATTERN = new RegExp(
  *
  * It needs an answer of its own because the two are not the same
  * question. PostgreSQL refuses two of its forms inside a subtransaction
- * - `SET TRANSACTION ISOLATION LEVEL` and `SET TRANSACTION [NOT]
- * DEFERRABLE`, both 25001 - so the savepoint `rollbackOnError` puts
+ * - `SET TRANSACTION ISOLATION LEVEL` and
+ * `SET TRANSACTION [NOT] DEFERRABLE`, both 25001 - so the savepoint `rollbackOnError` puts
  * around every statement in a transaction made them impossible to run
  * at all. But the implicit BEGIN that `autoCommit: false` adds is
  * exactly what they need, so answering "transaction command" for them

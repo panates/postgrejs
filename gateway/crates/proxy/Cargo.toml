@@ -1,0 +1,32 @@
+[package]
+name = "postgrejs-gateway"
+description = "WebSocket proxy that relays the PostgreSQL wire protocol from a browser to PostgreSQL"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+# Windows only, where the build script embeds the resources; a build elsewhere never fetches it.
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
+
+[dependencies]
+postgrejs-gateway-core.workspace = true
+postgrejs-gateway-protocol.workspace = true
+clap.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
+bytes.workspace = true
+fastwebsockets.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tokio = { workspace = true, features = ["process"] }
+tokio-rustls.workspace = true

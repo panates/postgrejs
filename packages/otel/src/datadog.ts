@@ -21,7 +21,7 @@ export interface DatadogDbmOptions {
  * Add `traceparent: true` next to it for what dd-trace calls `full` mode,
  * which links each sample to the trace that ran it.
  *
- * @param options The application's service, environment and version.
+ * @param options - The application's service, environment and version.
  * @returns A function giving the tags for a connection.
  *
  * @example

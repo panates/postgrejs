@@ -8,6 +8,7 @@ import {
   Cursor,
   DataFormat,
   DataTypeMap,
+  DataTypeOIDs,
   GlobalTypeMap,
   LineSegment,
   Point,
@@ -508,6 +509,25 @@ describe('query() (Extended Query)', () => {
       expect(r.map(x => x.rows?.[0])).toStrictEqual([[1], [7], [9]]);
     });
 
+    it("should declare each statement's own paramTypes", async () => {
+      const r = await connection.pipeline([
+        {
+          sql: 'select $1 as v, pg_typeof($1)::text as t',
+          params: ['5'],
+          paramTypes: [DataTypeOIDs.int4],
+        },
+        {
+          sql: 'select $1 as v, pg_typeof($1)::text as t',
+          params: ['5'],
+          paramTypes: [DataTypeOIDs.text],
+        },
+      ]);
+      expect(r.map(x => x.rows?.[0])).toStrictEqual([
+        [5, 'integer'],
+        ['5', 'text'],
+      ]);
+    });
+
     it('should apply options to every statement', async () => {
       const r = await connection.pipeline(['select 1 as v', 'select 2 as v'], {
         objectRows: true,
@@ -532,6 +552,8 @@ describe('query() (Extended Query)', () => {
       }
       expect(error?.code).toStrictEqual('23505');
       expect(error?.failedIndex).toStrictEqual(1);
+      // Only executeBatch() keeps the completed prefix.
+      expect(error?.batchResults).toBeUndefined();
       const q = await connection.query('select 1 as v');
       expect(q.rows?.[0]).toStrictEqual([1]);
     });

@@ -7,15 +7,35 @@ import { Protocol } from '../protocol/protocol.js';
 const BackendMessageCode = Protocol.BackendMessageCode;
 
 /**
- * A COPY ... TO STDOUT in progress, as a Readable of the raw bytes the
- * server sends - text, CSV or binary, whichever the statement asked for.
- * No decoding happens here: the payload is handed on exactly as it arrived,
- * without a copy.
+ * A running `COPY ... TO STDOUT`, as a readable stream of the bytes the
+ * server sends.
  *
- * The stream must be consumed (or destroyed): until the copy finishes the
- * connection is still mid-statement, and an unread stream pauses the socket
- * rather than buffering the whole export in memory.
+ * You get one from `Connection.copyTo()`. Do not construct it directly.
+ * Use it to export a table or query result to a file or another stream
+ * without holding it in memory. The bytes are in the format the statement
+ * asked for (text, CSV or binary) and are not decoded.
+ *
+ * Things to know:
+ *
+ * - Read the stream to the end, or destroy it. Until the copy finishes,
+ *   the connection cannot run anything else.
+ * - A slow reader pauses the server's output instead of filling memory.
+ * - `rowCount` is set before the stream ends.
+ * - If you destroy the stream early, `aborted` becomes `true`. The server
+ *   still finishes the copy, and the rest of its output is discarded.
+ *
+ * @example
+ * ```ts
+ * import fs from 'node:fs';
+ * import { pipeline } from 'node:stream/promises';
+ *
+ * const out = await connection.copyTo('COPY users TO STDOUT (FORMAT csv, HEADER)');
+ * await pipeline(out, fs.createWriteStream('users.csv'));
+ * out.rowCount; // 1250
+ * ```
  */
+/* The payload is handed on exactly as it arrived, without a copy. An
+   unread stream pauses the socket rather than buffering the export. */
 export class CopyToStream extends Readable {
   /** Format of the copy as a whole, from CopyOutResponse. */
   overallFormat?: DataFormat;
@@ -41,7 +61,7 @@ export class CopyToStream extends Readable {
   protected _settled = false;
   protected _paused = false;
 
-  /** @param socket The socket the copy is running on. */
+  /** @param socket - The socket the copy is running on. */
   constructor(socket: PgSocket) {
     super();
     this._socket = socket;
@@ -88,8 +108,11 @@ export class CopyToStream extends Readable {
   };
 
   /**
-   * Resolves once the server has accepted the copy, rejects if it never
-   * starts one.
+   * Resolves once the server has started the copy, and rejects if it
+   * never does.
+   *
+   * `Connection.copyTo()` already waits for this before it returns the
+   * stream, so a later call resolves at once.
    */
   waitStarted(): Promise<void> {
     if (this.overallFormat != null) return Promise.resolve();
@@ -149,16 +172,36 @@ export class CopyToStream extends Readable {
 }
 
 /**
- * A COPY ... FROM STDIN in progress, as a Writable. Whatever is written is
- * forwarded as CopyData without being copied or reinterpreted, so the
- * caller decides the encoding by the format its statement asked for.
+ * A running `COPY ... FROM STDIN`, as a writable stream to the server.
  *
- * 'finish' means the server accepted the whole copy: the stream waits for
- * CommandComplete rather than for the last byte to leave, so rowCount is
- * set by the time a `pipeline()` over it resolves. Destroying the stream
- * (which `pipeline()` does when the source fails) sends CopyFail, leaving
- * the connection usable rather than stuck waiting for data.
+ * You get one from `Connection.copyFrom()`, once the server is ready for
+ * data. Do not construct it directly. Use it to load data that is already
+ * in the format the statement names, such as a CSV file. To load
+ * JavaScript values, `Connection.copyFromRows()` does the encoding for
+ * you.
+ *
+ * Things to know:
+ *
+ * - Whatever you write is sent unchanged, so it must match the
+ *   statement's `FORMAT`.
+ * - `finish` means the server accepted the whole copy, not only that the
+ *   last byte was sent. `rowCount` is set by then.
+ * - Destroying the stream cancels the copy and leaves the connection
+ *   usable. `pipeline()` does this when the source fails.
+ *
+ * @example
+ * ```ts
+ * import fs from 'node:fs';
+ * import { pipeline } from 'node:stream/promises';
+ *
+ * const inp = await connection.copyFrom('COPY users FROM STDIN (FORMAT csv)');
+ * await pipeline(fs.createReadStream('users.csv'), inp);
+ * inp.rowCount; // 1250
+ * ```
  */
+/* Written chunks go out as CopyData without being copied. 'finish' waits
+   for CommandComplete rather than for the last byte to leave. Destroying
+   sends CopyFail, so the connection is not left waiting for data. */
 export class CopyFromStream extends Writable {
   /** Rows the server accepted. Set before 'finish' is emitted. */
   rowCount?: number;
@@ -167,11 +210,12 @@ export class CopyFromStream extends Writable {
   protected readonly _socket: PgSocket;
   protected _error?: Error;
   protected _started?: (err?: Error) => void;
+  protected _isStarted = false;
   protected _completed?: (err?: Error) => void;
   protected _copyEnded = false;
   protected _settled = false;
 
-  /** @param socket The socket the copy is running on. */
+  /** @param socket - The socket the copy is running on. */
   constructor(socket: PgSocket) {
     super();
     this._socket = socket;
@@ -184,6 +228,7 @@ export class CopyFromStream extends Writable {
   readonly capture: CaptureCallback = (code, msg, done) => {
     switch (code) {
       case BackendMessageCode.CopyInResponse:
+        this._isStarted = true;
         this._started?.();
         this._started = undefined;
         break;
@@ -207,10 +252,14 @@ export class CopyFromStream extends Writable {
   };
 
   /**
-   * Resolves once the server is ready for data, rejects if it never asks
-   * for any.
+   * Resolves once the server is ready for data, and rejects if it never
+   * asks for any.
+   *
+   * `Connection.copyFrom()` already waits for this before it returns the
+   * stream, so a later call resolves at once.
    */
   waitStarted(): Promise<void> {
+    if (this._isStarted) return Promise.resolve();
     if (this._error) return Promise.reject(this._error);
     return new Promise((resolve, reject) => {
       this._started = (err?: Error) => (err ? reject(err) : resolve());

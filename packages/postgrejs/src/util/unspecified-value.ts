@@ -8,7 +8,7 @@
  * returned, because what it hands back may itself be a `Date`, an array,
  * a `Buffer` or another such value.
  *
- * @param v The value a parameter is about to be written from.
+ * @param v - The value a parameter is about to be written from.
  * @returns The value to write, which is `v` itself unless it had one.
  * @throws TypeError if the values form a cycle.
  */
@@ -46,7 +46,7 @@ export function resolveToPostgres(v: any): any {
  * Follows `toPostgres()` first, then writes a plain object as JSON and
  * anything else as its own text.
  *
- * @param v The value to render.
+ * @param v - The value to render.
  * @returns What to put on the wire, before any array quoting.
  */
 /* The two rules `pg`'s `prepareValue` has that this path did not. The

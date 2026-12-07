@@ -1,7 +1,7 @@
 /**
  * Reads an integer out of what a decoder was handed.
  *
- * @param str The text, or a number already.
+ * @param str - The text, or a number already.
  * @returns The integer, or NaN when there is none to read.
  */
 export function fastParseInt(str: string | number): number {
@@ -15,9 +15,9 @@ export function fastParseInt(str: string | number): number {
 /**
  * The same, straight from the wire bytes - no string is made.
  *
- * @param buf The buffer holding the digits.
- * @param offset Where they start.
- * @param len How many bytes they run for.
+ * @param buf - The buffer holding the digits.
+ * @param offset - Where they start.
+ * @param len - How many bytes they run for.
  * @returns The integer the digits spell.
  */
 export function fastParseIntBuffer(

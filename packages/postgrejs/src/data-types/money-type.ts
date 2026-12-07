@@ -85,8 +85,8 @@ const FAITHFUL_LIMIT = 1000000000000000n; // 10^15
 /**
  * Whether this value is small enough that a double is exact for it.
  *
- * @param minorUnits The amount, in the currency's smallest unit.
- * @param scale How many decimal places that currency has.
+ * @param minorUnits - The amount, in the currency's smallest unit.
+ * @param scale - How many decimal places that currency has.
  */
 function isFaithful(minorUnits: bigint, scale: number): boolean {
   return (

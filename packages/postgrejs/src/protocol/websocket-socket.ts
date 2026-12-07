@@ -13,19 +13,52 @@ export interface WebSocketLike {
 }
 
 /** Builds the WebSocket; tests pass their own. */
-export type WebSocketFactory = (url: string) => WebSocketLike;
+export type WebSocketFactory = (
+  url: string,
+  protocols?: string[],
+) => WebSocketLike;
+
+/**
+ * The error for a WebSocket that closed with a code other than a normal
+ * close.
+ *
+ * @internal
+ */
+export class WebSocketClosedError extends Error {
+  /**
+   * @param url - The address the WebSocket was opened to.
+   * @param closeCode - The close code the far end sent.
+   * @param closeReason - The reason it sent with the code, maybe empty.
+   */
+  constructor(
+    url: string,
+    readonly closeCode: number,
+    readonly closeReason: string,
+  ) {
+    super(
+      `WebSocket to ${url} closed with code ${closeCode}` +
+        (closeReason ? `: ${closeReason}` : ''),
+    );
+    this.name = 'WebSocketClosedError';
+  }
+}
+
+/* The close code postgrejs-gateway reads as "end my session". */
+const CLOSE_LOGOUT = 4001;
 
 /* `readyState` 1 is OPEN in the WHATWG spec. Named here rather than read
    from `WebSocket.OPEN` so a factory may return any conforming object. */
 const OPEN = 1;
 
-const defaultFactory: WebSocketFactory = url => {
+const defaultFactory: WebSocketFactory = (url, protocols) => {
   const Ctor = (globalThis as any).WebSocket;
   if (!Ctor)
     throw new Error(
       'A ws:// or wss:// host needs a global WebSocket, which this runtime does not have.',
     );
-  return new Ctor(url) as WebSocketLike;
+  return (
+    protocols ? new Ctor(url, protocols) : new Ctor(url)
+  ) as WebSocketLike;
 };
 
 /**
@@ -57,14 +90,17 @@ export class WebSocketSocket extends SafeEventEmitter {
   /* A browser fires `error` and then `close` for one failure; this keeps
      PgSocket from hearing about it twice. */
   private _errored = false;
+  private _closeCode = 1000;
 
   /**
-   * @param url The relay's address, `ws://` or `wss://`.
-   * @param factory Builds the WebSocket; the global constructor by default.
+   * @param url - The relay's address, `ws://` or `wss://`.
+   * @param factory - Builds the WebSocket; the global constructor by default.
+   * @param protocols - The subprotocols to ask for, none by default.
    */
   constructor(
     private readonly _url: string,
     private readonly _factory: WebSocketFactory = defaultFactory,
+    private readonly _protocols?: string[],
   ) {
     super();
   }
@@ -89,7 +125,7 @@ export class WebSocketSocket extends SafeEventEmitter {
   connect(): this {
     let ws: WebSocketLike;
     try {
-      ws = this._ws = this._factory(this._url);
+      ws = this._ws = this._factory(this._url, this._protocols);
     } catch (e: any) {
       queueMicrotask(() => this._fail(e));
       return this;
@@ -116,10 +152,7 @@ export class WebSocketSocket extends SafeEventEmitter {
         this._errored = true;
         this.emit(
           'error',
-          new Error(
-            `WebSocket to ${this._url} closed with code ${ev.code}` +
-              (ev.reason ? `: ${ev.reason}` : ''),
-          ),
+          new WebSocketClosedError(this._url, ev.code, ev.reason),
         );
       }
       this._emitClose();
@@ -130,8 +163,8 @@ export class WebSocketSocket extends SafeEventEmitter {
   /**
    * Sends bytes as one binary frame.
    *
-   * @param data The bytes to send.
-   * @param cb Called once the frame is handed to the WebSocket, or with
+   * @param data - The bytes to send.
+   * @param cb - Called once the frame is handed to the WebSocket, or with
    * the error if it could not be.
    * @returns Whether the frame was handed over.
    */
@@ -149,8 +182,8 @@ export class WebSocketSocket extends SafeEventEmitter {
   /**
    * Sends a last frame, if given, then closes.
    *
-   * @param data Bytes to send before closing.
-   * @param cb Called once the frame was handed over.
+   * @param data - Bytes to send before closing.
+   * @param cb - Called once the frame was handed over.
    */
   /* The cancel request is sent this way: one frame and goodbye. */
   end(data?: Uint8Array | (() => void), cb?: () => void): this {
@@ -168,6 +201,16 @@ export class WebSocketSocket extends SafeEventEmitter {
   destroy(err?: Error): this {
     if (err) this._fail(err);
     else this._close();
+    return this;
+  }
+
+  /**
+   * Closes the WebSocket with code 4001, which tells postgrejs-gateway to
+   * end the session the connection belongs to.
+   */
+  logout(): this {
+    this._closeCode = CLOSE_LOGOUT;
+    this._close();
     return this;
   }
 
@@ -246,7 +289,7 @@ export class WebSocketSocket extends SafeEventEmitter {
     const ws = this._ws;
     if (ws) {
       try {
-        ws.close(1000);
+        ws.close(this._closeCode);
       } catch {
         /* already closing */
       }

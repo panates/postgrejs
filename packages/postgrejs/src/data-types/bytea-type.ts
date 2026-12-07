@@ -6,7 +6,7 @@ import { parseBytea, parseByteaBuffer } from '../util/parse-bytea.js';
 /**
  * Reads any ArrayBuffer view as a `Buffer` over exactly the bytes it covers.
  *
- * @param v The view to read.
+ * @param v - The view to read.
  * @returns It unchanged when it is already a `Buffer`, or a window onto the
  * same memory - never a copy.
  */

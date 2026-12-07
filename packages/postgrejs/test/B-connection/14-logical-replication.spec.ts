@@ -164,13 +164,11 @@ describe('Logical replication', () => {
     }
   });
 
-  it('should drop a permanent slot it created itself when closed', async function () {
+  it('should keep a permanent slot it created itself when closed', async function () {
     if (!enabled) return this.skip();
-    // No explicit slot name: start() then creates one (permanent: true only
-    // skips creation when a slot name is *also* given, on the assumption an
-    // existing permanent slot is being reused) - so this is the one
-    // combination where _slotCreated and permanent are both true, which is
-    // what makes close() DROP_REPLICATION_SLOT instead of leaving it.
+    // No explicit slot name: start() creates the slot under a random name,
+    // and permanent means it outlives the subscription - reachable through
+    // sub.slot to resume from or to drop.
     const sub = new LogicalReplication({
       publication: 'lr_pub',
       permanent: true,
@@ -178,11 +176,17 @@ describe('Logical replication', () => {
     await sub.start();
     const slot = sub.slot;
     await sub.close();
-    const r = await connection.query(
-      'select count(*)::int4 as c from pg_replication_slots where slot_name = $1',
-      { params: [slot] },
-    );
-    expect(r.rows?.[0][0]).toStrictEqual(0);
+    try {
+      const r = await connection.query(
+        'select count(*)::int4 as c from pg_replication_slots where slot_name = $1',
+        { params: [slot] },
+      );
+      expect(r.rows?.[0][0]).toStrictEqual(1);
+    } finally {
+      await connection.query('select pg_drop_replication_slot($1)', {
+        params: [slot],
+      });
+    }
   });
 
   it('should drop its temporary slot when closed', async function () {

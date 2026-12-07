@@ -13,143 +13,123 @@ import type { DataMappingOptions } from './data-mapping-options.js';
  */
 export interface QueryOptions extends DataMappingOptions {
   /**
-   * Specifies weather execute query in auto-commit mode
-   * @default true
+   * Whether this statement commits on its own. `false` opens a transaction
+   * if none is open, and it stays open until `commit()` or `rollback()`.
+   * `true` inside an open transaction commits it after the statement.
+   *
+   * @defaultValue the connection's own `autoCommit`
    */
+  /* A statement that is itself a transaction command (BEGIN, COMMIT,
+     ROLLBACK...) runs as it is, whatever this says. */
   autoCommit?: boolean;
   /**
-   * Whether this statement may share a connection with statements that
-   * are already in flight.
+   * Whether this statement may be sent while other statements are still
+   * running on the same connection. `false` waits until the connection is
+   * idle and keeps it to itself until done.
    *
-   * PostgreSQL correlates responses to requests by order, so several
-   * statements can be on the wire at once, each under its own Sync and
-   * therefore with its own error boundary.
+   * On a `Pool`, `true` also lets the statement share a connection other
+   * callers are using, so session state (`SET`, temporary tables) is no
+   * longer only yours. Statements with a `signal`, `autoCommit: false` or a cursor never
+   * share a pooled connection.
    *
-   * **The default differs by where the statement runs, because the two
-   * places are not the same question:**
-   *
-   * - On a `Connection`, **on**. The connection is the caller's own, and
-   *   concurrent `query()` calls on one have always overlapped this way.
-   * - On a `Pool`, **off**. Here it also decides *which* connection the
-   *   statement runs on: sharing puts it on a connection other callers
-   *   are using, where session state - `SET`, an advisory lock, a
-   *   temporary table - is no longer the caller's alone. That is opt-in,
-   *   per call or with `pipeline: true` on the pool.
-   *
-   * `false` asks for the wire to itself: the statement waits until
-   * nothing else is running on the connection, and nothing else starts
-   * until it finishes, whichever mode those asked for. It is not how a
-   * statement says it depends on an earlier one: pipelined statements on
-   * one connection execute in the order they were submitted. What this
-   * is for is a statement that needs the connection to itself for longer
-   * than the wire - session state another caller would see, or a result
-   * the caller has to read before it can decide what to send next.
-   * Statements on different pooled connections have no order between
-   * them at all.
-   *
-   * Some statements never share a *pooled* connection however this is
-   * set, because they need one to themselves for longer than the call:
-   * anything carrying an `AbortSignal`, anything with
-   * `autoCommit: false`, a cursor, and SQL that opens a transaction or a
-   * COPY. On a `Connection` the setting is only about the wire.
+   * @defaultValue `true` on a `Connection`; on a `Pool`, the pool's own
+   * `pipeline` setting, which is `false` unless set
    */
+  /* PostgreSQL correlates responses to requests by order, so several
+     statements can be on the wire at once, each under its own Sync and so
+     with its own error boundary. On a Connection concurrent query() calls
+     have always overlapped this way. `false` is not how a statement says it
+     depends on an earlier one: pipelined statements on one connection run
+     in submission order. It is for a statement that needs the connection
+     for longer than the wire - session state, or a result the caller reads
+     before deciding what to send next. SQL that opens a transaction or a
+     COPY never shares a pooled connection either. Statements on different
+     pooled connections have no order between them. */
   pipeline?: boolean;
   /**
-   * Specifies if rows will be fetched as <FieldName, Value> pair objects or array of values
-   * @deprecated Use `rowDecoder: 'object'` instead - `objectRows: true` still works exactly
-   * as before, it's just the same thing `rowDecoder` now also expresses.
-   * @default false
+   * Return rows as objects keyed by column name instead of arrays.
+   *
+   * @deprecated Use `rowDecoder: 'object'`, which does the same.
+   * @defaultValue false
    */
   objectRows?: boolean;
   /**
-   * Overrides the connection's `prepare` setting for this call - `false`
-   * to keep a one-off statement out of the cache, `true` to use it on a
-   * connection that has caching off.
+   * Overrides the connection's `prepare` for this call: `false` keeps a
+   * one-off statement out of the cache, `true` caches it anyway.
+   *
+   * @defaultValue the connection's own `prepare`
    */
   prepare?: boolean;
   /**
-   * Controls how each row's raw column data is turned into the value handed back to the
-   * caller. `'array'` and `'object'` select the built-in decoders (the same output
-   * `objectRows` has always produced); pass an instance of your own `RowDecoder` subclass
-   * to take over decoding entirely instead - e.g. for lazy per-cell decoding. Takes
-   * precedence over `objectRows` when both are set.
-   * @default 'array'
+   * The shape of each row: `'array'`, `'object'`, or your own `RowDecoder`
+   * subclass. Takes precedence over `objectRows`.
+   *
+   * @defaultValue 'array'
    */
   rowDecoder?: 'array' | 'object' | RowDecoder;
   /**
-   * Data type map instance
-   * @default GlobalTypeMap
+   * The type map that encodes parameters and decodes columns.
+   *
+   * @defaultValue GlobalTypeMap
    */
   typeMap?: DataTypeMap;
   /**
-   * If true, returns Cursor instance instead of rows.
-   *
-   * The cursor reads through a portal, and a portal lives only as long as
-   * the transaction that created it. Outside an explicit transaction that
-   * is the implicit one, which any other statement on the same connection
-   * ends - so running another query on that connection while the cursor is
-   * open destroys it. Open the cursor inside a transaction, or give it a
-   * connection of its own; `Pool.query()` does the latter for you and
-   * keeps the connection out of the pool until the cursor closes.
+   * Return a `Cursor` instead of the rows. Open it inside a transaction or
+   * on a connection of its own: another statement on the same connection
+   * closes it. `Pool.query()` gives it its own connection.
    */
+  /* The cursor reads through a portal, which lives only as long as the
+     transaction that created it; outside an explicit one that is the
+     implicit transaction, which the next statement ends. Pool.query()
+     keeps the connection out of the pool until the cursor closes. */
   cursor?: boolean;
-  /**
-   * Query execution parameters
-   */
+  /** The values of the statement's `$1`, `$2`... parameters. */
   params?: (BindParam | any)[];
   /**
-   * Specifies transfer format (binary or text) for each column
-   * @default DataFormat.binary
+   * Transfer format of each column, or one format for all of them.
+   *
+   * @defaultValue DataFormat.binary
    */
   columnFormat?: DataFormat | DataFormat[];
   /**
-   * Maximum number of rows to fetch.
+   * The most rows to fetch; 0 means all. If the limit cuts the result,
+   * `suspended` is set and the rest cannot be fetched later: use a `Cursor`
+   * to read a large result in pieces. For a cursor this is the batch size.
    *
-   * `query()` fetches every row by default. Giving an explicit limit stops
-   * the server at that many rows and leaves the rest unfetched: `rows` is
-   * then a prefix and `suspended` is set on the result to say so. There is
-   * no way to ask for the remainder afterwards - the portal is discarded
-   * by the Sync that closes the call - so use a Cursor when the point is
-   * to read a large result a piece at a time.
-   *
-   * For a Cursor this is the batch size instead: how many rows each fetch
-   * asks for, defaulting to 100, with the cursor itself walking the whole
-   * result.
-   *
-   * 0 means unlimited, as it does in the protocol.
-   *
-   * @default 0 for query(), 100 for a Cursor's batches
+   * @defaultValue 0 for query(), 100 for a Cursor's batches
    */
+  /* The portal is discarded by the Sync that closes the call, which is why
+     the remainder is lost. */
   fetchCount?: number;
   /**
-   * When on, if a statement in a transaction block generates an error,
-   * the error is ignored and the transaction continues.
-   * When off (the default), a statement in a transaction block that generates an error aborts the entire transaction
-   * @default true
+   * Whether a statement that fails inside a transaction leaves the
+   * transaction usable - see `DatabaseConnectionParams.rollbackOnError`.
+   *
+   * @defaultValue the connection's own `rollbackOnError`, which is `true`
+   * unless set
    */
   rollbackOnError?: boolean;
 
   /**
-   * Aborts the call when the signal fires: the running statement is
-   * cancelled on the server and the promise rejects with the signal's own
-   * reason, with the database error attached as `cause`.
-   *
-   * Cancelling is a request rather than a guarantee - it travels on its own
-   * connection and the statement may finish first - so the call settles when
-   * the server has actually finished with it, not the moment abort() is
-   * called. `AbortSignal.timeout(ms)` gives a per-call timeout.
+   * Cancels the statement on the server when the signal fires; the call
+   * then rejects with the signal's reason. Use `AbortSignal.timeout(ms)`
+   * for a per-call timeout.
    */
+  /* The database error is attached as `cause`. Cancelling is a request
+     rather than a guarantee: it travels on its own connection and the
+     statement may finish first, so the call settles when the server has
+     finished with it, not the moment abort() is called. */
   signal?: AbortSignal;
   /**
    * Overrides the connection's own `asyncErrorHandling` for this call only -
    * see `DatabaseConnectionParams.asyncErrorHandling`.
-   * @default the connection's own setting
+   * @defaultValue the connection's own setting
    */
   asyncErrorHandling?: boolean;
   /**
    * Overrides the connection's own `timing` for this call only - see
    * `DatabaseConnectionParams.timing`.
-   * @default the connection's own setting
+   * @defaultValue the connection's own setting
    */
   timing?: boolean;
 }

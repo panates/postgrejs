@@ -315,6 +315,14 @@ describe('Parse connection string', () => {
       expect(cfg.applicationName).toStrictEqual('PGAPPNAME');
       expect(cfg.connectTimeoutMs).toStrictEqual(32000);
       expect(cfg.buffer?.maxLength).toStrictEqual(4096);
+      // An access token's role is the gateway's to fill in, not PGUSER's.
+      const host = 'wss://gateway.test';
+      expect(
+        getConnectionConfig({ host, accessToken: 't' }).user,
+      ).toBeUndefined();
+      expect(
+        getConnectionConfig({ host, user: 'kiosk', accessToken: 't' }).user,
+      ).toStrictEqual('kiosk');
     } finally {
       for (const k of KEYS) {
         if (saved[k] === undefined) delete process.env[k];

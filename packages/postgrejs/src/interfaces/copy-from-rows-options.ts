@@ -7,46 +7,46 @@ import type { DataMappingOptions } from './data-mapping-options.js';
  * to encode their values, and how to stop.
  */
 export interface CopyFromRowsOptions extends DataMappingOptions {
-  /** Type registry used to encode values; defaults to GlobalTypeMap. */
+  /**
+   * Type registry used to encode values.
+   *
+   * @defaultValue `GlobalTypeMap`
+   */
   typeMap?: DataTypeMap;
   /**
-   * Destination columns, in the order the rows supply them. Omitted means
-   * every column of the table, in table order - the same default `COPY
-   * table FROM STDIN` has without a column list.
+   * Destination columns, in the order the rows supply them.
+   *
+   * @defaultValue every column of the table, in table order
    */
   columns?: string[];
   /**
-   * Type OIDs for those columns, skipping the round trip that would
-   * otherwise ask the server for them.
-   *
-   * Only worth setting to avoid that probe on a hot path, and only when the
-   * OIDs are known to match the table: binary COPY does no conversion, so a
-   * wrong OID here is not a mismatch the server can reconcile - it either
-   * rejects the stream or, for two types that happen to share a width,
-   * stores the bytes as the wrong value.
+   * Type OIDs of the columns, which saves the round trip that asks the
+   * server for them. They must match the table exactly: binary COPY does
+   * no conversion, and a wrong OID can store wrong values.
    */
+  /* A wrong OID either gets the stream rejected or, for two types that
+     happen to share a width, stores the bytes as the wrong value. */
   columnTypes?: OID[];
   /**
-   * Bytes to accumulate before sending a CopyData message. Defaults to
-   * 128KB; anything from 64KB to 256KB measures much the same, while a
-   * message per row is roughly ten times slower.
+   * Bytes to accumulate before sending a CopyData message. Anything from
+   * 64KB to 256KB measures much the same, while a message per row is
+   * roughly ten times slower.
+   *
+   * @defaultValue 131072 (128KB)
    */
   chunkSize?: number;
   /**
-   * What to do with a value the destination column's type cannot encode -
-   * `'abc'` for an integer column, `{}` for a numeric one.
+   * What to do with a value its column's type cannot encode, such as
+   * `'abc'` for an integer: `'throw'` aborts the copy, `'null'` writes
+   * NULL, `'skip'` drops the row. The result counts the nulled and skipped
+   * rows. NaN and Infinity are valid values, not invalid ones.
    *
-   * `'throw'` (default) aborts the copy, naming the row and column. The
-   * other two exist for a load big enough that abandoning it over one bad
-   * record costs more than the record is worth: `'null'` writes NULL in
-   * that column and keeps the row, `'skip'` drops the row entirely. Both
-   * report how many they touched, so a tolerant load still says what it
-   * swallowed rather than looking clean.
-   *
-   * None of them apply to NaN or Infinity in a float or numeric column -
-   * PostgreSQL stores those as values distinct from NULL, so they encode
-   * normally and are never "invalid".
+   * @defaultValue `'throw'`
    */
+  /* 'null' and 'skip' are for a load big enough that abandoning it over one
+     bad record costs more than the record is worth; the counts keep a
+     tolerant load from looking clean. PostgreSQL stores NaN and Infinity in
+     float and numeric columns as values distinct from NULL. */
   onInvalidValue?: 'throw' | 'null' | 'skip';
 }
 

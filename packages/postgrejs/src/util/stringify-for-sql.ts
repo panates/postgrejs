@@ -7,15 +7,28 @@ import { escapeLiteral } from './escape-literal.js';
 import { formatDateParam } from './format-datetime.js';
 
 /**
- * Renders an array as the `ARRAY[...]` an SQL statement can carry.
+ * Renders an array as an `ARRAY[...]` constructor to write into SQL text.
  *
- * For the `sql` tag, which puts values into the text rather than sending
- * them as parameters.
+ * Things to know:
  *
- * @param arr The array, nested to any depth.
- * @param options Passed to the element encoder.
- * @returns The literal, cast to the element type it was built for.
+ * - Each element is written by `stringifyValueForSQL()`, so a nested
+ *   array becomes a nested `ARRAY[...]`.
+ * - The constructor itself gets no cast: `stringifyArrayForSQL([1, 'a'])`
+ *   gives `ARRAY[1,'a']`.
+ *
+ * @param v - The array, nested to any depth.
+ * @param options - Passed to each element's text encoder.
+ * @param encode - Applied to each non-null, non-boolean element before it
+ *   is written, as described for `stringifyValueForSQL()`.
+ * @returns The `ARRAY[...]` expression.
+ * @throws TypeError When an element is a `Range` built without a type OID.
+ * @deprecated Nothing in the driver uses it any more, and it will be
+ * removed in the next major version. Send values as parameters, or write a
+ * statement with the `sql` tag and render it with `QueryRequest.stringify()`.
  */
+/* QueryRequest.stringify() does not use this any more; it encodes through
+   the type map itself (sql-tag.ts). Nothing in src/ calls it, but it is
+   exported from the package index. */
 export function stringifyArrayForSQL(
   v: any[],
   options?: DataMappingOptions,
@@ -65,11 +78,40 @@ function stringifyObjectForSQL(
 }
 
 /**
- * Renders one value as the literal an SQL statement can carry.
+ * Renders one value as a literal to write into SQL text.
  *
- * @param v The value.
- * @param options Passed to the type's own text encoder.
- * @returns The literal, quoted and escaped as the value needs.
+ * What each kind of value becomes:
+ *
+ * - `null` and `undefined`: `null`.
+ * - A boolean: `true` or `false`.
+ * - An array: `ARRAY[...]`, through `stringifyArrayForSQL()`, whatever
+ *   its elements are.
+ * - A number or `bigint`: its own text, unquoted (`5`).
+ * - A UUID string: a quoted literal cast to uuid (`'...'::uuid`).
+ * - A `Date`: a quoted literal with its own offset and no cast, so it means
+ *   the same written into the text as it does sent as a parameter.
+ * - Any other string: a quoted literal with no cast, which the server types
+ *   from where it lands.
+ * - Any other object: the type the global type map determines for it
+ *   writes it through its own text encoder, with a cast, so a `Point`, a
+ *   `Range`, an `Interval` or a `Buffer` becomes for example
+ *   `'(1,2)'::point`. An object that no registered type claims, or that is
+ *   claimed by json or jsonb, becomes its `JSON.stringify()` text cast to
+ *   json.
+ *
+ * Quoted literals are escaped with `escapeLiteral()`.
+ *
+ * @param v - The value.
+ * @param options - Passed to the type's own text encoder.
+ * @param encode - Applied to every value that is not null, boolean or an
+ *   array, before any of the checks above. What it returns is then written
+ *   by the same rules.
+ * @returns The literal.
+ * @throws TypeError When `v` is a `Range` built without a type OID.
+ * @throws Error When a quoted value contains a NUL byte.
+ * @deprecated Nothing in the driver uses it any more, and it will be
+ * removed in the next major version. Send values as parameters, or write a
+ * statement with the `sql` tag and render it with `QueryRequest.stringify()`.
  */
 export function stringifyValueForSQL(
   v: any,

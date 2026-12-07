@@ -1,0 +1,36 @@
+[package]
+name = "postgrejs-agent"
+description = "Runs next to PostgreSQL, dials out to postgrejs-gateway and relays the sessions it sends"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+# Windows only, where the build script embeds the resources; a build elsewhere never fetches it.
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
+
+[dependencies]
+postgrejs-gateway-core.workspace = true
+postgrejs-gateway-protocol.workspace = true
+bytes.workspace = true
+clap.workspace = true
+fastwebsockets.workspace = true
+futures-util.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+ring.workspace = true
+rustls-native-certs.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
+tokio-rustls.workspace = true
+tokio-yamux.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
+tokio = { workspace = true, features = ["process", "test-util"] }

@@ -21,45 +21,74 @@ function formatBound(v: unknown): string {
 }
 
 /**
- * PostgreSQL's range types - `int4range`, `tstzrange` and the rest - as
- * a pair of bounds, each of which may be absent (the range runs to
- * infinity that way) and each of which may or may not be included.
+ * A value of one of PostgreSQL's range types, such as `int4range` or
+ * `tstzrange`: a lower and an upper bound, each of which may be absent
+ * or included.
  *
+ * Columns of the six range types decode to a `Range`, and columns of
+ * their multirange counterparts to a plain `Range[]`. Build one yourself
+ * to send a range as a parameter.
+ *
+ * Things to know:
+ *
+ * - The bounds are the element type's own JavaScript values: numbers for
+ *   an `int4range`, `Date`s for a `tstzrange`.
+ * - An absent bound is `null`, and the range runs to infinity on that
+ *   side. PostgreSQL's own constructors take it the same way:
+ *   `int4range(null, 10)`.
+ * - `empty` (no values at all) and `(,)` (unbounded at both ends) are
+ *   opposites. Only `isEmpty` tells them apart.
+ * - The server normalizes discrete types: `int4range(1,10,'[]')` comes
+ *   back as `[1,11)`. So `upperInclusive` is false for every decoded
+ *   `int4range`, `int8range` and `daterange`.
+ * - A decoded `Range` remembers its type, so it can be sent back as a
+ *   parameter as it is. One you build needs the `oid` constructor
+ *   argument or a `BindParam`; without either, the query throws a
+ *   `TypeError`.
+ * - Over dates, `toString()` prints each bound in ISO 8601, which is not
+ *   always what the server prints. A parameter goes out in the server's
+ *   own form.
+ *
+ * @example
  * ```ts
- * const r = new Range(1, 10);          // the default bounds, [1,10)
- * r.lowerInclusive;                    // true
- * r.upperInclusive;                    // false
- * String(r);                           // '[1,10)'
+ * const r = new Range(1, 10); // the default bounds, [1,10)
+ * r.lowerInclusive; // true
+ * r.upperInclusive; // false
+ * String(r); // '[1,10)'
  *
- * new Range(null, 10);                 // '(,10)' - unbounded below
- * new Range(1, 10, '[]');              // '[1,10]'
- * Range.empty();                       // 'empty' - no values at all
+ * String(new Range(null, 10)); // '(,10)', unbounded below
+ * String(new Range(1, 10, '[]')); // '[1,10]'
+ * String(Range.empty()); // 'empty'
  * ```
  *
- * `empty` is a value of its own rather than a range whose bounds happen
- * to meet, and `(,)` - unbounded at both ends - is its opposite, not the
- * same thing. Only `isEmpty` tells them apart.
+ * @example
+ * ```ts
+ * const r = new Range(1, 10, '[)', DataTypeOIDs.int4range);
+ * await connection.query('insert into bookings(seats) values ($1)', {
+ *   params: [r],
+ * });
  *
- * The bounds are the element type's own JavaScript values, so a
- * `tstzrange` has `Date`s in it and an `int4range` has numbers. An absent
- * bound is `null`, which is also how PostgreSQL's own constructors take
- * it: `int4range(null, 10)`.
- *
- * Note what the server does to a discrete type: `int4range(1,10,'[]')` is
- * stored and returned as `[1,11)`, because for integers those are the
- * same set. So `upperInclusive` comes back false for every `int4range`,
- * `int8range` and `daterange` - that is PostgreSQL normalizing, not this
- * class losing something.
- *
- * `toString()` prints what the server prints for a range over numbers.
- * Over dates it cannot: a `Range` holds `Date`s and has no way to know
- * whether it came from a `daterange`, a `tsrange` or a `tstzrange`, which
- * the server renders three different ways. It prints the instant in ISO
- * 8601 instead - the truth about the `Date` it holds, and something
- * PostgreSQL accepts back, but not byte-for-byte what a `daterange`
- * prints. The exact wire form is what goes out when the Range is passed
- * as a parameter, where the element type's own renderer is in reach.
+ * const { rows } = await connection.query(
+ *   "select int4range(1, 10, '[]') as seats",
+ *   { objectRows: true },
+ * );
+ * rows?.[0].seats.upper; // 11
+ * ```
  */
+/* `empty` is a value of its own rather than a range whose bounds happen
+   to meet. The discrete normalization is PostgreSQL's, not this class
+   losing a bound: for integers `[1,10]` and `[1,11)` are the same set.
+
+   `toString()` cannot print a date range the way the server does: a
+   `Range` holds `Date`s and cannot tell whether it came from a
+   `daterange`, a `tsrange` or a `tstzrange`, which the server renders
+   three different ways. The ISO 8601 instant is the truth about the
+   `Date` and something PostgreSQL accepts back, but not byte-for-byte
+   what a `daterange` prints. The exact wire form goes out when the Range
+   is a parameter, where the element type's own renderer is in reach.
+
+   The OID a decoded Range carries sits on a non-enumerable symbol, so it
+   does not show up in `JSON.stringify()` or `Object.keys()`. */
 export class Range<T = any> {
   /**
    * All six range types answer `instanceof Range`, so one has to be named
@@ -71,16 +100,42 @@ export class Range<T = any> {
   lower: T | null;
   /** The upper bound, or null when the range runs to infinity. */
   upper: T | null;
+  /**
+   * Whether the range includes its lower bound. Always false when
+   * `lower` is null.
+   */
   lowerInclusive: boolean;
+  /**
+   * Whether the range includes its upper bound. Always false when
+   * `upper` is null, and false for every decoded `int4range`,
+   * `int8range` and `daterange` (see the class doc).
+   */
   upperInclusive: boolean;
   /** True for `empty`, which contains no values - not the same as `(,)`. */
   isEmpty: boolean;
 
   /**
-   * @param oid Which range type this is - `DataTypeOIDs.int4range` and so
-   *   on. A Range that came from a query already carries the one it was
-   *   decoded from; give it here when building one to send, or name it at
-   *   the call site with `new BindParam(oid, range)`.
+   * Creates a range from two bounds.
+   *
+   * An absent bound is never inclusive, whatever `bounds` says: the
+   * server prints `(` for it.
+   *
+   * @example
+   * ```ts
+   * const r = new Range(null, 10, '[]', DataTypeOIDs.int4range);
+   * String(r); // '(,10]'
+   * r.lowerInclusive; // false
+   * ```
+   *
+   * @param lower - The lower bound, or null (the default) for a range
+   *   unbounded below.
+   * @param upper - The upper bound, or null (the default) for a range
+   *   unbounded above.
+   * @param bounds - Which ends include their bound. Defaults to `'[)'`.
+   * @param oid - The range type, such as `DataTypeOIDs.int4range`. Needed
+   *   to send a Range you build, unless you wrap it in
+   *   `new BindParam(oid, range)`; without either, the query throws a
+   *   `TypeError`.
    */
   constructor(
     lower: T | null = null,
@@ -98,7 +153,19 @@ export class Range<T = any> {
     if (oid !== undefined) setTypeOid(this, oid);
   }
 
-  /** The empty range, which contains no values. */
+  /**
+   * Creates the empty range, which contains no values.
+   *
+   * @example
+   * ```ts
+   * const none = Range.empty(DataTypeOIDs.int4range);
+   * none.isEmpty; // true
+   * String(none); // 'empty'
+   * ```
+   *
+   * @param oid - Which range type this is, as for the constructor.
+   * @returns A Range whose `isEmpty` is true.
+   */
   static empty<T = any>(oid?: OID): Range<T> {
     const r = new Range<T>(null, null, '[)', oid);
     r.isEmpty = true;
@@ -106,8 +173,12 @@ export class Range<T = any> {
   }
 
   /**
-   * The range as PostgreSQL prints it, so it casts straight back through
-   * `::int4range` and reads the way the same value does in psql.
+   * Returns the range as PostgreSQL prints it, such as `[1,10)` or
+   * `empty`.
+   *
+   * The text casts straight back through `::int4range` and reads the way
+   * the same value does in psql. Date bounds print in ISO 8601, which
+   * PostgreSQL accepts back but does not always print itself.
    */
   toString(): string {
     if (this.isEmpty) return 'empty';
@@ -121,9 +192,11 @@ export class Range<T = any> {
   }
 
   /**
-   * The literal PostgreSQL reads back, for an encoder that asks the value
-   * how to write itself - `pg`'s convention, and the reason a value this
-   * client decoded can be handed straight to one.
+   * Returns the same text as `toString()`.
+   *
+   * Encoders that follow `pg`'s convention call this to turn the value
+   * into a literal, so a `Range` this client decoded can be handed
+   * straight to one.
    */
   toPostgres(): string {
     return this.toString();

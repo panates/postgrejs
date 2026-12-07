@@ -19,6 +19,12 @@
     "build": "rman build",
     "typecheck": "tsc -b packages/postgrejs/tsconfig-build.json packages/otel/tsconfig-build.json --noEmit && tsc -p tsconfig-test.json",
     "test": "mocha",
+    "test:gateway": "node support/test-gateway.mjs",
+    "test:gateway:tls": "node support/test-gateway.mjs --tls",
+    "test:gateway:agent": "node support/test-gateway.mjs --agent",
+    "test:gateway:token": "node support/test-gateway.mjs --token",
+    "test:gateway:access": "node support/test-gateway.mjs --access",
+    "test:gateway:extension": "node support/test-gateway.mjs --extension",
     "precover": "rman clean",
     "precitest": "rman clean",
     "citest": "c8 mocha",
@@ -32,12 +38,12 @@
     "prepare": "husky || true"
   },
   "devDependencies": {
-    "@panates/eslint-config": "^2.4.0",
-    "@panates/eslint-config-ts": "^2.4.0",
-    "@panates/rman-preset": "^2.2.2",
-    "@panates/tsconfig": "^2.1.8",
+    "@panates/eslint-config": "^2.5.2",
+    "@panates/eslint-config-ts": "^2.5.2",
+    "@panates/rman-preset": "^2.3.2",
+    "@panates/tsconfig": "^2.1.10",
     "@swc-node/register": "^1.12.1",
-    "@swc/core": "^1.16.22",
+    "@swc/core": "^1.16.30",
     "@swc/helpers": "^0.5.24",
     "@types/mocha": "^10.0.10",
     "@types/node": "^26.6.11",
@@ -46,6 +52,7 @@
     "globals": "^17.15.0",
     "husky": "^9.1.7",
     "mocha": "^12.0.3",
+    "rman": "^2.49.1",
     "typescript": "^6.0.3"
   },
   "engines": {

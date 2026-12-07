@@ -65,6 +65,7 @@ import {
   validateFetchAsString,
 } from '../util/fetch-as-string.js';
 import { getParsers } from '../util/get-parsers.js';
+import { MemoryTokenStore } from '../util/memory-token-store.js';
 import { resolveColumnFormats } from '../util/resolve-column-formats.js';
 import { resolvedBindTypes } from '../util/resolved-bind-type.js';
 import {
@@ -376,7 +377,9 @@ export class IntlConnection extends SafeEventEmitter {
 
   constructor(config?: ConnectionConfiguration | string) {
     super();
-    this._config = Object.freeze(getConnectionConfig(config));
+    const cfg = getConnectionConfig(config);
+    cfg.gatewayTokenStore ||= new MemoryTokenStore();
+    this._config = Object.freeze(cfg);
     this._mappingDefaults = pickMappingDefaults(this._config);
     // Built here rather than at the first statement, so that a Temporal
     // this runtime does not have, or an OID that is not one of the five,
@@ -388,8 +391,14 @@ export class IntlConnection extends SafeEventEmitter {
         this._mappingDefaults.typeMap || GlobalTypeMap,
       );
     this.socket = new PgSocket(this._config);
+    // A new session starts outside any transaction. The status is otherwise
+    // written only by statements, so without this one a transaction open
+    // when the last socket was lost would carry over to the next session:
+    // its startup command would run inside a savepoint and fail, and with
+    // autoCommit off the first statement would skip its BEGIN.
     this.socket.on('ready', () => {
       this._live = true;
+      this.transactionStatus = 'I';
     });
     // The reason travels with it: 'close' on its own cannot tell an
     // ordinary shutdown from the backend being terminated under us.
@@ -467,7 +476,7 @@ export class IntlConnection extends SafeEventEmitter {
   /**
    * Opens the connection.
    *
-   * @param pool The pool opening it, if one is; only reported to tracing.
+   * @param pool - The pool opening it, if one is; only reported to tracing.
    */
   connect(pool?: Pool): Promise<void> {
     if (this.socket.state === ConnectionState.READY) return Promise.resolve();
@@ -486,8 +495,17 @@ export class IntlConnection extends SafeEventEmitter {
     return this._connect();
   }
 
-  async close(): Promise<void> {
-    if (this.state === ConnectionState.CLOSED) return;
+  /**
+   * Closes the connection.
+   *
+   * @param logout - Ends the postgrejs-gateway session as well, and forgets
+   *   the token.
+   */
+  async close(logout?: boolean): Promise<void> {
+    if (this.state === ConnectionState.CLOSED) {
+      if (logout) this._config.gatewayTokenStore!.set(undefined);
+      return;
+    }
     return new Promise(resolve => {
       if (this.socket.state === ConnectionState.CLOSED) return;
       // 'close' is not emitted here - the constructor's own
@@ -500,7 +518,7 @@ export class IntlConnection extends SafeEventEmitter {
       // NOTIFY deliveries after Pool's reconnect re-subscribed twice).
       this.socket.once('close', () => resolve());
       this.socket.sendTerminateMessage(() => {
-        this.socket.close();
+        this.socket.close(logout);
       });
     });
   }
@@ -916,8 +934,8 @@ export class IntlConnection extends SafeEventEmitter {
    *
    * Binary COPY performs no conversion server-side, so the destination
    * column types have to be known exactly. They are read from the server
-   * unless the caller supplies them: a Describe of `select <columns> from
-   * <table> where false` against the unnamed statement returns a
+   * unless the caller supplies them: a Describe of
+   * `select <columns> from <table> where false` against the unnamed statement returns a
    * RowDescription carrying each column's OID, which costs one round trip
    * and leaves nothing to close (the next Parse replaces the unnamed
    * statement). Letting PostgreSQL resolve the name is the reason to do it
@@ -991,8 +1009,8 @@ export class IntlConnection extends SafeEventEmitter {
    * Runs a COPY ... FROM STDIN and hands back a stream to feed it.
    * Resolves once the server is ready for data.
    *
-   * @param sql The COPY statement.
-   * @param table The table `copyFromRows()` was given, for tracing.
+   * @param sql - The COPY statement.
+   * @param table - The table `copyFromRows()` was given, for tracing.
    */
   async copyFrom(sql: string, table?: string): Promise<CopyFromStream> {
     this.assertConnected();
@@ -1007,8 +1025,8 @@ export class IntlConnection extends SafeEventEmitter {
    * and types `copyFromRows()` was not given. Published on
    * `postgrejs:prepare`, as a prepare of the table.
    *
-   * @param table The table to describe.
-   * @param columns The columns to describe; all of them when not given.
+   * @param table - The table to describe.
+   * @param columns - The columns to describe; all of them when not given.
    * @returns The server's description of the columns.
    */
   protected async _describeTable(
@@ -1036,9 +1054,9 @@ export class IntlConnection extends SafeEventEmitter {
    * Sends a transaction command, published on `postgrejs:execute` with
    * the command it is.
    *
-   * @param command What the statement does.
-   * @param sql The statement.
-   * @param run Sends it, the way the caller would have without tracing.
+   * @param command - What the statement does.
+   * @param sql - The statement.
+   * @param run - Sends it, the way the caller would have without tracing.
    * @internal
    */
   traceCommand(
@@ -1062,10 +1080,10 @@ export class IntlConnection extends SafeEventEmitter {
    * Sends a COPY statement and runs it to the end in the background,
    * feeding the server's messages to the stream.
    *
-   * @param sql The COPY statement.
-   * @param direction Which way the data moves.
-   * @param stream The stream that captures the copy's messages.
-   * @param table The table `copyFromRows()` was given, if any.
+   * @param sql - The COPY statement.
+   * @param direction - Which way the data moves.
+   * @param stream - The stream that captures the copy's messages.
+   * @param table - The table `copyFromRows()` was given, if any.
    */
   /* The promise sendQueryMessage() returns settles at ReadyForQuery, so it
      spans the copy as the server sees it: from the statement until every
@@ -1109,15 +1127,37 @@ export class IntlConnection extends SafeEventEmitter {
       });
   }
 
+  /* The socket can also close before it is ready without an error: close()
+     called during the login, or a far end that ends the connection cleanly
+     (a WebSocket closed with 1000). Waiting only for 'ready' and 'error'
+     left that connect() pending forever, and its 'ready' listener stayed on
+     the socket until a later connect() resolved it. */
   protected async _connect(): Promise<void> {
+    const socket = this.socket;
     await new Promise<void>((resolve, reject) => {
-      const handleConnectError = (err: Error) => reject(err);
-      this.socket.once('ready', () => {
-        this.socket.removeListener('error', handleConnectError);
+      const done = () => {
+        socket.removeListener('ready', onReady);
+        socket.removeListener('error', onError);
+        socket.removeListener('close', onClose);
+      };
+      const onReady = () => {
+        done();
         resolve();
-      });
-      this.socket.once('error', handleConnectError);
-      this.socket.connect();
+      };
+      const onError = (err: Error) => {
+        done();
+        reject(err);
+      };
+      // No reason means close() asked for it; the message is the one
+      // PgSocket rejects a query in flight with then.
+      const onClose = (reason?: Error) => {
+        done();
+        reject(reason ?? new Error('Connection closed'));
+      };
+      socket.on('ready', onReady);
+      socket.on('error', onError);
+      socket.on('close', onClose);
+      socket.connect();
     });
     let startupCommand = '';
     if (this.config.schema)
@@ -1806,8 +1846,8 @@ export class IntlConnection extends SafeEventEmitter {
    *
    * The Describe answers with the parameters too, and that answer is worth
    * keeping: it is the only place the server says what it made of a
-   * parameter the client declared nothing for. `insert into t(v)
-   * values($1)` resolves `$1` from the column, not from the value - which
+   * parameter the client declared nothing for.
+   * `insert into t(v) values($1)` resolves `$1` from the column, not from the value - which
    * is why it is stable across executions and why a caller who wants the
    * binary encoding back can read it and name that type with BindParam.
    */
@@ -2665,8 +2705,8 @@ export class IntlConnection extends SafeEventEmitter {
   /**
    * The session's DateStyle, when it is not ISO.
    *
-   * Read off the reported parameters rather than cached once: `SET
-   * DateStyle` is answered with a fresh ParameterStatus, so the string
+   * Read off the reported parameters rather than cached once:
+   * `SET DateStyle` is answered with a fresh ParameterStatus, so the string
    * changes under us and a connection that changes it mid-session must
    * not go on decoding by the old one. The comparison is against the
    * same string the socket holds, so it costs a read and a pointer
@@ -2703,7 +2743,7 @@ export class IntlConnection extends SafeEventEmitter {
 /**
  * The internals behind a `Connection`.
  *
- * @param connection The handle.
+ * @param connection - The handle.
  * @returns What it wraps.
  */
 export function getIntlConnection(connection: Connection): IntlConnection {

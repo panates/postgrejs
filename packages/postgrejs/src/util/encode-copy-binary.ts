@@ -33,7 +33,7 @@ export const COPY_BINARY_TRAILER = Buffer.from([0xff, 0xff]);
  * therefore be the column's own OIDs, which is why the caller obtains them
  * from the server rather than inferring them from the JavaScript values.
  *
- * @param rowIndex Only used to say which row failed, since a value that
+ * @param rowIndex - Only used to say which row failed, since a value that
  *   cannot be encoded otherwise surfaces from the server as an opaque
  *   "incorrect binary data format" naming neither row nor column.
  * @returns Whether the row was written - false only under `'skip'`, where

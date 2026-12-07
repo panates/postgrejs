@@ -17,8 +17,20 @@ import { DatabaseError } from './database-error.js';
 import { Frontend } from './frontend.js';
 import { Protocol } from './protocol.js';
 import { SASL } from './sasl.js';
-import { WebSocketSocket } from './websocket-socket.js';
+import { WebSocketClosedError, WebSocketSocket } from './websocket-socket.js';
 import { WorkerdSocket } from './workerd-socket.js';
+
+/* What postgrejs-gateway speaks, see "The gateway token" in
+   docs/decisions/gateway.md: the token arrives as a ParameterStatus of
+   this name, goes back as a subprotocol beside the version, and close
+   code 4003 means the session ended, 1008 that the token was for another
+   role or database. */
+const GATEWAY_TOKEN_PARAMETER = 'postgrejs.gateway_token';
+const GATEWAY_SUBPROTOCOL = 'postgrejs.v1';
+const ACCESS_TOKEN_PARAMETER = 'postgrejs.access_token';
+const GATEWAY_TOKEN_PREFIX = 'postgrejs.token.';
+const CLOSE_SESSION_ENDED = 4003;
+const CLOSE_POLICY_VIOLATION = 1008;
 
 const DEFAULT_PORT_NUMBER = 5432;
 const COMMAND_RESULT_PATTERN = /^([^\d]+)(?: (\d+)(?: (\d+))?)?$/;
@@ -80,7 +92,7 @@ interface ClientSocket {
 /**
  * Whether a connection is going to ask for TLS at all.
  *
- * @param options The connection's own options.
+ * @param options - The connection's own options.
  * @returns True when any of the three ways of asking is set.
  */
 /* Read in two places that have to agree: which socket to open, and
@@ -117,6 +129,8 @@ export class PgSocket extends SafeEventEmitter {
   private _hostIndex = 0;
   private _sessionAttrsChecked = false;
   private _standbyState?: { standby: boolean; readOnly: boolean };
+  /** Whether the socket being opened presented a gateway token. */
+  private _presentedToken = false;
 
   constructor(public options: ConnectionConfiguration) {
     super();
@@ -180,6 +194,13 @@ export class PgSocket extends SafeEventEmitter {
           'use a wss:// address for encryption and leave ssl, requireSSL and ' +
           "sslNegotiation: 'direct' unset",
       );
+    if (
+      options.accessToken !== undefined &&
+      !hosts.every(h => isWebSocketHost(h.host))
+    )
+      throw new Error(
+        'accessToken is sent only to a postgrejs-gateway, a ws:// or wss:// host',
+      );
     this._hosts = hosts;
     this._hostIndex = 0;
     this._connectToHost();
@@ -238,7 +259,7 @@ export class PgSocket extends SafeEventEmitter {
   /**
    * The socket a connection, or a cancel request, is opened on.
    *
-   * @param target The host it is for.
+   * @param target - The host it is for.
    * @returns A WebSocket for a `ws://` or `wss://` host, else a TCP socket.
    */
   /* Workerd cannot upgrade a `net.Socket`, and the socket that can be
@@ -246,8 +267,21 @@ export class PgSocket extends SafeEventEmitter {
      'starttls'` is a connect-time choice, not a later one. So the kind
      of socket is decided here, by whether TLS is going to be asked for
      at all. The plain path stays on `node:net`, which works there. */
-  protected _createSocket(target: { host: string }): ClientSocket {
-    if (isWebSocketHost(target.host)) return new WebSocketSocket(target.host);
+  protected _createSocket(
+    target: { host: string },
+    withToken = true,
+  ): ClientSocket {
+    if (isWebSocketHost(target.host)) {
+      const token = withToken
+        ? this.options.gatewayTokenStore?.get()
+        : undefined;
+      this._presentedToken = !!token;
+      return new WebSocketSocket(
+        target.host,
+        undefined,
+        token ? [GATEWAY_SUBPROTOCOL, GATEWAY_TOKEN_PREFIX + token] : undefined,
+      );
+    }
     return isWorkerd() &&
       wantsTls(this.options) &&
       this.options.sslNegotiation !== 'direct'
@@ -388,7 +422,7 @@ export class PgSocket extends SafeEventEmitter {
     const target = this._hosts[this._hostIndex];
 
     return new Promise<void>((resolve, reject) => {
-      const socket = this._createSocket(target);
+      const socket = this._createSocket(target, false);
       const fail = (err: Error) => {
         socket.destroy();
         reject(err);
@@ -411,7 +445,14 @@ export class PgSocket extends SafeEventEmitter {
     });
   }
 
-  close(): void {
+  /**
+   * Closes the socket.
+   *
+   * @param logout - Ends the postgrejs-gateway session as well, and forgets
+   *   the token.
+   */
+  close(logout?: boolean): void {
+    if (logout) this.options.gatewayTokenStore?.set(undefined);
     if (!this._socket || this._socket.destroyed) {
       this._state = ConnectionState.CLOSED;
       this._socket = undefined;
@@ -423,7 +464,8 @@ export class PgSocket extends SafeEventEmitter {
     this._state = ConnectionState.CLOSING;
     this._removeListeners();
     socket.once('close', () => this._handleClose());
-    socket.destroy();
+    if (logout && socket instanceof WebSocketSocket) socket.logout();
+    else socket.destroy();
   }
 
   sendExecuteMessage(
@@ -901,15 +943,41 @@ export class PgSocket extends SafeEventEmitter {
     socket.on('data', (data: Buffer) => this._handleData(data));
     socket.on('error', (err: SocketError) => this._handleError(err));
     socket.on('close', () => this._handleClose());
+    // A login that joins a gateway session needs no access token.
+    const accessToken = this._presentedToken
+      ? undefined
+      : this.options.accessToken;
+    if (typeof accessToken !== 'function') {
+      this._sendStartup(accessToken);
+      return;
+    }
+    (async (): Promise<void> => {
+      const token = await accessToken();
+      // Closed while the token was asked for.
+      if (this._socket === socket) this._sendStartup(token);
+    })().catch(err => this._handleError(err));
+  }
+
+  /**
+   * Sends the StartupMessage.
+   *
+   * @param accessToken - The access token to present to postgrejs-gateway,
+   *   when there is one.
+   */
+  protected _sendStartup(accessToken?: string): void {
     this._send(
       this._frontend.getStartupMessage(
         {
-          user: this.options.user || 'postgres',
+          // Left empty with an access token, whose role the gateway fills in.
+          user: this.options.user || '',
           database: this.options.database || '',
           application_name: this.options.applicationName || '',
           ...(this.options.replication
             ? { replication: this.options.replication }
             : undefined),
+          ...(accessToken === undefined
+            ? undefined
+            : { [ACCESS_TOKEN_PARAMETER]: accessToken }),
         },
         this.options.longCancelKey
           ? Protocol.VERSION_MINOR_LONG_CANCEL_KEY
@@ -1033,13 +1101,53 @@ export class PgSocket extends SafeEventEmitter {
   }
 
   private _buildCloseReason(): ConnectionLostError {
-    return new ConnectionLostError(this._processID, this._closeReason);
+    const reason = this._closeReason;
+    return new ConnectionLostError(
+      this._processID,
+      reason,
+      reason instanceof WebSocketClosedError &&
+        reason.closeCode === CLOSE_SESSION_ENDED,
+    );
+  }
+
+  /**
+   * Forgets the gateway token when the gateway refused it or ended its
+   * session, and says whether the connection should be opened again
+   * without one: when it was refused while logging in.
+   */
+  /* A token goes stale while nothing is connected: a page reloaded after
+     the session's idle timeout, a laptop that slept past it. The gateway
+     then closes the WebSocket before PostgreSQL sees anything, and logging
+     in again without the token is what the connection would have done had
+     it never had one. The close comes after the WebSocket opened, since a
+     close code needs an open WebSocket, so _handleError is the one place
+     that sees it. */
+  private _forgetRefusedToken(err: unknown): boolean {
+    if (
+      !(err instanceof WebSocketClosedError) ||
+      (err.closeCode !== CLOSE_SESSION_ENDED &&
+        err.closeCode !== CLOSE_POLICY_VIOLATION)
+    )
+      return false;
+    this.options.gatewayTokenStore?.set(undefined);
+    const retry = this._presentedToken && this._state !== ConnectionState.READY;
+    this._presentedToken = false;
+    return retry;
   }
 
   protected _handleError(err: unknown): void {
     // Kept for the 'close' that follows: the socket reports the cause
     // here and the fact of closing separately, and only the pair together
     // says what actually happened.
+    if (this._forgetRefusedToken(err)) {
+      const socket = this._socket;
+      this._removeListeners();
+      this._socket = undefined;
+      this._reset();
+      socket?.destroy();
+      this._connectToHost();
+      return;
+    }
     this._closeReason = err instanceof Error ? err : new Error(String(err));
     // An error on a live connection is that connection going away - Node
     // always follows 'error' with 'close' - so the caller gets the same
@@ -1282,6 +1390,11 @@ export class PgSocket extends SafeEventEmitter {
   }
 
   protected _handleParameterStatus(msg: Protocol.ParameterStatusMessage): void {
+    // Kept out of sessionParameters, which applications log and display.
+    if (msg.name === GATEWAY_TOKEN_PARAMETER) {
+      this.options.gatewayTokenStore?.set(msg.value);
+      return;
+    }
     this._sessionParameters[msg.name] = msg.value;
   }
 

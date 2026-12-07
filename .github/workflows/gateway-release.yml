@@ -1,0 +1,54 @@
+name: Gateway release
+
+# Runs gateway-build.yml outside a release:
+#
+# - by hand with a tag, to rebuild a gateway release that exists and attach its assets again, for
+#   instance after a runner failed half-way (`--clobber` replaces what the first attempt left);
+# - by hand with `dry-run`, to build everything a release would ship from a branch, attaching and
+#   pushing nothing;
+# - as a dry run on every push that changes how the gateway is released, so a broken release build
+#   shows up on `dev` rather than after the release went out.
+#
+#   gh workflow run gateway-release.yml --field tag=gateway-v1.0.0
+#   gh workflow run gateway-release.yml --ref dev --field dry-run=true
+#
+# GitHub offers a manual run only for a workflow that is on the default branch, so the two commands
+# work once this file has reached main; until then the push trigger is the only way it runs.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The gateway release to rebuild, such as gateway-v1.0.0. Optional in a dry run"
+        type: string
+        default: ""
+      dry-run:
+        description: "Build without attaching or pushing anything"
+        type: boolean
+        default: false
+
+  push:
+    branches-ignore:
+      - main
+    paths:
+      - '.github/workflows/gateway-build.yml'
+      - '.github/workflows/gateway-release.yml'
+      - 'gateway/Dockerfile'
+
+# Never two at once for the same ref: two rebuilds of one release would race each other's uploads.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/gateway-build.yml
+    # A reusable workflow gets no more than its caller grants. A dry run writes nothing, but the
+    # jobs that attach and push are declared with these either way.
+    permissions:
+      contents: write
+    with:
+      tag: ${{ inputs.tag }}
+      dry-run: ${{ github.event_name == 'push' || inputs.dry-run }}
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

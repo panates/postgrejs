@@ -4,8 +4,9 @@
 bindings. See README.md's "Why PostgreJS?" section for the pitch and `docs/BENCHMARKS.md` for performance data
 against `pg` and `postgres.js`.
 
-The repository is a pnpm workspace with lockstep versioning (one version, one `v*` tag for every
-package, see `.rmanrc.yml`):
+The repository is a pnpm workspace with lockstep versioning (one version, one `v*` tag for both npm
+packages, see `.rmanrc.yml`), plus the gateway's Rust workspace on a version line of its own
+(`gateway-v*` tags, from 1.0.0):
 
 - `packages/postgrejs/` - the driver. Its `src/`, `test/` and `benchmark/` sit together because the tests
   import benchmark code. The paths below are relative to this directory.
@@ -15,8 +16,13 @@ package, see `.rmanrc.yml`):
 - At the root: the shared tooling (`tsconfig-*.json`, `.mocharc.cjs`, `.c8rc.json`, eslint, rman), `docs/`,
   `support/docker/` (the local PostgreSQL), and the README, which rman copies into the driver's build because
   the package has none of its own.
-- Planned, not built yet: `gateway/`, a Rust workspace with a WebSocket proxy and an agent that let a browser
-  reach PostgreSQL. What was decided and why is in `docs/decisions/gateway.md`; read it before starting on it.
+- `gateway/`, a Rust workspace outside the pnpm workspace: the WebSocket proxy `postgrejs-gateway`
+  (`crates/proxy`, over the relay in `crates/core`), later an agent, that let a browser reach PostgreSQL.
+  rman treats the whole workspace as one package in a version group of its own (`gateway/.rmanrc.yml`);
+  its `run` scripts come from `@panates/rman-preset`'s `[platform:cargo]` block, and an override goes
+  in that `gateway/.rmanrc.yml`. `.github/workflows/gateway-build.yml` builds
+  and attaches a release; `gateway-release.yml` rebuilds one or does a dry run.
+  What was decided and why is in `docs/decisions/gateway.md`; read it before working on it.
 
 Directory layout of the driver:
 
@@ -32,7 +38,7 @@ Directory layout of the driver:
   `build.mjs` bundles `src/` with esbuild, minified, and `shims/` stands in for each Node module the
   driver imports and for `src/protocol/workerd-socket.ts`; `rman build` writes the result to
   `build/browser/index.js`, which the package's `browser` export condition points at. A browser
-  connects only through a `ws://` or `wss://` host; `docs/BROWSER.md` is the user-facing guide.
+  connects only through a `ws://` or `wss://` host; the user-facing guide is https://www.postgrejs.com/docs/guides/browsers.
 
 Tests mirror this in `test/`:
 
@@ -75,6 +81,10 @@ contributor workflow (lint/compile/test commands, commit message convention, PR 
   already sitting in the index, so an unrelated in-progress change can end up folded into your commit if you
   don't check first.
 - Don't run the full benchmark suite (`npm run bench`) unless asked.
+- The user's guides live only on the documentation site, `panates/postgrejs-doc`
+  (https://www.postgrejs.com/docs). `docs/` here keeps what is not a guide: `docs/decisions/`, the
+  `MIGRATION-*.md` notes and the generated `BENCHMARKS*.md`. A change a user would notice needs a
+  pull request there as well; this repository is released first, and the site follows it.
 - Before pushing, run `rman deps`. If anything has a newer version, upgrade and install it with
   `rman deps -u`, run the tests, and push only once they pass. A dependency that breaks something
   is cheaper to find here than on a branch other people have already pulled, and the upgrade then
@@ -96,6 +106,10 @@ A declaration gets a TSDoc block that answers the caller's question - what it is
 parameters and return mean, what it throws, an example where one earns its place - with
 `@param`/`@returns` and every other tag **inside** that block.
 
+`rman lint` checks the TSDoc syntax (`tsdoc/syntax`, from `@panates/eslint-config-ts` 2.5). Write
+`@param name - text` with the hyphen, `@defaultValue` (not `@default`) and no `{type}` after
+`@param`. Keep a code span on one line. Write a bare `>`, `{` or `}` only inside a code span.
+
 Everything else this codebase writes down - why a thing is the way it is, what was measured, what
 was tried and thrown away, which branch cannot currently fire - goes in a plain block comment
 **between the TSDoc and the declaration**:
@@ -104,7 +118,7 @@ was tried and thrown away, which branch cannot currently fire - goes in a plain 
 /**
  * What a caller needs.
  *
- * @param n How many.
+ * @param n - How many.
  */
 /* Why it is the way it is: the measurement, the alternative that lost,
    the constraint nobody would guess. */
