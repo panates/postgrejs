@@ -1211,7 +1211,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "postgrejs-agent"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "bytes",
  "clap",
@@ -1236,7 +1236,7 @@ dependencies = [
 
 [[package]]
 name = "postgrejs-agent-extension"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "libc",
  "pgrx",
@@ -1247,7 +1247,7 @@ dependencies = [
 
 [[package]]
 name = "postgrejs-gateway"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "bytes",
  "clap",
@@ -1268,7 +1268,7 @@ dependencies = [
 
 [[package]]
 name = "postgrejs-gateway-core"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1292,7 +1292,7 @@ dependencies = [
 
 [[package]]
 name = "postgrejs-gateway-protocol"
-version = "0.0.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.23.1",
  "ring",
