@@ -56,6 +56,7 @@ pub fn config(upstream: String) -> Config {
         allow_passwordless: true,
         access_tokens: None,
         oidc: None,
+        handshake_timeout: postgrejs_gateway_core::HANDSHAKE_TIMEOUT,
     }
 }
 

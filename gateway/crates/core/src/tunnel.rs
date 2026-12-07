@@ -30,7 +30,7 @@ use hyper::header::{AUTHORIZATION, HeaderValue, SEC_WEBSOCKET_PROTOCOL};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode, header};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use postgrejs_gateway_protocol::TUNNEL_SUBPROTOCOL;
 use postgrejs_gateway_protocol::control::{Decoder, Message};
 use postgrejs_gateway_protocol::keys::{Grant, hash};
@@ -135,7 +135,11 @@ where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let service = service_fn(move |req| handle(req, peer, shared.clone()));
+    // An agent that connects and sends no request is not held: hyper's header timeout needs a
+    // timer to run at all.
     let _ = http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(crate::HANDSHAKE_TIMEOUT)
         .serve_connection(TokioIo::new(io), service)
         .with_upgrades()
         .await;

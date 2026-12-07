@@ -64,7 +64,7 @@ use hyper::header::{HeaderValue, SEC_WEBSOCKET_PROTOCOL};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode, header};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use limits::{Admission, Limiter, Limits, Refusal};
 use metrics::RelayStats;
 use session::{Membership, Sessions};
@@ -108,7 +108,15 @@ pub struct Config {
     /// The identity providers whose tokens log in as the role a claim names, through an agent that
     /// takes token logins. `None` refuses every such token.
     pub oidc: Option<Arc<oidc::Oidc>>,
+    /// How long a client has to send its HTTP request, and then, after the WebSocket upgrade, its
+    /// first message, before the relay drops it. [`HANDSHAKE_TIMEOUT`] in the proxy.
+    pub handshake_timeout: Duration,
 }
+
+/// How long a client has to send its HTTP request, and then its first message: a connection that
+/// sends nothing is not held. PostgreSQL's own `authentication_timeout` cannot cover this, since no
+/// server connection exists yet.
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The subprotocol a client asks for to speak to this relay, and the one the relay chooses.
 pub const SUBPROTOCOL: &str = "postgrejs.v1";
@@ -421,8 +429,11 @@ async fn serve_http<I>(io: I, peer: Peer, shared: Arc<Shared>)
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let timeout = shared.config.handshake_timeout;
     let service = service_fn(move |req| handle(req, peer, shared.clone()));
     let _ = http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(timeout)
         .serve_connection(TokioIo::new(io), service)
         .with_upgrades()
         .await;
@@ -511,6 +522,7 @@ async fn handle(
                     oidc: shared.config.oidc.as_deref(),
                     limiter: &shared.live.limiter,
                     stats: &shared.live.stats,
+                    handshake_timeout: shared.config.handshake_timeout,
                 };
                 relay(ws, route, id, shared.sessions.clone(), token).await
             }
@@ -574,6 +586,8 @@ pub struct Route<'a> {
     pub limiter: &'a Arc<Limiter>,
     /// What counts the bytes relayed.
     pub stats: &'a Arc<RelayStats>,
+    /// How long the client has to send its first message (see [`Config::handshake_timeout`]).
+    pub handshake_timeout: Duration,
 }
 
 impl Route<'_> {
@@ -630,7 +644,17 @@ where
 {
     ws.set_auto_close(true);
     ws.set_auto_pong(true);
-    let Some((first, mut received)) = read_first_message(&mut ws).await? else {
+    let Ok(read) = tokio::time::timeout(route.handshake_timeout, read_first_message(&mut ws)).await else {
+        event!(
+            Warn, "first_message_timeout", { connection: id },
+            "connection {id} closed: no startup message in time"
+        );
+        let _ = ws
+            .write_frame(Frame::close(CLOSE_POLICY_VIOLATION, b"no startup message in time"))
+            .await;
+        return Ok(());
+    };
+    let Some((first, mut received)) = read? else {
         return Ok(());
     };
     route.stats.add_to_server(received.len());

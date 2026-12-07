@@ -20,7 +20,7 @@ use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode, header};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::TcpListener;
 
 use crate::event;
@@ -52,7 +52,11 @@ pub async fn serve<S: Source>(listener: TcpListener, source: Arc<S>) -> std::io:
         let source = source.clone();
         tokio::spawn(async move {
             let service = service_fn(move |req| answer(req, source.clone()));
+            // A connection that sends no request is not held: hyper's header timeout needs a
+            // timer to run at all.
             let _ = http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(crate::HANDSHAKE_TIMEOUT)
                 .serve_connection(TokioIo::new(stream), service)
                 .await;
         });
