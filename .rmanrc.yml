@@ -4,7 +4,11 @@
 extends: ['@panates/rman-preset', 'rman:node', 'rman:cargo']
 
 # Added to the pnpm workspace's packages. A Cargo workspace is one rman package, named
-# after its directory, with the version in `[workspace.package]`.
+# after its directory, with the version in `[workspace.package]`. Its lint, format, build and
+# clean scripts come from the preset's `[platform:cargo]` block (2.3.1 and later); lint runs
+# clippy, `cargo fmt --check` and `cargo doc`, all with `-D warnings`. They cover the default
+# members: crates/extension builds only against a PostgreSQL, in a CI job of its own. An
+# override written here has to sit under '[platform:cargo]' or the preset's block wins.
 packages: [gateway]
 
 # Install, sync the lockfile and publish with pnpm.

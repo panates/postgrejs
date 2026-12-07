@@ -176,8 +176,8 @@ importers:
         specifier: ^2.5.2
         version: 2.5.2(@eslint/js@10.0.1(eslint@10.13.0(supports-color@8.1.1)))(eslint-config-prettier@10.1.8(eslint@10.13.0(supports-color@8.1.1)))(eslint-plugin-import-x@4.17.1(@typescript-eslint/utils@8.72.0(eslint@10.13.0(supports-color@8.1.1))(supports-color@8.1.1)(typescript@6.0.3))(eslint@10.13.0(supports-color@8.1.1))(supports-color@8.1.1))(eslint-plugin-prettier@5.5.7(eslint-config-prettier@10.1.8(eslint@10.13.0(supports-color@8.1.1)))(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10))(eslint-plugin-security@4.2.0)(eslint-plugin-simple-import-sort@14.0.0(eslint@10.13.0(supports-color@8.1.1)))(eslint@10.13.0(supports-color@8.1.1))(globals@17.15.0)(typescript-eslint@8.72.0(eslint@10.13.0(supports-color@8.1.1))(supports-color@8.1.1)(typescript@6.0.3))(typescript@6.0.3)
       '@panates/rman-preset':
-        specifier: ^2.2.4
-        version: 2.2.4(dpdm@4.3.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.48.0)
+        specifier: ^2.3.1
+        version: 2.3.1(dpdm@4.3.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.48.0)
       '@panates/tsconfig':
         specifier: ^2.1.10
         version: 2.1.10
@@ -950,8 +950,8 @@ packages:
       eslint-plugin-simple-import-sort: ^14
       globals: '>=15'
 
-  '@panates/rman-preset@2.2.4':
-    resolution: {integrity: sha512-ZhJoQvJ5a9cno1pv+vlQVlPJIYS0emJxrML5JnUq3E2A78yd3Dj7jAdJvBq6yayNhxzgMun/kHGxZM9tDB2fvQ==}
+  '@panates/rman-preset@2.3.1':
+    resolution: {integrity: sha512-R2nENUjO2rMM96BiTUpGnNFhQZoNyGHXzOPZ6fZjfWvtZsta0Ws8CBCnwyzyQp2VHzoNWBRr50K9E2fv3v+Zng==}
     engines: {node: '>=20.0.0'}
     peerDependencies:
       dpdm: '>=4'
@@ -2959,7 +2959,7 @@ snapshots:
       eslint-plugin-simple-import-sort: 14.0.0(eslint@10.13.0(supports-color@8.1.1))
       globals: 17.15.0
 
-  '@panates/rman-preset@2.2.4(dpdm@4.3.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.48.0)':
+  '@panates/rman-preset@2.3.1(dpdm@4.3.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.48.0)':
     dependencies:
       '@npmcli/package-json': 8.0.0
       dpdm: 4.3.0

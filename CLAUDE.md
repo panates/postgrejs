@@ -17,7 +17,8 @@ package, see `.rmanrc.yml`):
   the package has none of its own.
 - `gateway/`, a Rust workspace outside the pnpm workspace: the WebSocket proxy `postgrejs-gateway`
   (`crates/proxy`, over the relay in `crates/core`), later an agent, that let a browser reach PostgreSQL.
-  rman treats the whole workspace as one package with its own `run` scripts in `gateway/.rmanrc.yml`.
+  rman treats the whole workspace as one package; its `run` scripts come from `@panates/rman-preset`'s
+  `[platform:cargo]` block, and an override goes in a `gateway/.rmanrc.yml`.
   What was decided and why is in `docs/decisions/gateway.md`; read it before working on it.
 
 Directory layout of the driver:

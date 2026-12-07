@@ -266,8 +266,10 @@ Cargo workspace in the same lockstep release as the npm packages. The developmen
 - The root `.rmanrc.yml` keeps `extends: '@panates/rman-preset'`, adds the `rman:node` and
   `rman:cargo` presets - with the `rman:` prefix, since a bare `cargo` is read as an npm package -
   and lists `packages: [gateway]`.
-- `gateway/.rmanrc.yml` names its own `run` scripts (`lint`, `format`, `build`, `clean`); rman adds
-  none by default.
+- The `run` scripts (`lint`, `format`, `build`, `clean`) come from `@panates/rman-preset` 2.3.1's
+  `[platform:cargo]` block, since rman adds none by default. Until 2.3.1 they sat in
+  `gateway/.rmanrc.yml`; lint also builds the docs with `-D warnings`, because rustdoc's own lints
+  run only there.
 - The crates take their version from `[workspace.package]` with `version.workspace = true`.
 - `deps.minAge` stays unset: the crates.io index has no publish dates, so it would hold every crate
   back.
