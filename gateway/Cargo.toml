@@ -35,11 +35,11 @@ fastwebsockets = { version = "0.10", features = ["upgrade", "unstable-split"] }
 # `StreamExt` over the tunnel's yamux session, which yields the streams the agent opens.
 futures-util = { version = "0.3.34", default-features = false }
 http-body-util = "0.1.5"
-hyper = { version = "1.13.0", features = ["http1", "server", "client"] }
+hyper = { version = "1.13.1", features = ["http1", "server", "client"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 # rustls through tokio-rustls, on ring: see crates/core/src/tls.rs.
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
-rcgen = "0.14.11"
+rcgen = "0.14.12"
 # The roots the agent checks a proxy's certificate against, from the operating system's store.
 rustls-native-certs = "0.8.5"
 # Ed25519 for the session tokens, and the random session ids and key ids. Already in the tree
