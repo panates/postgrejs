@@ -54,6 +54,8 @@ interface CaptureEntry {
   callback: CaptureCallback;
   resolve: (result: any) => void;
   reject: (err: Error) => void;
+  /** Settles the request, and routes the messages after it to the next one. */
+  done: (err: Maybe<Error>, result?: any) => void;
 }
 
 /**
@@ -875,7 +877,15 @@ export class PgSocket extends SafeEventEmitter {
       this.emit('debug', { location: `PgSocket.${location}`, args });
 
     return new Promise((resolve, reject) => {
-      const entry: CaptureEntry = { callback: cb, resolve, reject };
+      // Created here, once per request, rather than in _dispatch(), which
+      // runs for every message and so for every row of a result.
+      const done = (err: Maybe<Error>, result?: any) => {
+        if (this._captureQueue.head?.value !== entry) return;
+        this._captureQueue.shift();
+        if (err) reject(err);
+        else resolve(result);
+      };
+      const entry: CaptureEntry = { callback: cb, resolve, reject, done };
       this._captureQueue.push(entry);
       if (!this._send(data)) {
         // Nothing else can have run between the push above and here (fully
@@ -1252,17 +1262,11 @@ export class PgSocket extends SafeEventEmitter {
       );
       return;
     }
-    const done = (err: Maybe<Error>, result?: any) => {
-      if (this._captureQueue.head?.value !== entry) return;
-      this._captureQueue.shift();
-      if (err) entry.reject(err);
-      else entry.resolve(result);
-    };
     try {
-      const x = entry.callback(code, payload, done);
-      if (promisify.isPromise(x)) (x as Promise<void>).catch(err => done(err));
+      const x = entry.callback(code, payload, entry.done);
+      if (promisify.isPromise(x)) (x as Promise<void>).catch(entry.done);
     } catch (err) {
-      done(err as Error);
+      entry.done(err as Error);
     }
   }
 
