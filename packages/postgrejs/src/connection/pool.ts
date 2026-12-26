@@ -338,6 +338,9 @@ export class Pool extends SafeEventEmitter<PoolEvents> {
    * Closes every connection of the pool, and the notification connection
    * if `listen()` opened one.
    *
+   * A closed pool refuses further queries with "Pool is closed". Call
+   * `start()` to use it again.
+   *
    * With `logout`, a pool that reaches PostgreSQL through postgrejs-gateway
    * ends its gateway session as well and forgets the token.
    *
@@ -378,6 +381,9 @@ export class Pool extends SafeEventEmitter<PoolEvents> {
    *
    * - A script takes no `params`. A statement built with the `sql` tag has
    *   its values written into the SQL text as literals.
+   * - A transaction the script leaves open, with `autoCommit: false` or a
+   *   `BEGIN` of its own, is rolled back when the connection goes back to
+   *   the pool. Use `transaction()` to run several statements in one.
    * - With `pipeline` on (per call or in the pool config), the script may
    *   run on a connection that other callers are using at the same time.
    *   See `QueryOptions.pipeline`.
@@ -416,7 +422,7 @@ export class Pool extends SafeEventEmitter<PoolEvents> {
       try {
         return await connection.execute(sql, options);
       } finally {
-        await this.release(connection);
+        await this._giveBack(connection);
       }
     }
     try {
@@ -447,6 +453,9 @@ export class Pool extends SafeEventEmitter<PoolEvents> {
    *   time. See `QueryOptions.pipeline`.
    * - A statement built with the `sql` tag carries its own parameters, so
    *   `params` must not be given as well.
+   * - A transaction the statement leaves open, with `autoCommit: false`,
+   *   is rolled back when the connection goes back to the pool. Use
+   *   `transaction()` to run several statements in one.
    *
    * @example
    * ```ts
@@ -508,7 +517,7 @@ export class Pool extends SafeEventEmitter<PoolEvents> {
       try {
         result = await connection.query(sql, options);
       } catch (e) {
-        await this.release(connection);
+        await this._giveBack(connection);
         throw e;
       }
       // A portal lives only as long as the transaction it was created in,
@@ -523,11 +532,11 @@ export class Pool extends SafeEventEmitter<PoolEvents> {
       // connection until the pool itself is closed.
       if (result.cursor) {
         result.cursor.once('close', () => {
-          this.release(connection).catch(e => this.emit('error', e));
+          this._giveBack(connection).catch(e => this.emit('error', e));
         });
         return result;
       }
-      await this.release(connection);
+      await this._giveBack(connection);
       return result;
     }
     try {
@@ -579,7 +588,7 @@ export class Pool extends SafeEventEmitter<PoolEvents> {
     try {
       return await connection.transaction(fn, options);
     } finally {
-      await this.release(connection);
+      await this._giveBack(connection);
     }
   }
 
@@ -616,10 +625,17 @@ export class Pool extends SafeEventEmitter<PoolEvents> {
     options?: StatementPrepareOptions,
   ): Promise<PreparedStatement> {
     const connection = await this.acquire();
-    const statement = await connection.prepare(sql, options);
-    statement.once('close', () =>
-      this._pool.release(getIntlConnection(connection)),
-    );
+    let statement: PreparedStatement;
+    try {
+      statement = await connection.prepare(sql, options);
+    } catch (e) {
+      // No statement means no close() to give the connection back
+      await this._giveBack(connection);
+      throw e;
+    }
+    statement.once('close', () => {
+      this._giveBack(connection).catch(e => this.emit('error', e));
+    });
     return statement;
   }
 
@@ -743,6 +759,27 @@ export class Pool extends SafeEventEmitter<PoolEvents> {
   }
 
   /**
+   * Gives back a connection the pool acquired for one of its own methods,
+   * rolling back a transaction left open on it first.
+   */
+  /* `autoCommit: false`, a bare BEGIN or a procedure can leave one open, and
+     the caller has no connection to commit it on. Returned as it was, the
+     connection took the next caller's writes into that transaction: they
+     reported success and were never committed. One that cannot be rolled
+     back is destroyed, so it is never handed out. */
+  protected async _giveBack(connection: Connection): Promise<void> {
+    if (connection.inTransaction) {
+      try {
+        await connection.rollback();
+      } catch {
+        await this._pool.destroyAsync(getIntlConnection(connection));
+        return;
+      }
+    }
+    await this.release(connection);
+  }
+
+  /**
    * A pooled connection reported that its socket closed. `reason` is set
    * only when that was not asked for - see PgSocket._handleClose().
    */
@@ -852,7 +889,7 @@ export class Pool extends SafeEventEmitter<PoolEvents> {
         slot.connection = connection;
         connection.once('idle', () => {
           this._dropPipelineSlot(slot);
-          this.release(connection).catch(e => this.emit('error', e));
+          this._giveBack(connection).catch(e => this.emit('error', e));
         });
         return connection;
       },
