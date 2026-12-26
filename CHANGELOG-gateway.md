@@ -1,6 +1,14 @@
 # Changelog
 
-<!-- rman:documented-up-to e3606758ebbd6d09253df75b71a80800c2317f2e -->
+<!-- rman:documented-up-to 318e1d109f74a85ce84acd3612884f3af8c39b53 -->
+
+## gateway-v1.0.1 (2026-12-26)
+
+### 🧹 Chores
+
+- **deps:** upgrade the @panates configs to 3.x, rman to 2.51.0 and patch releases (1d1f5f0)
+
+---
 
 ## gateway-v1.0.0 (2026-12-07)
 
