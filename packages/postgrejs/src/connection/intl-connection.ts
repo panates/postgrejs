@@ -650,6 +650,11 @@ export class IntlConnection extends SafeEventEmitter {
     // does not know throws here, and a start that never happened must
     // not leave the depth one higher than the transactions there are.
     const sql = beginStatement(options);
+    // Counts left by a transaction that ended some other way - a statement
+    // with `autoCommit: true`, a COMMIT in a script, a lost session - do not
+    // belong to the one about to open. Kept, they made its commit() treat
+    // itself as nested and send nothing.
+    if (!this.inTransaction) this._resetTransactionCounts();
     if (options && this._transactionDepth > 0)
       throw new Error(
         'startTransaction() cannot set transaction modes on a transaction ' +
@@ -695,7 +700,7 @@ export class IntlConnection extends SafeEventEmitter {
       this._transactionDepth--;
       return;
     }
-    this._transactionDepth = 0;
+    this._resetTransactionCounts();
     if (this.inTransaction)
       await this.traceCommand('COMMIT', 'COMMIT', s => this.execute(s));
   }
@@ -729,7 +734,7 @@ export class IntlConnection extends SafeEventEmitter {
    * any pending, still-nested commit() call to unwind.
    */
   async rollback(): Promise<void> {
-    this._transactionDepth = 0;
+    this._resetTransactionCounts();
     if (this.inTransaction)
       await this.traceCommand('ROLLBACK', 'ROLLBACK', s => this.execute(s));
   }
@@ -761,7 +766,7 @@ export class IntlConnection extends SafeEventEmitter {
       'PREPARE TRANSACTION ' + escapeLiteral(name),
       s => this._execute(s),
     );
-    this._transactionDepth = 0;
+    this._resetTransactionCounts();
   }
 
   /** Commits a transaction left waiting by prepareTransaction(). */
@@ -1018,6 +1023,16 @@ export class IntlConnection extends SafeEventEmitter {
     this._startCopy(sql, 'from', stream, table);
     await stream.waitStarted();
     return stream;
+  }
+
+  /**
+   * Forgets the nesting of a transaction that has ended. Its savepoints
+   * ended with it: a name still counted here would make the next
+   * savepoint() of that name look nested and never reach the server.
+   */
+  protected _resetTransactionCounts(): void {
+    this._transactionDepth = 0;
+    this._savepointDepths.clear();
   }
 
   /**

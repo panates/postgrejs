@@ -36,7 +36,7 @@ fastwebsockets = { version = "0.10", features = ["upgrade", "unstable-split"] }
 futures-util = { version = "0.3.34", default-features = false }
 http-body-util = "0.1.5"
 hyper = { version = "1.13.1", features = ["http1", "server", "client"] }
-hyper-util = { version = "0.1.21", features = ["tokio"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }
 # rustls through tokio-rustls, on ring: see crates/core/src/tls.rs.
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
 rcgen = "0.14.12"
@@ -46,11 +46,11 @@ rustls-native-certs = "0.8.5"
 # under rustls, so the tokens add no second crypto library.
 ring = "0.17.14"
 # The proxy's configuration file: TOML read into the same settings the flags fill.
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 # TCP keepalive on accepted sockets, which tokio's TcpStream cannot set; `all` for the number of
 # probes. Already in the tree under tokio.
-socket2 = { version = "0.6.5", features = ["all"] }
+socket2 = { version = "0.6.7", features = ["all"] }
 # The state database's client. The relay itself never speaks to PostgreSQL through it.
 tokio-postgres = "0.7.19"
 # yamux for the agent tunnel's streams: tokio-native, with a cloneable handle to open streams from
@@ -63,7 +63,7 @@ winresource = { version = "0.1.34", default-features = false }
 # The Windows service the binaries run as with --service: the Service Control Manager's dispatcher
 # and control handler, on windows-sys, which the tree already has.
 windows-service = "0.8.1"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
 
 [profile.release]
 lto = true

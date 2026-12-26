@@ -349,10 +349,138 @@ describe('Pool', () => {
     }
   });
 
-  it('should close all connections and shutdown pool', async () => {
-    expect(pool.totalConnections).toBeGreaterThan(0);
-    expect(pool.acquiredConnections).toStrictEqual(0);
-    await pool.close();
-    expect(pool.totalConnections).toStrictEqual(0);
+  it('should give the connection back when prepare() fails', async () => {
+    const p = new Pool({ max: 1, acquireTimeoutMillis: 5000 });
+    try {
+      await expect(p.prepare('selec 1')).rejects.toThrow(/syntax error/);
+      expect(p.acquiredConnections).toStrictEqual(0);
+      expect((await p.query('select 1')).rows).toStrictEqual([[1]]);
+    } finally {
+      await p.close(0);
+    }
+  });
+
+  it('should not carry savepoint names over to the next caller', async () => {
+    const p = new Pool({ max: 1 });
+    try {
+      const first = await p.acquire();
+      await first.savepoint('sp');
+      await first.close();
+      const second = await p.acquire();
+      await second.query('select 1', { autoCommit: false });
+      await second.savepoint('sp');
+      await second.rollbackToSavepoint('sp');
+      await second.close();
+    } finally {
+      await p.close(0);
+    }
+  });
+
+  describe('a transaction left open', () => {
+    const table = 't_pool_open_tx';
+    let p: Pool;
+
+    before(() => pool.execute(`create table ${table} (id int4)`));
+    after(() => pool.execute(`drop table ${table}`));
+    beforeEach(() => {
+      // One connection, so the next caller gets the one just returned
+      p = new Pool({ max: 1 });
+    });
+    afterEach(async () => {
+      await p.close(0);
+      await pool.execute(`truncate ${table}`);
+    });
+
+    /** Writes through `p`, and expects another connection to see only that. */
+    const expectCleanConnection = async () => {
+      expect(p.acquiredConnections).toStrictEqual(0);
+      await p.query(`insert into ${table} values (1)`);
+      const result = await pool.query(`select id from ${table}`);
+      expect(result.rows).toStrictEqual([[1]]);
+    };
+    const insert = `insert into ${table} values (99)`;
+
+    it('should be rolled back after query()', async () => {
+      await p.query(insert, { autoCommit: false });
+      await expectCleanConnection();
+    });
+
+    it('should be rolled back after execute()', async () => {
+      await p.execute(insert, { autoCommit: false });
+      await expectCleanConnection();
+    });
+
+    it('should be rolled back after a script with its own BEGIN', async () => {
+      await p.execute(`begin; ${insert}`);
+      await expectCleanConnection();
+    });
+
+    it('should be rolled back after a statement that failed', async () => {
+      await expect(
+        p.query('select 1/0', { autoCommit: false }),
+      ).rejects.toThrow(/division by zero/);
+      await expectCleanConnection();
+    });
+
+    it('should be rolled back when a cursor closes', async () => {
+      const { cursor } = await p.query('select 1', {
+        cursor: true,
+        autoCommit: false,
+      });
+      const released = new Promise(resolve => {
+        p.once('release', resolve);
+      });
+      await cursor!.close();
+      await released;
+      await expectCleanConnection();
+    });
+
+    it('should be rolled back when a prepared statement closes', async () => {
+      const statement = await p.prepare(insert);
+      await statement.execute({ autoCommit: false });
+      const released = new Promise(resolve => {
+        p.once('release', resolve);
+      });
+      await statement.close();
+      await released;
+      await expectCleanConnection();
+    });
+
+    it('should cost the connection when it cannot be rolled back', async () => {
+      const giveBack = async () => {
+        const connection = await p.acquire();
+        await connection.startTransaction();
+        connection.rollback = () => Promise.reject(new Error('no rollback'));
+        await (p as any)._giveBack(connection);
+      };
+      await giveBack();
+      expect(p.totalConnections).toStrictEqual(0);
+      await expectCleanConnection();
+    });
+  });
+
+  // In a describe of its own: mocha runs a suite's own tests before its nested
+  // suites, so as a plain test it would close the pool the ones above still use.
+  describe('close()', () => {
+    it('should close all connections and shutdown pool', async () => {
+      expect(pool.totalConnections).toBeGreaterThan(0);
+      expect(pool.acquiredConnections).toStrictEqual(0);
+      await pool.close();
+      expect(pool.totalConnections).toStrictEqual(0);
+    });
+
+    it('should refuse queries on a closed pool until start() is called', async () => {
+      const p = new Pool();
+      try {
+        await p.query('select 1');
+        await p.close();
+        await expect(p.query('select 1')).rejects.toThrow('Pool is closed');
+        expect(p.totalConnections).toStrictEqual(0);
+        await p.start();
+        expect((await p.query('select 1')).rows).toStrictEqual([[1]]);
+      } finally {
+        await p.close(0);
+      }
+    });
   });
 });

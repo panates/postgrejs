@@ -175,6 +175,32 @@ describe('Transaction options', () => {
     expect(conn.inTransaction).toStrictEqual(false);
   });
 
+  it('should not count a transaction that ended without commit()', async () => {
+    const other = new Connection();
+    await other.connect();
+    try {
+      await conn.execute(
+        'drop table if exists t_tx_depth; create table t_tx_depth (id int4)',
+      );
+      // Ended by the statement itself, so commit() is never called for it
+      await conn.startTransaction();
+      await conn.query('insert into t_tx_depth values (1)', {
+        autoCommit: true,
+      });
+      expect(conn.inTransaction).toStrictEqual(false);
+      await conn.startTransaction();
+      await conn.query('insert into t_tx_depth values (2)');
+      await conn.commit();
+      expect(conn.inTransaction).toStrictEqual(false);
+      const result = await other.query('select id from t_tx_depth order by id');
+      expect(result.rows).toStrictEqual([[1], [2]]);
+    } finally {
+      if (conn.inTransaction) await conn.rollback();
+      await conn.execute('drop table if exists t_tx_depth');
+      await other.close(0);
+    }
+  });
+
   it('should carry them through transaction() and the pool', async () => {
     const level = await conn.transaction(
       async tx =>

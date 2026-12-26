@@ -4,6 +4,7 @@ import { expect } from 'expect';
 import { ConnectionState } from '../../src/constants.js';
 import { ConnectionLostError } from '../../src/protocol/connection-lost-error.js';
 import { PgSocket } from '../../src/protocol/pg-socket.js';
+import { Protocol } from '../../src/protocol/protocol.js';
 
 describe('PgSocket', () => {
   describe('sessionParameters', () => {
@@ -216,6 +217,65 @@ describe('PgSocket', () => {
       await expect(
         socket.sendQueryMessage('select 1', () => undefined),
       ).rejects.toThrow(/Socket is not writable/);
+    });
+  });
+
+  describe('_dispatch()', () => {
+    const { DataRow, ReadyForQuery } = Protocol.BackendMessageCode;
+    const connected = () => {
+      const socket: any = new PgSocket({});
+      socket._socket = { writable: true, write: () => true };
+      return socket;
+    };
+
+    it('should hand every message of a request the same done()', async () => {
+      const socket = connected();
+      // Track the number of closure instances we see
+      const seen = new Set<unknown>();
+      const request = socket.sendQueryMessage(
+        'select generate_series(1, 2)',
+        (code: unknown, _msg: unknown, done: any) => {
+          seen.add(done);
+          if (code === ReadyForQuery) done(undefined, 'finished');
+        },
+      );
+      // There is no server, so send the response's two rows ourselves
+      socket._dispatch(DataRow, {});
+      socket._dispatch(DataRow, {});
+      socket._dispatch(ReadyForQuery, {});
+      expect(await request).toStrictEqual('finished');
+      expect(seen.size).toStrictEqual(1);
+    });
+
+    it('should ignore a done() called again after its request has settled', async () => {
+      const socket = connected();
+      let firstDone: any;
+      const first = socket.sendQueryMessage(
+        'select 1',
+        (_code: unknown, _msg: unknown, done: any) => {
+          firstDone = done;
+          done(undefined, 'first');
+        },
+      );
+      const second = socket.sendQueryMessage(
+        'select 2',
+        (_code: unknown, _msg: unknown, done: any) => done(undefined, 'second'),
+      );
+      socket._dispatch(ReadyForQuery, {});
+      firstDone(new Error('called twice'));
+      socket._dispatch(ReadyForQuery, {});
+      expect(await first).toStrictEqual('first');
+      expect(await second).toStrictEqual('second');
+    });
+
+    it('should reject the request whose async callback rejects', async () => {
+      const socket = connected();
+      const request = socket.sendQueryMessage('select 1', async () => {
+        throw new Error('callback failed');
+      });
+      socket._dispatch(DataRow, {});
+      await expect(request).rejects.toThrow(/callback failed/);
+      expect(socket._captureQueue.length).toStrictEqual(0);
     });
   });
 });
