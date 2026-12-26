@@ -1,6 +1,28 @@
 # Changelog
 
-<!-- rman:documented-up-to 7a9f762f325121faffd8cea9c92d987bc20e53b0 -->
+<!-- rman:documented-up-to 318e1d109f74a85ce84acd3612884f3af8c39b53 -->
+
+## v3.18.2 (2026-12-26)
+
+### 🐛 Bug Fixes
+
+- **connection:** reset the nesting counts when a transaction ends (18b1a2a)
+- **pool:** roll back a transaction left open before reusing a connection (8501c4e)
+
+### ⚡ Performance and Optimizations
+
+- **protocol:** create done() once per request instead of once per message (7441bdf)
+
+### 📚 Documentation
+
+- **tsdoc:** give terminateWait its default for both close() methods (62345c8)
+
+### 🧹 Chores
+
+- **deps:** upgrade the @panates configs to 3.x, rman to 2.51.0 and patch releases (1d1f5f0)
+- **deps:** upgrade lightning-pool, tokio, OpenTelemetry and dev tools (07e1f1e)
+
+---
 
 ## v3.18.1 (2026-12-07)
 
