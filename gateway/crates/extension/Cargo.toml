@@ -23,6 +23,6 @@ pg18 = ["pgrx/pg18"]
 [dependencies]
 postgrejs-agent = { path = "../agent" }
 postgrejs-gateway-core.workspace = true
-libc = "0.2.191"
+libc = "0.2.192"
 pgrx = { version = "=0.20.1", default-features = false, features = ["cshim", "no-schema-generation"] }
 tokio.workspace = true
