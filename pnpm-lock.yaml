@@ -177,7 +177,7 @@ importers:
         version: 3.0.0(@eslint/js@10.0.1(eslint@10.13.0(supports-color@8.1.1)))(eslint-config-prettier@10.1.8(eslint@10.13.0(supports-color@8.1.1)))(eslint-plugin-import-x@4.17.1(@typescript-eslint/utils@8.72.0(eslint@10.13.0(supports-color@8.1.1))(supports-color@8.1.1)(typescript@6.0.3))(eslint@10.13.0(supports-color@8.1.1))(supports-color@8.1.1))(eslint-plugin-prettier@5.5.7(eslint-config-prettier@10.1.8(eslint@10.13.0(supports-color@8.1.1)))(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10))(eslint-plugin-security@4.2.0)(eslint-plugin-simple-import-sort@14.0.0(eslint@10.13.0(supports-color@8.1.1)))(eslint@10.13.0(supports-color@8.1.1))(globals@17.15.1)(typescript-eslint@8.72.0(eslint@10.13.0(supports-color@8.1.1))(supports-color@8.1.1)(typescript@6.0.3))(typescript@6.0.3)
       '@panates/rman-preset':
         specifier: ^3.0.0
-        version: 3.0.0(dpdm@5.0.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.52.0)
+        version: 3.0.0(dpdm@5.0.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.52.3)
       '@panates/tsconfig':
         specifier: ^3.1.0
         version: 3.1.0
@@ -212,8 +212,8 @@ importers:
         specifier: ^12.0.3
         version: 12.0.3
       rman:
-        specifier: ^2.52.0
-        version: 2.52.0
+        specifier: ^2.52.3
+        version: 2.52.3
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -301,8 +301,8 @@ importers:
         specifier: ^7.0.0
         version: 7.0.0
       postgres:
-        specifier: ^4.3.0
-        version: 4.3.0
+        specifier: ^4.4.0
+        version: 4.4.0
       readable-stream:
         specifier: ^4.8.0
         version: 4.8.0
@@ -1787,8 +1787,8 @@ packages:
   fast-levenshtein@2.0.6:
     resolution: {integrity: sha512-DCXu6Ifhqcks7TZKY3Hxp3y6qphY5SJZmrWMDrKcERSOXWQdMhU9Ig/PYrzyw/ul9jOIyh0N4M0tbC5hodg8dw==}
 
-  fast-tokenizer@1.10.4:
-    resolution: {integrity: sha512-y2kr/SrctCpShYV2ktLwKorr18a1d8q4+UGCfEnaqkWG72nyHqlDLXxDlWf8hpw8g2JR4P9tKcRh00D+KWtHRw==}
+  fast-tokenizer@1.10.5:
+    resolution: {integrity: sha512-PeU/gBAnFnGXil8te2afJlDodfHGRDU2mXYJEAxBQGNyu4q+BXs1SnOysi1CbACGceXIhEaYtNhQFJb8Re7c9Q==}
     engines: {node: '>=22'}
 
   fast-uri@3.1.9:
@@ -2010,8 +2010,8 @@ packages:
     resolution: {integrity: sha512-paNr4LFIFPjeeSmwNYdrb8FafLLG/Cr2Af3GjbsHJ5CxIjH4r0c2emlmRdAtpPAieP1gRVzk6buBbVP5gBMGAg==}
     hasBin: true
 
-  js-yaml@5.6.0:
-    resolution: {integrity: sha512-fF1WnlbTX3gxmLf3gjj8qXnXFVMA1E7UcYQeUhI+FwyvAVE5kxaGqJWBIqBVyyxItIGfo3wU3xRzBJxR6iSG1g==}
+  js-yaml@5.6.2:
+    resolution: {integrity: sha512-sdRI1lX9CcF2TGbGBgpzy7A4+IBwOKVtasPmXuU/L/vrW2IJABgSUpsZu0+N1OoSSsIgarWLaFCR7VvqQv2/5w==}
     hasBin: true
 
   json-parse-even-better-errors@6.0.0:
@@ -2234,8 +2234,8 @@ packages:
     resolution: {integrity: sha512-9ZhXKM/rw350N1ovuWHbGxnGh/SNJ4cnxHiM0rxE4VN41wsg8P8zWn9hv/buK00RP4WvlOyr/RBDiptyxVbkZQ==}
     engines: {node: '>=0.10.0'}
 
-  postgres@4.3.0:
-    resolution: {integrity: sha512-szNqTXEd4J7oYteLv420B2uDz1dVciUuS15aLjiJUdLma3vRpgxXJgX6cbYiAK8BfLmSwhhdnqe8xgC5Dsuy2w==}
+  postgres@4.4.0:
+    resolution: {integrity: sha512-OR7jbRWqjJO0XIKDPkNF7la2bG0ANYGYsrdOsU/CuaPmU+ACp8KsUrlrRlXA6BghcImnLswCI3NZABcdguKs6w==}
     engines: {node: '>=18'}
 
   power-tasks@1.14.2:
@@ -2328,8 +2328,8 @@ packages:
     resolution: {integrity: sha512-g6QUff04oZpHs0eG5p83rFLhHeV00ug/Yf9nZM6fLeUrPguBTkTQOdpAWWspMh55TZfVQDPaN3NQJfbVRAxdIw==}
     engines: {iojs: '>=1.0.0', node: '>=0.10.0'}
 
-  rman@2.52.0:
-    resolution: {integrity: sha512-n4FSRl5jk5Z+JxBElwoJXhCO17zb9pZXSe/6nRS/ao7bL78eFrTCpYWRVyd2RWJ1TB73ti+9jdJjknbp376Jkw==}
+  rman@2.52.3:
+    resolution: {integrity: sha512-VqTG/pcRdctIGUVspkcIVtHfPSb5SMsAGd7uXcsmRrU0oRJcpMX2MF1xhAdmOKrqIN0FRcY/UopU8z4i4BZKkQ==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -3103,13 +3103,13 @@ snapshots:
       eslint-plugin-simple-import-sort: 14.0.0(eslint@10.13.0(supports-color@8.1.1))
       globals: 17.15.1
 
-  '@panates/rman-preset@3.0.0(dpdm@5.0.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.52.0)':
+  '@panates/rman-preset@3.0.0(dpdm@5.0.0)(eslint@10.13.0(supports-color@8.1.1))(prettier@3.9.10)(rman@2.52.3)':
     dependencies:
       '@npmcli/package-json': 8.0.1
       dpdm: 5.0.0
       eslint: 10.13.0(supports-color@8.1.1)
       prettier: 3.9.10
-      rman: 2.52.0
+      rman: 2.52.3
       tinyglobby: 0.2.17
 
   '@panates/tsconfig@3.1.0': {}
@@ -3851,7 +3851,7 @@ snapshots:
 
   fast-levenshtein@2.0.6: {}
 
-  fast-tokenizer@1.10.4:
+  fast-tokenizer@1.10.5:
     dependencies:
       tslib: 2.9.1
 
@@ -4059,7 +4059,7 @@ snapshots:
     dependencies:
       argparse: 3.0.3
 
-  js-yaml@5.6.0:
+  js-yaml@5.6.2:
     dependencies:
       argparse: 3.0.3
 
@@ -4304,7 +4304,7 @@ snapshots:
     dependencies:
       xtend: 4.0.2
 
-  postgres@4.3.0: {}
+  postgres@4.4.0: {}
 
   power-tasks@1.14.2:
     dependencies:
@@ -4384,7 +4384,7 @@ snapshots:
 
   reusify@1.1.0: {}
 
-  rman@2.52.0:
+  rman@2.52.3:
     dependencies:
       '@jsopen/objects': 2.3.4
       '@netlify/parse-npm-script': 0.1.2
@@ -4393,9 +4393,9 @@ snapshots:
       easy-table: 1.2.0
       envinfo: 7.21.0
       fast-glob: 3.3.3
-      fast-tokenizer: 1.10.4
+      fast-tokenizer: 1.10.5
       ini: 7.0.0
-      js-yaml: 5.6.0
+      js-yaml: 5.6.2
       micromatch: 4.0.8
       power-tasks: 1.14.2
       semver: 7.8.6
