@@ -196,7 +196,8 @@ export class Cursor
    * Closes the cursor and frees what it holds on the server.
    *
    * Called for you when the rows run out or a `for await` loop ends.
-   * Calling it again does nothing. Emits `close`.
+   * Calling it again does nothing. Emits `close`. When the connection was
+   * lost there is nothing left to free, and it closes without an error.
    */
   async close(): Promise<void> {
     if (this._closed) return;

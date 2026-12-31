@@ -278,4 +278,108 @@ describe('lost connection', () => {
       });
     });
   });
+
+  it('should report the loss to a statement running in a transaction', async () => {
+    const run: Record<string, (c: Connection) => Promise<unknown>> = {
+      query: c => c.query('select pg_sleep(5)'),
+      execute: c => c.execute('select pg_sleep(5)'),
+      prepared: async c =>
+        (await c.prepare('select pg_sleep(5)')).execute({ params: [] }),
+    };
+    for (const name of Object.keys(run)) {
+      const connection = new Connection();
+      await connection.connect();
+      const pid = connection.processID!;
+      await connection.startTransaction();
+      const failed = run[name](connection).then(
+        () => undefined,
+        (e: any) => e,
+      );
+      await new Promise(resolve => {
+        setTimeout(resolve, 200);
+      });
+      await kill(pid);
+      expect({ name, code: (await failed)?.code }).toStrictEqual({
+        name,
+        code: '08006',
+      });
+    }
+  });
+
+  describe('closing what was open on it', () => {
+    let connection: Connection;
+
+    beforeEach(async () => {
+      connection = new Connection();
+      await connection.connect();
+    });
+    afterEach(() => connection.close(0));
+
+    const lose = async () => {
+      const closed = once(connection, 'close');
+      await kill(connection.processID!);
+      await closed;
+    };
+    const open = async () =>
+      (
+        await connection.query('select generate_series(1, 1000)', {
+          cursor: true,
+          fetchCount: 1,
+        })
+      ).cursor!;
+
+    it('should close a cursor without an error', async () => {
+      const cursor = await open();
+      let closes = 0;
+      cursor.on('close', () => closes++);
+      await lose();
+      await expect(cursor.next()).rejects.toThrow();
+      await cursor.close();
+      expect(cursor.isClosed).toStrictEqual(true);
+      await cursor.close();
+      expect(closes).toStrictEqual(1);
+    });
+
+    it('should close a cursor when the loss is noticed by close() itself', async () => {
+      const cursor = await open();
+      const terminated = kill(connection.processID!);
+      // Sent behind a query the server is still running when it is killed
+      const sleeping = connection
+        .query('select pg_sleep(5)')
+        .catch(() => undefined);
+      await cursor.close();
+      expect(cursor.isClosed).toStrictEqual(true);
+      await terminated;
+      await sleeping;
+    });
+
+    it('should close a cursor whose statement stays open', async () => {
+      const statement = await connection.prepare(
+        'select generate_series(1, 1000)',
+      );
+      const { cursor } = await statement.execute({
+        cursor: true,
+        fetchCount: 1,
+      });
+      await lose();
+      await cursor!.close();
+      expect(cursor!.isClosed).toStrictEqual(true);
+      const closed = once(statement, 'close');
+      await statement.close();
+      await closed;
+    });
+
+    it('should still reject while the connection is up', async () => {
+      const cursor = await open();
+      const socket = (connection as any)._intlCon.socket;
+      const send = socket.sendClosePortalAndStatementMessages;
+      socket.sendClosePortalAndStatementMessages = () =>
+        Promise.reject(new Error('refused'));
+      await expect(cursor.close()).rejects.toThrow('refused');
+      expect(cursor.isClosed).toStrictEqual(false);
+      socket.sendClosePortalAndStatementMessages = send;
+      await cursor.close();
+      expect(cursor.isClosed).toStrictEqual(true);
+    });
+  });
 });

@@ -34,6 +34,7 @@ import type { QueryResult } from '../interfaces/query-result.js';
 import type { ScriptExecuteOptions } from '../interfaces/script-execute-options.js';
 import type { ScriptResult } from '../interfaces/script-result.js';
 import type { TransactionOptions } from '../interfaces/transaction-options.js';
+import { ConnectionLostError } from '../protocol/connection-lost-error.js';
 import { DatabaseError } from '../protocol/database-error.js';
 import { PgSocket } from '../protocol/pg-socket.js';
 import { Protocol } from '../protocol/protocol.js';
@@ -572,7 +573,7 @@ export class IntlConnection extends SafeEventEmitter {
       return result;
     } catch (e: any) {
       if (rollbackOnError && this.inTransaction)
-        await this._execute('ROLLBACK TO ' + this._onErrorSavePoint + ';');
+        await this.rollbackStatement(this._onErrorSavePoint, e);
       throw e;
     }
   }
@@ -737,6 +738,24 @@ export class IntlConnection extends SafeEventEmitter {
     this._resetTransactionCounts();
     if (this.inTransaction)
       await this.traceCommand('ROLLBACK', 'ROLLBACK', s => this.execute(s));
+  }
+
+  /**
+   * Undoes a failed statement by going back to the savepoint set before it.
+   * Does nothing when the connection is what failed.
+   *
+   * @param savepoint - The savepoint.
+   * @param cause - Why the statement failed.
+   */
+  /* On a lost connection the ROLLBACK TO fails as well, and its "Socket is
+     not writable" replaced the ConnectionLostError the caller needs. */
+  async rollbackStatement(savepoint: string, cause: unknown): Promise<void> {
+    if (
+      cause instanceof ConnectionLostError ||
+      this.state !== ConnectionState.READY
+    )
+      return;
+    await this._execute('ROLLBACK TO ' + savepoint);
   }
 
   /**
@@ -1382,7 +1401,7 @@ export class IntlConnection extends SafeEventEmitter {
       // still standing. Rolling back to it leaves the transaction usable,
       // which is the whole point of rollbackOnError - and it is left
       // standing afterwards, as the separate-round-trip wrapper left it.
-      if (savepoint) await this._execute('ROLLBACK TO ' + savepoint);
+      if (savepoint) await this.rollbackStatement(savepoint, e);
       throw e;
     }
   }
@@ -2763,4 +2782,29 @@ export class IntlConnection extends SafeEventEmitter {
  */
 export function getIntlConnection(connection: Connection): IntlConnection {
   return (connection as any)._intlCon as IntlConnection;
+}
+
+/**
+ * Waits for a Close message, and takes a lost connection as success: what it
+ * was closing on the server went with the session.
+ *
+ * @param intlCon - The connection the message went out on.
+ * @param closing - The request.
+ */
+/* Rejecting instead left the caller nothing to do: a retry failed the same
+   way, and whoever waited for the 'close' event waited for good. An error on
+   a connection that is still up is passed on, since that can be retried. */
+export async function ignoreConnectionLoss(
+  intlCon: IntlConnection,
+  closing: Promise<unknown>,
+): Promise<void> {
+  try {
+    await closing;
+  } catch (e) {
+    if (
+      !(e instanceof ConnectionLostError) &&
+      intlCon.state === ConnectionState.READY
+    )
+      throw e;
+  }
 }

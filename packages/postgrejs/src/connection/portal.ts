@@ -3,7 +3,7 @@ import type { QueryOptions } from '../interfaces/query-options.js';
 import { Protocol } from '../protocol/protocol.js';
 import type { Maybe } from '../types.js';
 import type { Connection } from './connection.js';
-import { getIntlConnection } from './intl-connection.js';
+import { getIntlConnection, ignoreConnectionLoss } from './intl-connection.js';
 import type { PreparedStatement } from './prepared-statement.js';
 
 /** What one Execute of a portal answered with. */
@@ -203,7 +203,7 @@ export class Portal {
     try {
       const socket = intoCon.socket;
       let error: Error | undefined;
-      await socket.sendCloseAndSyncMessages(
+      const closing = socket.sendCloseAndSyncMessages(
         { type: 'P', name: this.name },
         (
           code: Protocol.BackendMessageCode,
@@ -232,6 +232,7 @@ export class Portal {
           }
         },
       );
+      await ignoreConnectionLoss(intoCon, closing);
     } finally {
       intoCon.unref();
     }
