@@ -376,6 +376,56 @@ describe('Pool', () => {
     }
   });
 
+  describe('subscriptions left by listen()', () => {
+    const channels = async (p: Pool) =>
+      (await p.query('select pg_listening_channels()')).rows;
+    let p: Pool;
+
+    beforeEach(() => {
+      p = new Pool({ max: 1 });
+    });
+    afterEach(() => p.close(0));
+
+    it('should be dropped when the connection goes back', async () => {
+      const connection = await p.acquire();
+      const pid = connection.processID;
+      await connection.listen('pool_listen_test', () => undefined);
+      await connection.close();
+      expect(await channels(p)).toStrictEqual([]);
+      const result = await p.query('select pg_backend_pid()');
+      expect(result.rows).toStrictEqual([[pid]]);
+    });
+
+    it('should be dropped with a transaction left open', async () => {
+      const connection = await p.acquire();
+      await connection.listen('pool_listen_test', () => undefined);
+      await connection.startTransaction();
+      await expect(connection.query('select 1/0')).rejects.toThrow();
+      await connection.close();
+      expect(await channels(p)).toStrictEqual([]);
+    });
+
+    it('should be dropped once a running query ends', async () => {
+      const connection = await p.acquire();
+      await connection.listen('pool_listen_test', () => undefined);
+      const running = connection.query('select pg_sleep(0.2)');
+      await connection.close();
+      await running;
+      expect(await channels(p)).toStrictEqual([]);
+    });
+
+    it('should cost the connection when close(0) finds a query running', async () => {
+      const connection = await p.acquire();
+      await connection.listen('pool_listen_test', () => undefined);
+      const failed = expect(
+        connection.query('select pg_sleep(5)'),
+      ).rejects.toThrow('Connection closed');
+      await connection.close(0);
+      await failed;
+      expect(p.totalConnections).toStrictEqual(0);
+    });
+  });
+
   describe('a transaction left open', () => {
     const table = 't_pool_open_tx';
     let p: Pool;
@@ -446,11 +496,25 @@ describe('Pool', () => {
       await expectCleanConnection();
     });
 
+    it('should be rolled back by close() once a running query ends', async () => {
+      const connection = await p.acquire();
+      const pid = connection.processID;
+      await connection.query(insert, { autoCommit: false });
+      const running = connection.query('select pg_sleep(0.2)');
+      await connection.close();
+      await running;
+      await expectCleanConnection();
+      // Waited for rather than dropped: the pool still has the same one
+      const result = await p.query('select pg_backend_pid()');
+      expect(result.rows).toStrictEqual([[pid]]);
+    });
+
     it('should cost the connection when it cannot be rolled back', async () => {
       const giveBack = async () => {
         const connection = await p.acquire();
         await connection.startTransaction();
-        connection.rollback = () => Promise.reject(new Error('no rollback'));
+        (connection as any)._intlCon.rollback = () =>
+          Promise.reject(new Error('no rollback'));
         await (p as any)._giveBack(connection);
       };
       await giveBack();

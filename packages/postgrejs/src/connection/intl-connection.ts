@@ -294,6 +294,14 @@ function preparedCacheKey(
 }
 
 /**
+ * How long closing a connection waits for the network, in ms: for the answer
+ * to a ROLLBACK, and for the Terminate message to be written.
+ */
+/* A server that is there answers either within a round trip. Giving up early
+   costs only the connection, and the server rolls back when it goes. */
+const CLOSE_ANSWER_TIMEOUT = 1000;
+
+/**
  * The internals `Connection` and `Pool` are both built on.
  *
  * Holds the socket, the session's state, the prepared statement cache
@@ -517,10 +525,22 @@ export class IntlConnection extends SafeEventEmitter {
       // IntlConnection TWICE per close() call - confirmed live: a single
       // close() left two listeners registered on the far side (e.g. two
       // NOTIFY deliveries after Pool's reconnect re-subscribed twice).
-      this.socket.once('close', () => resolve());
-      this.socket.sendTerminateMessage(() => {
+      let closing = false;
+      // Once only: closing the socket also calls back the message that was
+      // never written, and a second close() would report a lost connection.
+      const closeSocket = () => {
+        if (closing) return;
+        closing = true;
         this.socket.close(logout);
+      };
+      // On a network that stopped taking data the message is never written,
+      // and the callback never comes.
+      const timer = setTimeout(closeSocket, CLOSE_ANSWER_TIMEOUT);
+      this.socket.once('close', () => {
+        clearTimeout(timer);
+        resolve();
       });
+      this.socket.sendTerminateMessage(closeSocket);
     });
   }
 
@@ -756,6 +776,38 @@ export class IntlConnection extends SafeEventEmitter {
     )
       return;
     await this._execute('ROLLBACK TO ' + savepoint);
+  }
+
+  /**
+   * Rolls back before the connection is closed or goes back to a pool,
+   * without waiting for good on a server that stopped answering.
+   *
+   * @returns False when the transaction could not be rolled back, or not in
+   *   time. The connection must then be closed, which ends it as well.
+   */
+  rollbackOrGiveUp(): Promise<boolean> {
+    return this._answeredInTime(this.rollback());
+  }
+
+  /**
+   * Drops every `LISTEN` of the session before the connection goes back to a
+   * pool. Gives up like `rollbackOrGiveUp()`.
+   */
+  unlistenOrGiveUp(): Promise<boolean> {
+    return this._answeredInTime(this.execute('UNLISTEN *'));
+  }
+
+  /** Whether `request` succeeds within `CLOSE_ANSWER_TIMEOUT`. */
+  protected _answeredInTime(request: Promise<unknown>): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout>;
+    const timedOut = new Promise<boolean>(resolve => {
+      timer = setTimeout(resolve, CLOSE_ANSWER_TIMEOUT, false);
+    });
+    const done = request.then(
+      () => true,
+      () => false,
+    );
+    return Promise.race([done, timedOut]).finally(() => clearTimeout(timer));
   }
 
   /**

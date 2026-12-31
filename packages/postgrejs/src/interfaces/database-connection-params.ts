@@ -168,8 +168,10 @@ export interface DatabaseConnectionParams {
    */
   schema?: string;
   /**
-   * How long to wait for the socket to connect, in milliseconds. Read
-   * from `PGCONNECT_TIMEOUT` when not given.
+   * How long to wait for a server to be ready, in milliseconds: the socket
+   * to connect, TLS and the login. With several hosts it applies to each.
+   * Time spent in a `password` or `accessToken` function does not count.
+   * Read from `PGCONNECT_TIMEOUT` when not given.
    *
    * @defaultValue 30000
    */

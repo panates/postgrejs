@@ -131,6 +131,8 @@ export class PgSocket extends SafeEventEmitter {
   private _hostIndex = 0;
   private _sessionAttrsChecked = false;
   private _standbyState?: { standby: boolean; readOnly: boolean };
+  /** Runs while connecting or logging in - see _startConnectTimer(). */
+  private _connectTimer?: ReturnType<typeof setTimeout>;
   /** Whether the socket being opened presented a gateway token. */
   private _presentedToken = false;
 
@@ -215,21 +217,11 @@ export class PgSocket extends SafeEventEmitter {
     const socket: ClientSocket = (this._socket = this._createSocket(target));
 
     const errorHandler = (err: Error) => {
-      this._state = ConnectionState.CLOSED;
-      this._removeListeners();
-      this._reset();
-      socket.destroy();
-      this._socket = undefined;
-      if (this._hostIndex + 1 < this._hosts.length) {
-        this._hostIndex++;
-        this._connectToHost();
-        return;
-      }
-      this.emit('error', err);
+      // A TLS socket reports its own error after this one was given up on
+      if (this._socket === socket) this._failHost(err);
     };
 
     const connectHandler = () => {
-      socket.setTimeout(0);
       if (this.options.keepAlive || this.options.keepAlive == null)
         socket.setKeepAlive(true);
       this._negotiateTls(
@@ -245,9 +237,7 @@ export class PgSocket extends SafeEventEmitter {
     };
 
     socket.setNoDelay(true);
-    socket.setTimeout(this.options.connectTimeoutMs || 30000, () =>
-      errorHandler(new Error('Connection timed out')),
-    );
+    this._startConnectTimer();
     socket.once('error', errorHandler);
     socket.once('connect', connectHandler);
 
@@ -256,6 +246,49 @@ export class PgSocket extends SafeEventEmitter {
     if (target.host && target.host.startsWith('/')) {
       socket.connect(path.join(target.host, '/.s.PGSQL.' + port));
     } else socket.connect(port, target.host || 'localhost');
+  }
+
+  /**
+   * Gives up on the host being connected to: moves to the next one, or
+   * reports `err` when it was the last.
+   */
+  protected _failHost(err: Error): void {
+    const socket = this._socket;
+    this._stopConnectTimer();
+    this._state = ConnectionState.CLOSED;
+    this._removeListeners();
+    // The targetSessionAttrs check may be waiting here. Dropped rather than
+    // rejected: its rejection would be reported as the next host's error.
+    this._captureQueue = new DoublyLinked();
+    this._reset();
+    this._socket = undefined;
+    socket?.destroy();
+    if (this._hostIndex + 1 < this._hosts.length) {
+      this._hostIndex++;
+      this._connectToHost();
+      return;
+    }
+    this.emit('error', err);
+  }
+
+  /**
+   * Starts `connectTimeoutMs` over for the current host. It runs until the
+   * server is ready, TLS and the login included.
+   */
+  /* A timer of its own rather than the socket's setTimeout(): that one stops
+     at the TCP connect, does not cover a TLS socket wrapped around it, and
+     does nothing on workerd. */
+  protected _startConnectTimer(): void {
+    this._stopConnectTimer();
+    this._connectTimer = setTimeout(
+      () => this._failHost(new Error('Connection timed out')),
+      this.options.connectTimeoutMs || 30000,
+    );
+  }
+
+  protected _stopConnectTimer(): void {
+    clearTimeout(this._connectTimer);
+    this._connectTimer = undefined;
   }
 
   /**
@@ -454,6 +487,7 @@ export class PgSocket extends SafeEventEmitter {
    *   the token.
    */
   close(logout?: boolean): void {
+    this._stopConnectTimer();
     if (logout) this.options.gatewayTokenStore?.set(undefined);
     if (!this._socket || this._socket.destroyed) {
       this._state = ConnectionState.CLOSED;
@@ -961,10 +995,14 @@ export class PgSocket extends SafeEventEmitter {
       this._sendStartup(accessToken);
       return;
     }
+    // The application may take its time, to ask a person for one
+    this._stopConnectTimer();
     (async (): Promise<void> => {
       const token = await accessToken();
       // Closed while the token was asked for.
-      if (this._socket === socket) this._sendStartup(token);
+      if (this._socket !== socket) return;
+      this._startConnectTimer();
+      this._sendStartup(token);
     })().catch(err => this._handleError(err));
   }
 
@@ -1005,6 +1043,7 @@ export class PgSocket extends SafeEventEmitter {
   protected _finishConnect(): void {
     const wanted = this.options.targetSessionAttrs;
     if (!wanted || this._sessionAttrsChecked) {
+      this._stopConnectTimer();
       this.emit('ready');
       return;
     }
@@ -1062,6 +1101,7 @@ export class PgSocket extends SafeEventEmitter {
         !standby &&
         this._hostIndex + 1 < this._hosts.length);
     if (!rejected) {
+      this._stopConnectTimer();
       this.emit('ready');
       return;
     }
@@ -1087,6 +1127,7 @@ export class PgSocket extends SafeEventEmitter {
   }
 
   protected _handleClose(): void {
+    this._stopConnectTimer();
     // close() is the only thing that sets CLOSING, so anything else here
     // is the far end going away on its own - an admin terminating the
     // backend, a failover, a network fault. Built before _reset() clears
@@ -1158,6 +1199,7 @@ export class PgSocket extends SafeEventEmitter {
       this._connectToHost();
       return;
     }
+    this._stopConnectTimer();
     this._closeReason = err instanceof Error ? err : new Error(String(err));
     // An error on a live connection is that connection going away - Node
     // always follows 'error' with 'close' - so the caller gets the same
@@ -1274,10 +1316,16 @@ export class PgSocket extends SafeEventEmitter {
     cb: (password: string) => void | Promise<void>,
   ): void {
     (async (): Promise<void> => {
-      const pass =
-        typeof this.options.password === 'function'
-          ? await this.options.password()
-          : this.options.password;
+      let pass = this.options.password;
+      if (typeof pass === 'function') {
+        const socket = this._socket;
+        // The application may take its time, to ask a person for one
+        this._stopConnectTimer();
+        pass = await pass();
+        // Closed while the password was asked for.
+        if (this._socket !== socket) return;
+        this._startConnectTimer();
+      }
       await cb(pass || '');
     })().catch(err => this._handleError(err));
   }
