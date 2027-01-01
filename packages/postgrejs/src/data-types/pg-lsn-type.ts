@@ -7,12 +7,12 @@ import type { SmartBuffer } from '../protocol/smart-buffer.js';
  * `pg_current_wal_lsn()` and every column of `pg_stat_replication`
  * answer with, so replication and monitoring tools read these routinely.
  *
- * It decodes to the `16/B374D848` string the server prints: the two
- * 32-bit halves in upper-case hex, separated by a slash and neither of
- * them padded - `0/0` and `A/B` are what the server writes for those,
- * not `0/00000000`. That spelling is how an LSN is written everywhere -
- * in logs, in
- * `recovery_target_lsn`, in the documentation - and it casts straight
+ * It decodes to a `16/B374D848` string: the two 32-bit halves in
+ * upper-case hex, separated by a slash and neither of them padded, so
+ * `0/0` and `A/B`. That is what servers up to PostgreSQL 18 print.
+ * PostgreSQL 19 pads the second half to eight digits, `A/0000000B`; the
+ * padding is taken off, so that one position is one string whatever the
+ * server and the format it was fetched in. Both spellings cast straight
  * back. A number would lose that and gain nothing, since the value is
  * compared rather than arithmetic.
  */
@@ -34,7 +34,7 @@ const TEXT = Buffer.allocUnsafe(17);
 /** Writes one half at `p`, unpadded, and answers where it ended. */
 function writeHalf(value: number, p: number): number {
   let shift = 28;
-  // Neither half is padded - the server writes `0/0` and `A/B` - so the
+  // Neither half is padded, so the
   // leading zeros are skipped, and the last nibble is written whatever
   // it is so that zero comes out as `0` rather than nothing.
   while (shift && !((value >>> shift) & 15)) shift -= 4;
@@ -42,7 +42,16 @@ function writeHalf(value: number, p: number): number {
   return p;
 }
 
-/** `pg_lsn`, as the `16/B374D848` text the server prints - the spelling every tool and every catalog column uses. */
+/** Takes off the zeros PostgreSQL 19 pads the second half with. */
+function unpad(v: string): string {
+  const start = v.indexOf('/') + 1;
+  const last = v.length - 1;
+  let p = start;
+  while (p < last && v.charCodeAt(p) === 48 /* 0 */) p++;
+  return p === start ? v : v.substring(0, start) + v.substring(p);
+}
+
+/** `pg_lsn`, as `16/B374D848`, with neither half padded on any server version. */
 export const PgLsnType: DataType = {
   name: 'pg_lsn',
   oid: DataTypeOIDs.pg_lsn,
@@ -71,12 +80,12 @@ export const PgLsnType: DataType = {
   },
 
   decodeText(v: string): string {
-    return v;
+    return unpad(v);
   },
 
   // Hex and a slash - see inet-type.ts for why 'latin1'.
   decodeTextBuffer(buf: Buffer, offset: number, len: number): string {
-    return buf.toString('latin1', offset, offset + len);
+    return unpad(buf.toString('latin1', offset, offset + len));
   },
 
   isType(v: any): boolean {
