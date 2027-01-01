@@ -1,6 +1,25 @@
 # Changelog
 
-<!-- rman:documented-up-to 318e1d109f74a85ce84acd3612884f3af8c39b53 -->
+<!-- rman:documented-up-to 320f325c5f4b782beffcbaedbcfdd7cf21f8f82e -->
+
+## v3.18.3 (2027-01-01)
+
+### 🐛 Bug Fixes
+
+- **connection:** close cursors and statements after a lost connection (07befd2)
+- **connection:** do not hang when the network stops answering (d035bb1)
+- **connection:** fail at once when the server refuses TLS or the login (7a6e5fa)
+- **data-types:** read pg_lsn the same way from PostgreSQL 19 (b7ae871)
+
+### 🤖 Continuous Integration
+
+- test on PostgreSQL 19 and move the gateway's tests to a workflow (091af8b)
+
+### 🧹 Chores
+
+- **deps:** update rman, postgres, tokio, hyper-util and serde_json (cd1b6d6)
+
+---
 
 ## v3.18.2 (2026-12-26)
 
