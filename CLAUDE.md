@@ -21,7 +21,9 @@ packages, see `.rmanrc.yml`), plus the gateway's Rust workspace on a version lin
   rman treats the whole workspace as one package in a version group of its own (`gateway/.rmanrc.yml`);
   its `run` scripts come from `@panates/rman-preset`'s `[platform:cargo]` block, and an override goes
   in that `gateway/.rmanrc.yml`. `.github/workflows/gateway-build.yml` builds
-  and attaches a release; `gateway-release.yml` rebuilds one or does a dry run.
+  and attaches a release; `gateway-release.yml` rebuilds one or does a dry run. `gateway-test.yml`
+  tests it, only on a push that touches it, so before a release check that workflow's last run on
+  `dev` as well as `test.yml`'s.
   What was decided and why is in `docs/decisions/gateway.md`; read it before working on it.
 
 Directory layout of the driver:
@@ -63,7 +65,7 @@ contributor workflow (lint/compile/test commands, commit message convention, PR 
   are best unit-tested directly against a fake stub object (`pause`/`resume`/`sendCopyData`/`execute`/etc. as
   plain functions recording calls) rather than racing real server timing to hit backpressure, mid-stream errors,
   or a dead socket - those are reproducible instantly with a fake and flaky against a real one.
-- **PostgreSQL version-gated behavior** must self-skip in CI's matrix (PostgreSQL 12/16/18 - see
+- **PostgreSQL version-gated behavior** must self-skip in CI's matrix (PostgreSQL 12/16/18/19 - see
   `.github/workflows/test.yml`): check `connection.sessionParameters.server_version` and call `this.skip()` from
   a `function () {}` test callback (not an arrow function - `this` binding is required). Known gates already hit:
   `numeric` Infinity/-Infinity needs PG 14+, direct TLS negotiation needs PG 17+.
