@@ -299,6 +299,20 @@ describe('PgSocket', () => {
       return { socket, errors };
     };
 
+    it('should close the connection when the targetSessionAttrs check fails', async () => {
+      const { socket, errors } = loggingIn({
+        targetSessionAttrs: 'read-write',
+      });
+      let destroyed = 0;
+      socket._socket.destroy = () => destroyed++;
+      socket._socket.once = () => undefined;
+      socket.sendQueryMessage = () => Promise.reject(new Error('refused'));
+      socket._finishConnect();
+      await waitMs(60);
+      expect(errors.map(e => e.message)).toStrictEqual(['refused']);
+      expect(destroyed).toStrictEqual(1);
+    });
+
     it('should not count the time a password function takes', async () => {
       const { socket, errors } = loggingIn({
         password: () => waitMs(80).then(() => 'secret'),

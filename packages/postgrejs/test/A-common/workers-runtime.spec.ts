@@ -63,6 +63,7 @@ describe('Cloudflare Workers', () => {
       }
       const s = pg._socket;
       s?.destroy?.();
+      pg.close();
       return s;
     };
 

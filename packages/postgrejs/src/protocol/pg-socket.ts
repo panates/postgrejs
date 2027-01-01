@@ -411,8 +411,16 @@ export class PgSocket extends SafeEventEmitter {
       // Straight into the handshake: no SSLRequest, nothing in the clear.
       return startTls();
     }
+    // A server, or a proxy with nothing behind it, may hang up instead of
+    // answering. That is a plain close, with no error to report it.
+    socket.once('close', () =>
+      onError(
+        new Error('Server closed the connection instead of negotiating SSL'),
+      ),
+    );
     socket.write(this._frontend.getSSLRequestMessage());
     socket.once('data', x => {
+      socket.removeAllListeners('close');
       const command = x.toString();
       if (command === 'S') return startTls();
       if (command === 'N') {
@@ -1081,7 +1089,10 @@ export class PgSocket extends SafeEventEmitter {
           this._applySessionAttrs(wanted, !!st?.standby, !!st?.readOnly);
         }
       },
-    ).catch(err => this.emit('error', err));
+    ).catch(err => {
+      this.close();
+      this.emit('error', err);
+    });
   }
 
   /** Accepts this server, or drops it and moves to the next candidate. */
@@ -1292,6 +1303,9 @@ export class PgSocket extends SafeEventEmitter {
   private _dispatch(code: Protocol.BackendMessageCode, payload: any): void {
     const entry = this._captureQueue.head?.value;
     if (!entry) {
+      // A refused login: connect() fails with this error, and a timeout
+      // after it would go on to the next host for nobody.
+      this._stopConnectTimer();
       if (payload instanceof DatabaseError) {
         this.emit('error', payload);
         return;

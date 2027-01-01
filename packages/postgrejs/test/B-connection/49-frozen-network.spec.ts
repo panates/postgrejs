@@ -211,6 +211,71 @@ describe('frozen network', () => {
       }
     });
 
+    /** A server that answers the first message it gets with `answer`. */
+    const fakeServer = async (answer: (socket: Socket) => void) => {
+      let connections = 0;
+      const server = createServer({ allowHalfOpen: true }, socket => {
+        connections++;
+        sockets.add(socket);
+        socket.on('error', () => undefined);
+        socket.once('data', () => answer(socket));
+      });
+      await new Promise<void>(resolve => {
+        server.listen(0, '127.0.0.1', resolve);
+      });
+      return {
+        host: '127.0.0.1',
+        port: (server.address() as AddressInfo).port,
+        connections: () => connections,
+        close: () => server.close(),
+      };
+    };
+
+    it('should fail at once when the server hangs up on the TLS request', async () => {
+      const server = await fakeServer(socket => socket.end());
+      try {
+        const connection = new Connection({
+          host: server.host,
+          port: server.port,
+          ssl: {},
+        });
+        await expect(within(connection.connect(), 1000)).rejects.toThrow(
+          'Server closed the connection instead of negotiating SSL',
+        );
+      } finally {
+        server.close();
+      }
+    });
+
+    it('should not go on to the next host after a refused login', async () => {
+      const fields = Buffer.from('SFATAL\0C3D000\0Mno such database\0\0');
+      const head = Buffer.alloc(5);
+      head.write('E', 0);
+      head.writeInt32BE(fields.length + 4, 1);
+      // Refuses, and leaves the connection open, as PostgreSQL never does
+      const refusing = await fakeServer(socket => {
+        socket.write(Buffer.concat([head, fields]));
+      });
+      const next = await fakeServer(() => undefined);
+      try {
+        const connection = new Connection({
+          hosts: [refusing, next],
+          connectTimeoutMs: 100,
+        });
+        await expect(within(connection.connect())).rejects.toThrow(
+          'no such database',
+        );
+        await new Promise(resolve => {
+          setTimeout(resolve, 200);
+        });
+        expect(next.connections()).toStrictEqual(0);
+        await connection.close(0);
+      } finally {
+        refusing.close();
+        next.close();
+      }
+    });
+
     it('should leave an established connection alone', async () => {
       const connection = new Connection({
         ...options(),
