@@ -1,6 +1,18 @@
 # Changelog
 
-<!-- rman:documented-up-to 318e1d109f74a85ce84acd3612884f3af8c39b53 -->
+<!-- rman:documented-up-to 320f325c5f4b782beffcbaedbcfdd7cf21f8f82e -->
+
+## gateway-v1.1.0 (2027-01-01)
+
+### ✨ Features
+
+- **gateway:** support PostgreSQL 19 in the validator module and extension (00ee80d)
+
+### 🧹 Chores
+
+- **deps:** update rman, postgres, tokio, hyper-util and serde_json (cd1b6d6)
+
+---
 
 ## gateway-v1.0.1 (2026-12-26)
 
