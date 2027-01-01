@@ -34,7 +34,8 @@ runs the test suite with the WebSocket tests going through it.
 certificate it makes with `openssl`, and `pnpm run test:gateway:agent` with no
 upstream, `postgrejs-agent` relaying every session to the server. The Rust
 tests that need a server read its `host:port` from `PGGATEWAY_TEST_PG`.
-`gateway/validator/` holds the OAuth validator module for PostgreSQL 18, in C.
+`gateway/validator/` holds the OAuth validator module for PostgreSQL 18 and 19,
+in C.
 Its tests need it loaded into a server that can reach the agent's Unix socket,
 which Docker Desktop cannot pass from a Mac into a container, so
 `gateway/validator/docker-test.sh` runs the Rust tests on Linux beside such a
@@ -50,18 +51,19 @@ with an access token the proxy made, for the plain role
 runs `test:gateway:access` there, or `test:gateway:token` when its first
 argument is `token`; the arguments after that go to mocha.
 `gateway/crates/extension/` is the agent as a background worker inside
-PostgreSQL 18, built with pgrx. It is not one of the workspace's default
+PostgreSQL 18 or 19, built with pgrx. It is not one of the workspace's default
 members, so `cargo build`, `cargo test` and `rman run lint` leave it out. It
 builds with `cargo build -p postgrejs-agent-extension` where
 `PGRX_PG_CONFIG_PATH` names a PostgreSQL 18 `pg_config` and libclang is
-installed. `gateway/crates/extension/docker-test.sh` builds it, preloads it into
+installed; for 19, add `--no-default-features --features pg19`. `gateway/crates/extension/docker-test.sh` builds it, preloads it into
 a server and runs its tests, all in one throwaway Linux container.
 `pnpm run test:gateway:extension` runs the suite through the proxy and that
 worker, with token logins through the extension's own validator. It needs a
 local server that preloads the extension and sends `PGGATEWAY_TEST_TOKEN_ROUTE`
 to it, and it changes the worker's settings with `ALTER SYSTEM` as `PGUSER`,
 so that role must be a superuser. `gateway/crates/extension/docker-suite.sh`
-sets all of that up in a container and runs it.
+sets all of that up in a container and runs it. The four `docker-*.sh` scripts
+use PostgreSQL 18, or 19 with `PG_MAJOR=19` in the environment.
 
 ## Development Workflow
 

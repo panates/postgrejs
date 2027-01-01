@@ -278,6 +278,8 @@ export class Connection
   async close(options?: number | CloseOptions): Promise<void> {
     const { terminateWait, logout } =
       typeof options === 'number' ? { terminateWait: options } : options || {};
+    // Read before the callbacks go: _close() still has to tell the server
+    const listening = !!this._notificationListeners?.eventNames().length;
     this._notificationListeners?.removeAllListeners();
     this._stopReconnect();
     if (this.state === ConnectionState.CLOSED) {
@@ -331,13 +333,13 @@ export class Connection
                 /* c8 ignore stop */
                 this.emit('terminate');
               }
-              this._close(logout).then(resolve).catch(reject);
+              this._close(logout, true, listening).then(resolve).catch(reject);
             }
           }, 50);
         }),
       );
     }
-    await this._close(logout);
+    await this._close(logout, terminateWait != null, listening);
   }
 
   /**
@@ -1611,14 +1613,41 @@ export class Connection
     this._notificationListeners?.emit(msg.channel, msg);
   }
 
-  protected async _close(logout?: boolean): Promise<void> {
-    if (this._notificationListeners?.eventNames().length)
-      await this.unListenAll();
-    if (this.inTransaction) await this.rollback();
-    if (logout) {
+  /**
+   * @param logout - See `close()`.
+   * @param force - Whether to close with queries still running, rather than
+   *   wait for them, when the connection would go back to a pool.
+   * @param listening - Whether `listen()` subscriptions were open.
+   */
+  /* A ROLLBACK goes out behind the queries already running, so with one of
+     those it would wait for as long as they do - for good, on a network that
+     dropped. Closing ends the transaction without it: the server rolls back
+     when the session goes. */
+  protected async _close(
+    logout?: boolean,
+    force?: boolean,
+    listening?: boolean,
+  ): Promise<void> {
+    let drop = !!logout;
+    if (this.inTransaction) {
+      if (!this._intlCon.refCount)
+        drop = !(await this._intlCon.rollbackOrGiveUp()) || drop;
+      else if (force || !this._pool) drop = true;
+      else await this.rollback();
+    }
+    // Only a connection that lives on has subscriptions left to drop. After
+    // the rollback, which would have undone an UNLISTEN sent before it.
+    if (listening && this._pool && !drop) {
+      if (!this._intlCon.refCount)
+        drop = !(await this._intlCon.unlistenOrGiveUp());
+      else if (force) drop = true;
+      else await this._captureErrorStack(this._intlCon.execute('UNLISTEN *'));
+    }
+    if (drop) {
       // A pooled connection closes too: the pool sees the socket go and
-      // drops it, and the session it would be returned to has ended.
-      await this._captureErrorStack(this._intlCon.close(true));
+      // drops it. With `logout`, the session it would be returned to has
+      // ended; otherwise it still has a transaction open.
+      await this._captureErrorStack(this._intlCon.close(logout));
     } else if (this._pool) {
       await this._captureErrorStack(this._pool.release(this));
       this.emit('release');

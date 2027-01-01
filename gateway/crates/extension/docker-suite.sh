@@ -9,7 +9,11 @@
 # The repository is copied into the container without its node_modules and build output, so
 # that pnpm installs Linux packages. The cargo volumes are the ones docker-test.sh uses, and
 # postgrejs-gateway-pnpm keeps pnpm's store.
+#
+# PG_MAJOR=19 runs it on PostgreSQL 19 instead of 18.
 set -euo pipefail
+
+pg_major="${PG_MAJOR:-18}"
 
 repo="$(cd "$(dirname "$0")/../../.." && pwd)"
 
@@ -19,9 +23,10 @@ exec docker run --rm \
   -v postgrejs-gateway-target:/target \
   -v postgrejs-gateway-pnpm:/pnpm-store \
   -e CARGO_TARGET_DIR=/target \
-  -e PGRX_PG_CONFIG_PATH=/usr/lib/postgresql/18/bin/pg_config \
+  -e PG_MAJOR="$pg_major" \
+  -e PGRX_PG_CONFIG_PATH=/usr/lib/postgresql/"$pg_major"/bin/pg_config \
   rust:1-bookworm bash -euo pipefail -c '
-    echo "----- PostgreSQL 18 and Node 22 -----"
+    echo "----- PostgreSQL $PG_MAJOR and Node 22 -----"
     install -d -m 0755 /etc/apt/keyrings
     curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
       | gpg --batch --yes --dearmor -o /etc/apt/keyrings/pgdg.gpg
@@ -29,7 +34,7 @@ exec docker run --rm \
       > /etc/apt/sources.list.d/pgdg.list
     apt-get -qq update
     DEBIAN_FRONTEND=noninteractive apt-get -qq -y install \
-      postgresql-18 postgresql-server-dev-18 libclang-dev clang rsync xz-utils > /dev/null
+      postgresql-$PG_MAJOR postgresql-server-dev-$PG_MAJOR libclang-dev clang rsync xz-utils > /dev/null
     arch=$(dpkg --print-architecture | sed "s/amd64/x64/")
     tarball=$(curl -fsSL https://nodejs.org/dist/latest-v22.x/SHASUMS256.txt \
       | awk -v a="linux-$arch.tar.xz" "\$2 ~ a\"\$\" { print \$2 }")
@@ -46,12 +51,13 @@ exec docker run --rm \
     COREPACK_ENABLE_DOWNLOAD_PROMPT=0 pnpm install --frozen-lockfile > /dev/null
 
     echo "----- The extension -----"
-    cargo build --locked --manifest-path gateway/Cargo.toml -p postgrejs-agent-extension
+    cargo build --locked --manifest-path gateway/Cargo.toml -p postgrejs-agent-extension \
+      --no-default-features --features "pg$PG_MAJOR"
     install -m 0755 /target/debug/libpostgrejs_agent.so \
       "$($PGRX_PG_CONFIG_PATH --pkglibdir)/postgrejs_agent.so"
 
     echo "----- Configuring -----"
-    conf=/etc/postgresql/18/main
+    conf=/etc/postgresql/$PG_MAJOR/main
     cp packages/postgrejs/test/_support/pg_hba.conf $conf/pg_hba.conf
     sed -i "1i host all all ::1/128 oauth issuer=\"https://gateway.test\" scope=\"postgrejs\" validator=postgrejs_agent delegate_ident_mapping=1" \
       $conf/pg_hba.conf
@@ -70,7 +76,7 @@ ssl_key_file = '"'"'$conf/server.key'"'"'
 shared_preload_libraries = '"'"'postgrejs_agent'"'"'
 oauth_validator_libraries = '"'"'postgrejs_agent'"'"'
 EOF
-    pg_ctlcluster 18 main start
+    pg_ctlcluster $PG_MAJOR main start
     psql() { su postgres -c "psql -q -c \"$1\""; }
     psql "create user postgrejs_test"
     psql "set password_encryption = md5; create user postgrejs_test_md5 with password '"'"'postgrejs_test_md5'"'"'"
@@ -82,7 +88,7 @@ EOF
     LOGIN_MD5=postgrejs_test_md5 LOGIN_SCRAM=postgrejs_test_scram \
     PGGATEWAY_TEST_TOKEN_ROUTE=[::1]:5432 \
       pnpm run test:gateway:extension "$@" \
-      || { tail -n 40 /var/log/postgresql/postgresql-18-main.log; exit 1; }
+      || { tail -n 40 /var/log/postgresql/postgresql-$PG_MAJOR-main.log; exit 1; }
     echo "----- The server log -----"
-    grep -E "postgrejs.agent" /var/log/postgresql/postgresql-18-main.log
+    grep -E "postgrejs.agent" /var/log/postgresql/postgresql-$PG_MAJOR-main.log
   ' docker-suite "$@"

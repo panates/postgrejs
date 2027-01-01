@@ -165,8 +165,8 @@ context to the server, where it shows up in `pg_stat_activity` and the server lo
   </tr>
 </table>
 
-Node and Bun run **the same test suite** in CI on every push - Node across 22, 24 and 26 against PostgreSQL 12, 16
-and 18, Bun against 18 - so neither is a target that merely ought to work. Workers is not in that matrix yet: it
+Node and Bun run **the same test suite** in CI on every push - Node across 22, 24 and 26 against PostgreSQL 12, 16,
+18 and 19, Bun against 18 - so neither is a target that merely ought to work. Workers is not in that matrix yet: it
 was measured by hand against PostgreSQL 18, a plain connection and a TLS one, and what the runtime does and does not
 allow is written down in [the Cloudflare Workers guide](https://www.postgrejs.com/docs/guides/cloudflare-workers).
 

@@ -5,7 +5,8 @@ name: Gateway build
 # - postgrejs-gateway and postgrejs-agent for linux musl (x86_64 and arm64), macOS on Apple silicon
 #   and Windows, with a SHA256SUMS;
 # - the container images panates/postgrejs-gateway and panates/postgrejs-agent on Docker Hub;
-# - the OAuth validator module and the agent extension for PostgreSQL 18, on Linux x86_64 and arm64.
+# - the OAuth validator module and the agent extension, each for PostgreSQL 18 and for 19, on Linux
+#   x86_64 and arm64.
 #
 # release.yml calls it after `rman version` cut a `gateway-v*` tag, and gateway-release.yml calls it
 # to rebuild a release that exists, or for a dry run. Everything is built from the tag, so each
@@ -106,8 +107,8 @@ jobs:
   # gateway release, so rebuilding an older one does not move it back. They hold the musl binaries
   # the binaries job built, taken from its artifacts, so the images run the same bytes as the
   # archives on the release; gateway/Dockerfile only copies them, so neither platform is compiled
-  # or emulated here. test.yml's "Gateway images and installer" job runs the same Dockerfile on
-  # every push. In a dry run both platforms are built and nothing is pushed.
+  # or emulated here. gateway-test.yml's "Gateway images and installer" job runs the same Dockerfile
+  # when the gateway changes. In a dry run both platforms are built and nothing is pushed.
   images:
     name: Container images
     needs: [plan, binaries]
@@ -182,18 +183,21 @@ jobs:
               "${output[@]}"
           done
 
-  # The OAuth validator module for PostgreSQL 18, for Linux on x86_64 and arm64, attached to the
-  # release as `postgrejs_gateway-<version>-pg18-<arch>-linux-gnu.tar.gz`, each with a `.sha256` of
-  # its own: the binaries job rewrites `SHA256SUMS` from its own files. Built on Ubuntu 22.04, the
-  # oldest runner PGDG builds 18 for, so that it asks for an old glibc. Built there on arm64, it
-  # needed GLIBC_2.17 and nothing but libc (measured on 2026-12-06). It loads into any PostgreSQL 18
-  # built with the default ABI settings, which PGDG's packages and the official images are.
+  # The OAuth validator module, one build for each PostgreSQL major, for Linux on x86_64 and arm64,
+  # attached to the release as `postgrejs_gateway-<version>-pg<major>-<arch>-linux-gnu.tar.gz`, each
+  # with a `.sha256` of its own: the binaries job rewrites `SHA256SUMS` from its own files. Built on
+  # Ubuntu 22.04, the oldest runner PGDG builds 18 and 19 for, so that it asks for an old glibc.
+  # Built there on arm64 for 18, it needed GLIBC_2.17 and nothing but libc (measured on 2026-12-06).
+  # It loads into any server of its major built with the default ABI settings, which PGDG's packages
+  # and the official images are.
   validator:
-    name: Validator module for ${{ matrix.arch }}
+    name: Validator module for PostgreSQL ${{ matrix.postgres }}, ${{ matrix.arch }}
     needs: plan
     strategy:
       fail-fast: false
       matrix:
+        postgres: [ '18', '19' ]
+        arch: [ x86_64, aarch64 ]
         include:
           - { arch: x86_64, os: ubuntu-22.04 }
           - { arch: aarch64, os: ubuntu-22.04-arm }
@@ -207,7 +211,7 @@ jobs:
           ref: ${{ needs.plan.outputs.ref }}
 
       # libpq-be.h includes the OpenSSL and Kerberos headers as well as the server's.
-      - name: PostgreSQL 18 headers
+      - name: PostgreSQL ${{ matrix.postgres }} headers
         run: |
           sudo install -d -m 0755 /etc/apt/keyrings
           wget --quiet -O - https://www.postgresql.org/media/keys/ACCC4CF8.asc \
@@ -215,12 +219,12 @@ jobs:
           echo "deb [signed-by=/etc/apt/keyrings/pgdg.gpg] http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
             | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
           sudo apt-get update
-          sudo apt-get -y install postgresql-server-dev-18 libkrb5-dev libssl-dev
+          sudo apt-get -y install postgresql-server-dev-${{ matrix.postgres }} libkrb5-dev libssl-dev
 
       # No LLVM bitcode: the module is too small for JIT inlining to matter.
       - name: Build
         run: |
-          make -C gateway/validator PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config COPT=-Werror with_llvm=no
+          make -C gateway/validator PG_CONFIG=/usr/lib/postgresql/${{ matrix.postgres }}/bin/pg_config COPT=-Werror with_llvm=no
           echo "glibc versions it needs:"
           objdump -T gateway/validator/postgrejs_gateway.so | grep -o 'GLIBC_[0-9.]*' | sort -uV
 
@@ -228,9 +232,10 @@ jobs:
         env:
           VERSION: ${{ needs.plan.outputs.version }}
           ARCH: ${{ matrix.arch }}
+          PG_MAJOR: ${{ matrix.postgres }}
         run: |
           set -euo pipefail
-          name="postgrejs_gateway-$VERSION-pg18-$ARCH-linux-gnu"
+          name="postgrejs_gateway-$VERSION-pg$PG_MAJOR-$ARCH-linux-gnu"
           mkdir "$name"
           cp gateway/validator/postgrejs_gateway.so "$name/"
           tar -czf "$name.tar.gz" "$name"
@@ -245,18 +250,21 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: gh release upload "$TAG" --clobber --repo "$GITHUB_REPOSITORY" "$NAME.tar.gz" "$NAME.tar.gz.sha256"
 
-  # The agent as a PostgreSQL 18 extension (gateway/crates/extension), for Linux on x86_64 and
-  # arm64, attached to the release as `postgrejs_agent-<version>-pg18-<arch>-linux-gnu.tar.gz` with
-  # a `.sha256` of its own, as the validator module is. Built on Ubuntu 22.04 for the same reason,
-  # with pgrx against PGDG's pg_config and headers. The library holds the agent, its ticket table
-  # and its validator. Built there on arm64 it needed libc, libm and libgcc_s, and GLIBC_2.34 at
-  # most (measured on 2026-12-06).
+  # The agent as a PostgreSQL extension (gateway/crates/extension), for the same majors and
+  # machines, attached to the release as
+  # `postgrejs_agent-<version>-pg<major>-<arch>-linux-gnu.tar.gz` with a `.sha256` of its own, as the
+  # validator module is. Built on Ubuntu 22.04 for the same reason, with pgrx against PGDG's
+  # pg_config and headers. The library holds the agent, its ticket table and its validator. Built
+  # there on arm64 for 18 it needed libc, libm and libgcc_s, and GLIBC_2.34 at most (measured on
+  # 2026-12-06).
   extension:
-    name: Extension for ${{ matrix.arch }}
+    name: Extension for PostgreSQL ${{ matrix.postgres }}, ${{ matrix.arch }}
     needs: plan
     strategy:
       fail-fast: false
       matrix:
+        postgres: [ '18', '19' ]
+        arch: [ x86_64, aarch64 ]
         include:
           - { arch: x86_64, os: ubuntu-22.04 }
           - { arch: aarch64, os: ubuntu-22.04-arm }
@@ -265,14 +273,15 @@ jobs:
     permissions:
       contents: write
     env:
-      PGRX_PG_CONFIG_PATH: /usr/lib/postgresql/18/bin/pg_config
+      PG_MAJOR: ${{ matrix.postgres }}
+      PGRX_PG_CONFIG_PATH: /usr/lib/postgresql/${{ matrix.postgres }}/bin/pg_config
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.ref }}
 
       # pgrx reads the server's headers through pg_config and runs bindgen, which needs libclang.
-      - name: PostgreSQL 18 headers and libclang
+      - name: PostgreSQL ${{ matrix.postgres }} headers and libclang
         run: |
           sudo install -d -m 0755 /etc/apt/keyrings
           wget --quiet -O - https://www.postgresql.org/media/keys/ACCC4CF8.asc \
@@ -280,7 +289,7 @@ jobs:
           echo "deb [signed-by=/etc/apt/keyrings/pgdg.gpg] http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
             | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
           sudo apt-get update
-          sudo apt-get -y install postgresql-server-dev-18 libclang-dev clang
+          sudo apt-get -y install postgresql-server-dev-${{ matrix.postgres }} libclang-dev clang
 
       - name: Setup Rust
         run: |
@@ -291,7 +300,8 @@ jobs:
       - name: Build
         working-directory: gateway
         run: |
-          cargo build --release --locked -p postgrejs-agent-extension
+          cargo build --release --locked -p postgrejs-agent-extension \
+            --no-default-features --features "pg$PG_MAJOR"
           echo "libraries it links:"
           objdump -p target/release/libpostgrejs_agent.so | grep NEEDED
           echo "glibc versions it needs:"
@@ -301,9 +311,10 @@ jobs:
         env:
           VERSION: ${{ needs.plan.outputs.version }}
           ARCH: ${{ matrix.arch }}
+          PG_MAJOR: ${{ matrix.postgres }}
         run: |
           set -euo pipefail
-          name="postgrejs_agent-$VERSION-pg18-$ARCH-linux-gnu"
+          name="postgrejs_agent-$VERSION-pg$PG_MAJOR-$ARCH-linux-gnu"
           mkdir "$name"
           cp gateway/target/release/libpostgrejs_agent.so "$name/postgrejs_agent.so"
           tar -czf "$name.tar.gz" "$name"

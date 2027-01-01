@@ -4,7 +4,7 @@
 //! socket.
 //!
 //! pgrx has no bindings for `libpq/oauth.h`, so its types are restated here as PostgreSQL 18
-//! declares them.
+//! and 19 declare them.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 
@@ -26,6 +26,9 @@ pub struct ValidatorModuleState {
 pub struct ValidatorModuleResult {
     authorized: bool,
     authn_id: *mut c_char,
+    /// Left as the server set it, null: `log` already says why.
+    #[cfg(feature = "pg19")]
+    error_detail: *mut c_char,
 }
 
 type Validate = unsafe extern "C-unwind" fn(
@@ -56,9 +59,9 @@ pub extern "C-unwind" fn _PG_oauth_validator_module_init() -> *const OAuthValida
     &CALLBACKS
 }
 
-/// The start of PostgreSQL 18's `Port`, as far as `database_name`. pgrx declares `Port` opaque,
-/// and the database is not known anywhere else during authentication. The layout is fixed for
-/// a major version; the token login tests fail if it is wrong.
+/// The start of `Port` in PostgreSQL 18 and 19, as far as `database_name`. pgrx declares `Port`
+/// opaque, and the database is not known anywhere else during authentication. The layout is fixed
+/// for a major version; the token login tests fail if it is wrong.
 #[repr(C)]
 struct PortStart {
     sock: c_int,
@@ -75,10 +78,14 @@ struct PortStart {
     database_name: *mut c_char,
 }
 
-/* offsetof(Port, database_name) is 384 in PostgreSQL 18.7's headers on 64-bit Linux, measured
-with a C program against them. The build stops if the restatement drifts from it. */
+/* Measured with a C program against the headers of PostgreSQL 18.7 and 19.0 on 64-bit Linux:
+offsetof(Port, database_name) is 384 in both, and the result grew from 16 bytes to 24 in 19. The
+build stops if the restatement drifts from them. */
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-const _: () = assert!(std::mem::offset_of!(PortStart, database_name) == 384);
+const _: () = {
+    assert!(std::mem::offset_of!(PortStart, database_name) == 384);
+    assert!(size_of::<ValidatorModuleResult>() == if cfg!(feature = "pg19") { 24 } else { 16 });
+};
 
 /// The database of the login in progress.
 fn database() -> Option<String> {

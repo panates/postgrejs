@@ -768,13 +768,10 @@ export class Pool extends SafeEventEmitter<PoolEvents> {
      reported success and were never committed. One that cannot be rolled
      back is destroyed, so it is never handed out. */
   protected async _giveBack(connection: Connection): Promise<void> {
-    if (connection.inTransaction) {
-      try {
-        await connection.rollback();
-      } catch {
-        await this._pool.destroyAsync(getIntlConnection(connection));
-        return;
-      }
+    const intlCon = getIntlConnection(connection);
+    if (intlCon.inTransaction && !(await intlCon.rollbackOrGiveUp())) {
+      await this._pool.destroyAsync(intlCon);
+      return;
     }
     await this.release(connection);
   }

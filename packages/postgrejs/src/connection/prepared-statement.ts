@@ -26,7 +26,7 @@ import { wrapRowDescription } from '../util/wrap-row-description.js';
 import { BindParam } from './bind-param.js';
 import type { Connection } from './connection.js';
 import { Cursor } from './cursor.js';
-import { getIntlConnection } from './intl-connection.js';
+import { getIntlConnection, ignoreConnectionLoss } from './intl-connection.js';
 import { Portal } from './portal.js';
 
 let statementCounter = 0;
@@ -519,7 +519,7 @@ export class PreparedStatement
       return result;
     } catch (e: any) {
       if (rollbackOnError && intlCon.inTransaction) {
-        await intlCon.execute('ROLLBACK TO ' + this._onErrorSavePoint + ';');
+        await intlCon.rollbackStatement(this._onErrorSavePoint, e);
       }
       throw e;
     }
@@ -644,7 +644,7 @@ export class PreparedStatement
     try {
       const socket = intoCon.socket;
       let error: Error | undefined;
-      await socket.sendClosePortalAndStatementMessages(
+      const closing = socket.sendClosePortalAndStatementMessages(
         {
           portal: { type: 'P', name: portalName },
           statement: { type: 'S', name: this.name },
@@ -677,6 +677,7 @@ export class PreparedStatement
           }
         },
       );
+      await ignoreConnectionLoss(intoCon, closing);
     } finally {
       intoCon.unref();
     }
@@ -741,7 +742,10 @@ export class PreparedStatement
           }
         },
       );
-      await Promise.all([closePromise, syncPromise]);
+      await ignoreConnectionLoss(
+        intoCon,
+        Promise.all([closePromise, syncPromise]),
+      );
     } finally {
       intoCon.unref();
     }

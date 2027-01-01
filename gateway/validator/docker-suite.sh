@@ -12,7 +12,11 @@
 # The repository is copied into the container without its node_modules and build output, so
 # that pnpm installs Linux packages. The volumes are the ones crates/extension/docker-suite.sh
 # uses.
+#
+# PG_MAJOR=19 runs it on PostgreSQL 19 instead of 18.
 set -euo pipefail
+
+pg_major="${PG_MAJOR:-18}"
 
 mode=access
 case "${1:-}" in
@@ -30,9 +34,10 @@ exec docker run --rm \
   -v postgrejs-gateway-target:/target \
   -v postgrejs-gateway-pnpm:/pnpm-store \
   -e CARGO_TARGET_DIR=/target \
+  -e PG_MAJOR="$pg_major" \
   -e MODE="$mode" \
   rust:1-bookworm bash -euo pipefail -c '
-    echo "----- PostgreSQL 18 and Node 22 -----"
+    echo "----- PostgreSQL $PG_MAJOR and Node 22 -----"
     install -d -m 0755 /etc/apt/keyrings
     curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
       | gpg --batch --yes --dearmor -o /etc/apt/keyrings/pgdg.gpg
@@ -40,7 +45,7 @@ exec docker run --rm \
       > /etc/apt/sources.list.d/pgdg.list
     apt-get -qq update
     DEBIAN_FRONTEND=noninteractive apt-get -qq -y install \
-      postgresql-18 postgresql-server-dev-18 libssl-dev libkrb5-dev rsync xz-utils > /dev/null
+      postgresql-$PG_MAJOR postgresql-server-dev-$PG_MAJOR libssl-dev libkrb5-dev rsync xz-utils > /dev/null
     arch=$(dpkg --print-architecture | sed "s/amd64/x64/")
     tarball=$(curl -fsSL https://nodejs.org/dist/latest-v22.x/SHASUMS256.txt \
       | awk -v a="linux-$arch.tar.xz" "\$2 ~ a\"\$\" { print \$2 }")
@@ -57,10 +62,10 @@ exec docker run --rm \
     COREPACK_ENABLE_DOWNLOAD_PROMPT=0 pnpm install --frozen-lockfile > /dev/null
 
     echo "----- The validator module -----"
-    make -s -C gateway/validator PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config COPT=-Werror install
+    make -s -C gateway/validator PG_CONFIG=/usr/lib/postgresql/$PG_MAJOR/bin/pg_config COPT=-Werror install
 
     echo "----- Configuring -----"
-    conf=/etc/postgresql/18/main
+    conf=/etc/postgresql/$PG_MAJOR/main
     socket=/run/postgrejs-gateway/validator.sock
     install -d -m 0755 /run/postgrejs-gateway
     cp packages/postgrejs/test/_support/pg_hba.conf $conf/pg_hba.conf
@@ -83,7 +88,7 @@ oauth_validator_libraries = '"'"'postgrejs_gateway'"'"'
 postgrejs_gateway.agent_socket = '"'"'$socket'"'"'
 postgrejs_gateway.agent_uid = $(id -u)
 EOF
-    pg_ctlcluster 18 main start
+    pg_ctlcluster $PG_MAJOR main start
     psql() { su postgres -c "psql -q -c \"$1\""; }
     psql "create user postgrejs_test"
     psql "set password_encryption = md5; create user postgrejs_test_md5 with password '"'"'postgrejs_test_md5'"'"'"
@@ -98,5 +103,5 @@ EOF
     PGGATEWAY_TEST_VALIDATOR_UID=$(id -u postgres) \
     PGGATEWAY_TEST_VALIDATOR_GROUP=$(id -g postgres) \
       pnpm run "test:gateway:$MODE" "$@" \
-      || { tail -n 40 /var/log/postgresql/postgresql-18-main.log; exit 1; }
+      || { tail -n 40 /var/log/postgresql/postgresql-$PG_MAJOR-main.log; exit 1; }
   ' docker-suite "$@"

@@ -64,7 +64,7 @@ unsafe extern "C-unwind" fn on_request() {
 unsafe extern "C-unwind" fn on_startup() {
     // SAFETY: called in shmem_startup_hook, in the postmaster and in every process it starts,
     // with the main segment attached. AddinShmemInitLock is MainLWLockArray[21] in PostgreSQL 18
-    // (storage/lwlocklist.h), and pgrx has no binding for the macro.
+    // and 19 (storage/lwlocklist.h), and pgrx has no binding for the macro.
     unsafe {
         if let Some(previous) = PREVIOUS_STARTUP {
             previous();

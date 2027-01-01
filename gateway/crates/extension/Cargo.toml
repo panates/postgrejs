@@ -14,11 +14,13 @@ publish.workspace = true
 name = "postgrejs_agent"
 crate-type = ["cdylib"]
 
-# One PostgreSQL major per build. Only 18 is built for now: see docs/decisions/gateway.md,
-# "The agent inside PostgreSQL".
+# One PostgreSQL major per build, 18 unless told otherwise. For 19:
+# `--no-default-features --features pg19`. See docs/decisions/gateway.md, "The agent inside
+# PostgreSQL".
 [features]
 default = ["pg18"]
 pg18 = ["pgrx/pg18"]
+pg19 = ["pgrx/pg19"]
 
 [dependencies]
 postgrejs-agent = { path = "../agent" }

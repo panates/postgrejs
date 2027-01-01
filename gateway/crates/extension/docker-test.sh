@@ -14,7 +14,11 @@
 # The arguments go to the test binary, after `--`. The named volumes are the ones
 # gateway/validator/docker-test.sh uses: `docker volume rm postgrejs-gateway-cargo
 # postgrejs-gateway-target` drops them.
+#
+# PG_MAJOR=19 runs it on PostgreSQL 19 instead of 18.
 set -euo pipefail
+
+pg_major="${PG_MAJOR:-18}"
 
 gateway="$(cd "$(dirname "$0")/../.." && pwd)"
 
@@ -23,9 +27,10 @@ exec docker run --rm \
   -v postgrejs-gateway-cargo:/usr/local/cargo/registry \
   -v postgrejs-gateway-target:/target \
   -e CARGO_TARGET_DIR=/target \
-  -e PGRX_PG_CONFIG_PATH=/usr/lib/postgresql/18/bin/pg_config \
+  -e PG_MAJOR="$pg_major" \
+  -e PGRX_PG_CONFIG_PATH=/usr/lib/postgresql/"$pg_major"/bin/pg_config \
   rust:1-bookworm bash -euo pipefail -c '
-    echo "----- PostgreSQL 18 -----"
+    echo "----- PostgreSQL $PG_MAJOR -----"
     install -d -m 0755 /etc/apt/keyrings
     curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
       | gpg --batch --yes --dearmor -o /etc/apt/keyrings/pgdg.gpg
@@ -33,16 +38,17 @@ exec docker run --rm \
       > /etc/apt/sources.list.d/pgdg.list
     apt-get -qq update
     DEBIAN_FRONTEND=noninteractive apt-get -qq -y install \
-      postgresql-18 postgresql-server-dev-18 libclang-dev clang > /dev/null
+      postgresql-$PG_MAJOR postgresql-server-dev-$PG_MAJOR libclang-dev clang > /dev/null
 
     echo "----- The extension -----"
     cd /src
-    cargo build --locked -p postgrejs-agent-extension
+    cargo build --locked -p postgrejs-agent-extension \
+      --no-default-features --features "pg$PG_MAJOR"
     install -m 0755 /target/debug/libpostgrejs_agent.so \
       "$($PGRX_PG_CONFIG_PATH --pkglibdir)/postgrejs_agent.so"
 
     echo "----- Configuring -----"
-    conf=/etc/postgresql/18/main
+    conf=/etc/postgresql/$PG_MAJOR/main
     cat >> $conf/postgresql.conf <<EOF
 listen_addresses = '"'"'127.0.0.1,::1'"'"'
 shared_preload_libraries = '"'"'postgrejs_agent'"'"'
@@ -57,24 +63,24 @@ host  all all ::1/128      oauth issuer="https://gateway.test" scope="postgrejs"
 host  all postgrejs_scram 127.0.0.1/32 scram-sha-256
 host  all all 127.0.0.1/32 trust
 EOF
-    pg_ctlcluster 18 main start
-    pg_createcluster 18 unloaded -p 5433 > /dev/null
-    cat >> /etc/postgresql/18/unloaded/postgresql.conf <<EOF
+    pg_ctlcluster $PG_MAJOR main start
+    pg_createcluster $PG_MAJOR unloaded -p 5433 > /dev/null
+    cat >> /etc/postgresql/$PG_MAJOR/unloaded/postgresql.conf <<EOF
 listen_addresses = '"'"'127.0.0.1,::1'"'"'
 oauth_validator_libraries = '"'"'postgrejs_agent'"'"'
 logging_collector = on
 EOF
-    cp $conf/pg_hba.conf /etc/postgresql/18/unloaded/pg_hba.conf
-    pg_ctlcluster 18 unloaded start
+    cp $conf/pg_hba.conf /etc/postgresql/$PG_MAJOR/unloaded/pg_hba.conf
+    pg_ctlcluster $PG_MAJOR unloaded start
 
     echo "----- cargo test -----"
     PGGATEWAY_TEST_PG=127.0.0.1:5432 PGGATEWAY_TEST_EXTENSION=1 PGGATEWAY_TEST_TOKEN_ROUTE=[::1]:5432 \
     PGGATEWAY_TEST_UNLOADED_PG=127.0.0.1:5433 PGGATEWAY_TEST_UNLOADED_ROUTE=[::1]:5433 \
     PGGATEWAY_TEST_REJECTED_DATABASE=postgrejs_full \
       cargo test --locked -p postgrejs-agent --test extension -- "$@" \
-      || { tail -n 40 /var/log/postgresql/postgresql-18-main.log; exit 1; }
+      || { tail -n 40 /var/log/postgresql/postgresql-$PG_MAJOR-main.log; exit 1; }
     PGGATEWAY_TEST_PG=127.0.0.1:5432 PGGATEWAY_TEST_SCRAM_ROLE=postgrejs_scram \
       cargo test --locked -p postgrejs-gateway-core --test pg_tls
     echo "----- The server log -----"
-    grep -E "postgrejs.agent" /var/log/postgresql/postgresql-18-main.log
+    grep -E "postgrejs.agent" /var/log/postgresql/postgresql-$PG_MAJOR-main.log
   ' docker-test "$@"

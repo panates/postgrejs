@@ -1,4 +1,6 @@
+import { expect } from 'expect';
 import { Connection, DataFormat, DataTypeOIDs } from 'postgrejs';
+import { PgLsnType } from '../../src/data-types/pg-lsn-type.js';
 import { testEncode, testParse } from './_testers.js';
 
 const input = ['16/B374D848', '0/0', '0/1', 'A/B', 'FFFFFFFF/FFFFFFFF'];
@@ -31,6 +33,17 @@ describe('DataType: pg_lsn', () => {
     await testParse(conn, DataTypeOIDs._pg_lsn, input, output, {
       columnFormat: DataFormat.binary,
     });
+  });
+
+  it('should take off the padding PostgreSQL 19 writes', () => {
+    const padded = ['0/00000000', 'A/0000000B', '10/00100000', '16/B374D848'];
+    const plain = ['0/0', 'A/B', '10/100000', '16/B374D848'];
+    expect(padded.map(v => PgLsnType.decodeText(v, {}))).toStrictEqual(plain);
+    expect(
+      padded.map(v =>
+        PgLsnType.decodeTextBuffer!(Buffer.from(v), 0, v.length, {}),
+      ),
+    ).toStrictEqual(plain);
   });
 
   it('should encode "pg_lsn" param', async () => {

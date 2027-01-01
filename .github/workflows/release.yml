@@ -117,8 +117,8 @@ jobs:
       build_script: rman build --ignore gateway
 
   # Everything a gateway release ships: the binaries, the container images, and the validator
-  # module and extension for PostgreSQL 18 (gateway-build.yml). The gateway is a version group of
-  # its own, so it runs only when `rman version` cut a `gateway-v*` tag in this release, and builds
+  # module and extension for PostgreSQL 18 and 19 (gateway-build.yml). The gateway is a version group
+  # of its own, so it runs only when `rman version` cut a `gateway-v*` tag in this release, and builds
   # from that tag. `released` cannot gate it: it counts npm publishes, and the gateway publishes
   # nothing to npm. Neither can the tag on the branch's tip: each group gets a release commit of its
   # own, so the tip carries one group's tag only.

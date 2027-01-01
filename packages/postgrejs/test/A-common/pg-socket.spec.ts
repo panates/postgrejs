@@ -278,4 +278,71 @@ describe('PgSocket', () => {
       expect(socket._captureQueue.length).toStrictEqual(0);
     });
   });
+
+  describe('connectTimeoutMs', () => {
+    const waitMs = (ms: number) =>
+      new Promise(resolve => {
+        setTimeout(resolve, ms);
+      });
+    const loggingIn = (options: any) => {
+      const socket: any = new PgSocket({ connectTimeoutMs: 30, ...options });
+      const errors: Error[] = [];
+      socket.on('error', (e: Error) => errors.push(e));
+      socket._hosts = [{ host: 'localhost' }];
+      socket._socket = {
+        writable: true,
+        write: () => true,
+        destroy: () => undefined,
+        removeAllListeners: () => undefined,
+      };
+      socket._startConnectTimer();
+      return { socket, errors };
+    };
+
+    it('should close the connection when the targetSessionAttrs check fails', async () => {
+      const { socket, errors } = loggingIn({
+        targetSessionAttrs: 'read-write',
+      });
+      let destroyed = 0;
+      socket._socket.destroy = () => destroyed++;
+      socket._socket.once = () => undefined;
+      socket.sendQueryMessage = () => Promise.reject(new Error('refused'));
+      socket._finishConnect();
+      await waitMs(60);
+      expect(errors.map(e => e.message)).toStrictEqual(['refused']);
+      expect(destroyed).toStrictEqual(1);
+    });
+
+    it('should not count the time a password function takes', async () => {
+      const { socket, errors } = loggingIn({
+        password: () => waitMs(80).then(() => 'secret'),
+      });
+      const passwords: string[] = [];
+      socket._resolvePassword((password: string) => {
+        passwords.push(password);
+      });
+      await waitMs(90);
+      expect(passwords).toStrictEqual(['secret']);
+      expect(errors).toStrictEqual([]);
+      // Counting again: the server has the password and does not answer
+      await waitMs(60);
+      expect(errors.map(e => e.message)).toStrictEqual([
+        'Connection timed out',
+      ]);
+    });
+
+    it('should not send a password to a connection closed meanwhile', async () => {
+      const { socket, errors } = loggingIn({
+        password: () => waitMs(20).then(() => 'secret'),
+      });
+      let asked = false;
+      socket._resolvePassword(() => {
+        asked = true;
+      });
+      socket._socket = undefined;
+      await waitMs(80);
+      expect(asked).toStrictEqual(false);
+      expect(errors).toStrictEqual([]);
+    });
+  });
 });

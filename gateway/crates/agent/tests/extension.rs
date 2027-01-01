@@ -45,12 +45,13 @@ use tokio_postgres::NoTls;
 /// The tests share the server's one worker, so they take turns.
 static TURN: Mutex<()> = Mutex::const_new(());
 
-/// The worker's settings, every one of which a test may set.
-const SETTINGS: [&str; 4] = [
+/// The worker's settings and the server's log level, every one of which a test may set.
+const SETTINGS: [&str; 5] = [
     "postgrejs_agent.gateway",
     "postgrejs_agent.key_file",
     "postgrejs_agent.databases",
     "postgrejs_agent.token_address",
+    "log_min_messages",
 ];
 
 /// `host:port` of the server, or `None` after saying the test is skipped.
@@ -509,6 +510,77 @@ async fn drops_tickets_a_full_table_cannot_take() {
         .batch_execute(&format!("drop database {rejected} with (force)"))
         .await
         .unwrap();
+    let _ = std::fs::remove_file(key);
+}
+
+/// What the server has written to standard error, where the worker's lines go without a logging
+/// collector. `pg_ctlcluster` points it at a file, which the server can read back.
+#[cfg(target_os = "linux")]
+async fn server_log(admin: &tokio_postgres::Client) -> String {
+    admin
+        .query_one("select pg_read_file('/proc/self/fd/2')", &[])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// Waits for `text` in what the server logs after the first `from` bytes.
+#[cfg(target_os = "linux")]
+async fn logged(admin: &tokio_postgres::Client, from: usize, text: &str) {
+    let deadline = Instant::now() + WAIT;
+    while !server_log(admin).await[from..].contains(text) {
+        assert!(Instant::now() < deadline, "the server's log does not say {text:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// PostgreSQL 19 has a level for each type of process, so there the test sets the one for
+/// background workers apart from the rest.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn logs_debug_lines_when_log_min_messages_asks_for_them() {
+    let _turn = TURN.lock().await;
+    let Some(server) = setup() else { return };
+    let admin = admin_again(&server).await;
+    let version: i32 = admin
+        .query_one("select current_setting('server_version_num')::int", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let (without, with) = if version >= 190000 {
+        ("debug1,bgworker:warning", "warning,bgworker:debug1")
+    } else {
+        ("warning", "debug1")
+    };
+    let key = key_file(&generate());
+    let key_path = key.to_string_lossy();
+
+    // Nothing listens on port 1, so the worker keeps failing and waiting. It writes the wait at
+    // debug, right after the failure.
+    let from = server_log(&admin).await.len();
+    configure(
+        &admin,
+        &[
+            ("log_min_messages", without),
+            ("postgrejs_agent.gateway", "ws://127.0.0.1:1"),
+            ("postgrejs_agent.key_file", &key_path),
+            ("postgrejs_agent.databases", "*"),
+        ],
+    )
+    .await;
+    logged(&admin, from, "cannot open a tunnel to ws://127.0.0.1:1").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let quiet = server_log(&admin).await;
+    assert!(
+        !quiet[from..].contains("dialling ws://127.0.0.1:1"),
+        "{}",
+        &quiet[from..]
+    );
+
+    configure(&admin, &[("log_min_messages", with)]).await;
+    logged(&admin, quiet.len(), "dialling ws://127.0.0.1:1").await;
+
+    reset(&admin).await;
     let _ = std::fs::remove_file(key);
 }
 
