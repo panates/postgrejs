@@ -157,7 +157,18 @@ fn sink(level: Level, _event: &str, line: &str) {
 /// Formats the agent's debug lines only when `log_min_messages` would keep them.
 fn follow_log_min_messages() {
     // SAFETY: a setting of this process, read on its own thread.
+    #[cfg(feature = "pg18")]
     let min = unsafe { pg_sys::log_min_messages };
+    // 19 keeps one level for each type of process. The header declares the array without its
+    // length, which bindgen turns into a length of 0, so the element is read through a pointer.
+    // SAFETY: as above, and the server's array has an element for every `BackendType`.
+    #[cfg(feature = "pg19")]
+    let min = unsafe {
+        (&raw const pg_sys::log_min_messages)
+            .cast::<i32>()
+            .add(pg_sys::BackendType::B_BG_WORKER as usize)
+            .read()
+    };
     log::set_level(if min <= pg_sys::DEBUG1 as i32 {
         Level::Debug
     } else {

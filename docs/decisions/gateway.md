@@ -301,10 +301,16 @@ validator with `validator=postgrejs_agent`. The C module `postgrejs_gateway` sta
 standalone agent. One name for both would mean two setups, one with a socket and a process, the
 other with a preload and a restart. An operator who moves from one to the other changes two lines.
 
-**PostgreSQL 18 only, to begin with.** pgrx 0.20 builds for 15 to 19 and the relay needs nothing
-from 18, but token logins do, and every major is another build, another CI job and another release
-archive. Other majors follow when someone asks. The worker needs no `CREATE EXTENSION`: it has no
-SQL objects, and the crate builds with pgrx's `no-schema-generation` feature.
+**PostgreSQL 18 and 19.** pgrx 0.20 builds for 15 to 19 and the relay needs nothing from 18, but
+token logins do, and every major is another build, another CI job and another release archive. So it
+began with 18 alone, 19 was added on 2027-01-01, six weeks after its release, and majors before 18
+follow when someone asks. One build serves one major, chosen by the crate's feature, `pg18` or
+`pg19`. 19 changed two things for the library: the validator's result has one more field at its end,
+`error_detail`, and `log_min_messages` is an array with a level for each type of process, of which
+the worker reads the one for background workers. `Port` up to `database_name` and the number of
+`AddinShmemInitLock` are the same in the headers of 18.7 and 19.0, and the shared memory functions
+it calls, which 19 names legacy, still work. The worker needs no `CREATE EXTENSION`: it has no SQL
+objects, and the crate builds with pgrx's `no-schema-generation` feature.
 
 **One thread.** PostgreSQL is not thread-safe, answers its signals with handlers that set flags and
 its latch, and reports errors by `longjmp`. The worker runs tokio's `current_thread` runtime on its
@@ -354,10 +360,10 @@ cost of a transaction on the worker's thread, interleaved with the relay, and of
 does not share.
 
 **The log** goes to `ereport` with a `postgrejs-agent: ` prefix, so it reaches `log_destination`,
-CSV and JSON logs included, with the server's prefix. Errors and warnings become `WARNING`,
-because an `ERROR` would end the worker; info becomes `LOG` and debug `DEBUG1`. The agent logs at
-debug when `log_min_messages` is `debug1` or lower, and follows it on a reload. A line from
-another thread goes to standard error.
+CSV and JSON logs included, with the server's prefix. Errors and warnings become `WARNING`, because
+an `ERROR` would end the worker; info becomes `LOG` and debug `DEBUG1`. The agent logs at debug when
+`log_min_messages` is `debug1` or lower (on 19, the level for `bgworker`), and follows it on a
+reload. A line from another thread goes to standard error.
 
 **Starting.** `_PG_init` registers the worker when the library is in `shared_preload_libraries`,
 with `BGWORKER_SHMEM_ACCESS` only and no database connection of its own, at
@@ -373,12 +379,13 @@ failed with FATAL. Its validator refuses every ticket and logs that the library 
 without a `pg_config` could not build it, nor could the Windows build. It needs no
 `cargo pgrx init`: with `PGRX_PG_CONFIG_PATH` pointing at PGDG's `pg_config` and libclang
 installed, `cargo build -p postgrejs-agent-extension` builds it, and the CI job
-`gateway-extension` does that, lints it, preloads it into PostgreSQL 18 and runs its tests.
+`gateway-extension` does that, lints it, preloads it into PostgreSQL 18 and runs its tests, and the
+same for 19 with `--no-default-features --features pg19`.
 
 **Distribution.** The release builds it on Ubuntu 22.04 for `x86_64` and `aarch64`, as
-`postgrejs_agent-<version>-pg18-<arch>-linux-gnu.tar.gz` with a `.sha256`. Built that way on arm64
-on 2026-12-06, the library is 3.3 MB and needs `libc`, `libm` and `libgcc_s` and nothing past
-`GLIBC_2.34`, so it runs on Ubuntu 22.04, Debian 12, RHEL 9 and later, but not on Debian 11.
+`postgrejs_agent-<version>-pg<major>-<arch>-linux-gnu.tar.gz` with a `.sha256`. Built that way for
+18 on arm64 on 2026-12-06, the library is 3.3 MB and needs `libc`, `libm` and `libgcc_s` and nothing
+past `GLIBC_2.34`, so it runs on Ubuntu 22.04, Debian 12, RHEL 9 and later, but not on Debian 11.
 
 **What the two forms share.** The agent crate keeps its tickets behind a `TicketStore` trait (the
 binary's `Tickets` in its own memory, the worker's shared table), writes its log through a sink the
@@ -697,7 +704,8 @@ of about 300 lines.
   the agent. Even a process that got past those checks could do little: a ticket it does not hold
   is worth nothing.
 - The release builds the module on Ubuntu 22.04 for `x86_64` and `aarch64`, as
-  `postgrejs_gateway-<version>-pg18-<arch>-linux-gnu.tar.gz`. Built there it needs `GLIBC_2.17` and
+  `postgrejs_gateway-<version>-pg<major>-<arch>-linux-gnu.tar.gz`, for 18 and, from the same source,
+  for 19. Built there it needs `GLIBC_2.17` and
   nothing but libc. Each archive gets a `.sha256` of its own, because the binaries' `SHA256SUMS` is
   written by their own job and a second writer would race it. There is no LLVM bitcode
   (`with_llvm=no`): the module is too small for JIT inlining to matter, and the runner then needs
@@ -706,14 +714,14 @@ of about 300 lines.
 **In the extension** the tickets are a fixed-size table in shared memory instead: entries of one
 shape (240 bytes), `postgrejs_agent.max_tickets` of them (1024 by default, 240 kB), behind one named
 `LWLock` and allocated with `ShmemInitStruct`. pgrx's `PgLwLock` was not used, because it fixes the
-size at compile time. The table's rules live in the agent crate (`postgrejs_agent::slots`), the
-same rules in the same words as the binary's `Tickets`, so unit tests check them on any machine; the
+size at compile time. The table's rules live in the agent crate (`postgrejs_agent::slots`), the same
+rules in the same words as the binary's `Tickets`, so unit tests check them on any machine; the
 extension adds the memory, the lock and the clock. A full table, or a name longer than 63 bytes,
 drops the ticket with a warning, and the login falls back to the password. pgrx has no bindings for
 `libpq/oauth.h` and declares `Port` opaque, so the four types and the start of `Port` as far as
 `database_name` are restated in Rust, and the build checks that offset against 384, measured with
-`offsetof` against the 18.7 headers on 64-bit Linux. A full-table test fills a table of 16 with
-token logins that `pg_hba.conf` rejects, so that no backend takes their tickets.
+`offsetof` against the 18.7 and the 19.0 headers on 64-bit Linux. A full-table test fills a table of
+16 with token logins that `pg_hba.conf` rejects, so that no backend takes their tickets.
 
 **The driver** needed no change. `password` may be a function, and postgrejs calls it only when the
 server asks, so with token logins it is asked for a session's first login and after the session has
@@ -743,8 +751,8 @@ that role through the token route, and the session is then like any other. The t
 the application's identity provider, as an OpenID Connect JWT, or from the proxy itself, as a
 long-lived token made for one role (a kiosk, an internal tool, a script).
 
-**Only through an agent on PostgreSQL 18.** Logging in as a role without its password needs the
-`oauth` route. Keeping every role's password in the proxy's secrets would cover classic mode and
+**Only through an agent on PostgreSQL 18 or later.** Logging in as a role without its password needs
+the `oauth` route. Keeping every role's password in the proxy's secrets would cover classic mode and
 older servers, but it makes the proxy a password vault that ends up in every backup of its
 configuration. An access token login to a database no agent with token logins serves gets `28000`,
 and so does one whose token route fails, since there is no password to fall back to. A reconnect
@@ -865,7 +873,8 @@ The driver's whole suite runs through the proxy in several modes, each a script 
 `[[upstream]]`, `test:gateway:agent` through an agent with no upstream, `test:gateway:token` with
 token logins through the validator module, `test:gateway:access` with the WebSocket tests logged in
 as the plain role `postgrejs_test_access` with a token the proxy made and no password, and
-`test:gateway:extension` through the extension's worker. CI runs every mode in the gateway job.
+`test:gateway:extension` through the extension's worker. CI runs every mode in
+`gateway-test.yml` when the gateway changes, and the plain one in `test.yml` when the driver does.
 
 - **Proof that a token was used.** A token login that fails falls back to the password without the
   client noticing, so a passing suite alone would not show that any login used its token. In the

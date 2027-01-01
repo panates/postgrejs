@@ -1,5 +1,6 @@
 /*
- * postgrejs_gateway: a PostgreSQL 18 OAuth validator for postgrejs-gateway's token logins.
+ * postgrejs_gateway: an OAuth validator for PostgreSQL 18 and 19, for postgrejs-gateway's token
+ * logins.
  *
  * The proxy presents a one-time ticket as the bearer token. This module asks the agent whether
  * the ticket is good, over the agent's validator socket, and lets the login in when it is. One
